@@ -8,7 +8,8 @@
 |---|---|
 | `gen_textures.py` | предметы (шприц, образец крови, смесь, кристалл, якорь), пустой слой брони синхронизатора |
 | `gen_gui_texture.py` | окно машины `gui/replicator.png` (аргумент — файл, а не папка) |
-| `replicator/build_replicator.py` | репликатор: корпус 32x32 (`gen_ic2.py`), интерьер капсулы, пол и излучатель 64x64 во всех состояниях колец (`gen_capsule2.py` на основе `gen_capsule.py`), стекло камеры (`gen_textures5a.py`), конструкционный блок `replicator_casing` (порт с погашенными контактами) |
+| `replicator/build_replicator.py` | репликатор: корпус 32x32 (`gen_ic2.py`), интерьер капсулы, пол и излучатель 64x64 во всех состояниях колец (`gen_capsule2.py` на основе `gen_capsule.py`), стекло камеры (`gen_textures5a.py`), конструкционный блок `replicator_casing` (порт с погашенными контактами), паз и гнездо проекторов `replicator_rail`, `replicator_socket` |
+| `replicator/gen_models.py` | пазы-рейки и гнёзда лазерных проекторов в моделях `replicator_lower/upper.json` (перестраивает стойки и заднюю стенку, только видимые грани) |
 | `clone/gen_layers11.py` | слои клона: мышцы, сосуды, нервы, объём туловища `models/entity/clone_inner.json` и его палитра |
 | `clone/gen_cut.py` | плитка светящегося среза `entity/clone_cut.png` (с `OUT_DIR` — ещё лист вариантов, ему нужен ванильный `skeleton.png` в `MC_SKELETON`) |
 | `neuro/gen_core_atlas.py` | ядро панели «Нейросвязь» `gui/core_states.png` и тревога ядра `gui/core_alarm.png` (`gen_core.py`, `gen_core_states.py`) |

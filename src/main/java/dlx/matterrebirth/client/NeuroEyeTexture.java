@@ -26,6 +26,14 @@ public class NeuroEyeTexture extends AbstractTexture {
         BufferedImage out;
         try (IResource ic2 = manager.getResource(SOURCE)) {
             out = NeuroEye.recolor(TextureUtil.readBufferedImage(ic2.getInputStream()), true);
+            // глаз рисуется только на голове: всё ниже области головы (y от 16) прозрачное — там зелёные пиксели
+            // нагрудника, на голове они не видны
+            int head = Math.min(16 * out.getHeight() / 32, out.getHeight());
+            for (int y = head; y < out.getHeight(); y++) {
+                for (int x = 0; x < out.getWidth(); x++) {
+                    out.setRGB(x, y, 0);
+                }
+            }
         } catch (IOException | RuntimeException e) {
             MatterRebirth.LOG.error("Quantum neuro helmet eye could not be built from {}", SOURCE, e);
             out = new BufferedImage(64, 32, BufferedImage.TYPE_INT_ARGB);

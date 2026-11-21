@@ -3,10 +3,12 @@ package dlx.matterrebirth.client;
 import dlx.matterrebirth.MatterRebirth;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.BufferBuilder;
+import net.minecraft.client.renderer.GLAllocation;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
+import net.minecraft.client.resources.IReloadableResourceManager;
 import net.minecraft.client.resources.IResource;
 import net.minecraft.util.ResourceLocation;
 import org.lwjgl.opengl.GL11;
@@ -27,6 +29,13 @@ import java.util.List;
  * (шапка на пиксель шире головы во все стороны): всё, что за гранью головы, уходит за грань шапки, а коробки, которые
  * переходят через ребро головы (углы усиков, обруч), удлиняются на пиксель, чтобы углы сошлись. Увеличение всей модели
  * в 10/8 Антон отклонил — громоздко. Коробки с меткой hook (крючок за ухом) на шапке не рисуются.
+ *
+ * Оптимизация (21.11): каждый вариант собирается один раз в список отображения — только видимые грани (без граней
+ * между коробками), слитые по цвету в прямоугольники (VoxelMesher): на голове 662 квада вместо 876, на шапке 600
+ * вместо 816; за кадр — один вызов списка. Грани, прижатые к голове, не убираются: у стойки для брони головы-куба нет,
+ * у невидимого игрока голова не рисуется, а синхронизатор виден. Облик тот же до грани вокселя (сверено программой
+ * по .boxes).
+ * F3+T — списки удаляются, .boxes читается заново.
  */
 final class SyncHeadModel {
 
@@ -40,9 +49,11 @@ final class SyncHeadModel {
     // Сдвиг на кожаной шапке: она на пиксель (3 вокселя) шире головы во все стороны, а все детали модели лежат прямо
     // на поверхности головы — на шапке они так же ложатся прямо на неё.
     private static final int CAP_SIDE = 3, CAP_BACK = 3, CAP_TOP = 3, CAP_FRONT = 3;
-    private float[][] boxes; // x, y, z, dx, dy, dz, r, g, b, крючок (1/0)
-    private float[][] capBoxes;
+    private List<int[]> boxes; // x, y, z, dx, dy, dz, rgb, крючок (1/0)
     private boolean failed;
+    /** Списки отображения: [0] — на голове, [1] — на кожаной шапке; −1 — ещё не собран. */
+    private final int[] lists = {-1, -1};
+    private boolean reloadHook;
 
     SyncHeadModel(String name) {
         this.source = new ResourceLocation(MatterRebirth.MOD_ID, "models/armor/" + name + ".boxes");
@@ -50,8 +61,9 @@ final class SyncHeadModel {
 
     /** Рисует в текущих осях головы (после bipedHead.postRender): на голове или на кожаной шапке (без крючка). */
     void render(boolean onCap) {
-        float[][] bs = onCap ? capBoxes() : boxes();
-        if (bs.length == 0) {
+        hookReload();
+        int v = onCap ? 1 : 0;
+        if (lists[v] < 0 && !build(v, onCap)) {
             return;
         }
         Minecraft.getMinecraft().getTextureManager().bindTexture(white());
@@ -64,43 +76,75 @@ final class SyncHeadModel {
         GlStateManager.translate(0, HEAD_CENTER_Y, 0);
         GlStateManager.scale(SHRINK, SHRINK, SHRINK);
         GlStateManager.translate(0, -HEAD_CENTER_Y, 0);
-        BufferBuilder buf = Tessellator.getInstance().getBuffer();
-        buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_TEX_COLOR_NORMAL);
-        for (float[] b : bs) {
-            if (!onCap || b[9] == 0) {
-                box(buf, b);
-            }
-        }
-        Tessellator.getInstance().draw();
+        GlStateManager.callList(lists[v]);
         GlStateManager.popMatrix();
     }
 
-    /** Те же коробки для кожаной шапки: каждая грань за пределами головы сдвинута наружу на пиксель. */
-    private float[][] capBoxes() {
-        if (capBoxes == null) {
-            float[][] bs = boxes();
-            float[][] out = new float[bs.length][];
-            for (int i = 0; i < bs.length; i++) {
-                float[] b = bs[i].clone();
-                for (int axis = 0; axis < 3; axis++) {
-                    float lo = b[axis], hi = b[axis] + b[axis + 3];
-                    lo = push(axis, lo);
-                    hi = push(axis, hi);
-                    b[axis] = lo;
-                    b[axis + 3] = hi - lo;
-                }
-                out[i] = b;
-            }
-            if (bs.length > 0) {
-                capBoxes = out; // пока модель не прочитана, не запоминать пустой список
-            }
-            return out;
+    /** F3+T: списки удалить и модель прочитать заново (файл .boxes мог смениться в пакете ресурсов). */
+    private void hookReload() {
+        if (reloadHook || !(Minecraft.getMinecraft().getResourceManager() instanceof IReloadableResourceManager)) {
+            return;
         }
-        return capBoxes;
+        reloadHook = true;
+        ((IReloadableResourceManager) Minecraft.getMinecraft().getResourceManager()).registerReloadListener(manager -> {
+            for (int i = 0; i < lists.length; i++) {
+                if (lists[i] >= 0) {
+                    GLAllocation.deleteDisplayLists(lists[i]);
+                    lists[i] = -1;
+                }
+            }
+            boxes = null;
+            failed = false;
+        });
+    }
+
+    /** Собрать список варианта: видимые грани, слитые по цвету. false — модель не прочитана. */
+    private boolean build(int v, boolean onCap) {
+        List<int[]> bs = boxes();
+        if (bs.isEmpty()) {
+            return false;
+        }
+        List<int[]> use = new ArrayList<>();
+        for (int[] b : bs) {
+            if (!onCap) {
+                use.add(b);
+            } else if (b[7] == 0) {
+                use.add(capBox(b));
+            }
+        }
+        List<VoxelMesher.Quad> quads = VoxelMesher.mesh(use);
+        lists[v] = GLAllocation.generateDisplayLists(1);
+        GlStateManager.glNewList(lists[v], GL11.GL_COMPILE);
+        BufferBuilder buf = Tessellator.getInstance().getBuffer();
+        buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_TEX_COLOR_NORMAL);
+        float[] lo = new float[3], hi = new float[3];
+        for (VoxelMesher.Quad q : quads) {
+            int ua = (q.axis + 1) % 3, va = (q.axis + 2) % 3;
+            lo[q.axis] = hi[q.axis] = q.plane * VOXEL;
+            lo[ua] = q.u0 * VOXEL;
+            hi[ua] = q.u1 * VOXEL;
+            lo[va] = q.v0 * VOXEL;
+            hi[va] = q.v1 * VOXEL;
+            quad(buf, q.axis, q.sign, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], q.rgb);
+        }
+        Tessellator.getInstance().draw();
+        GlStateManager.glEndList();
+        return true;
+    }
+
+    /** Та же коробка для кожаной шапки: каждая грань за пределами головы сдвинута наружу на пиксель. */
+    private static int[] capBox(int[] src) {
+        int[] b = src.clone();
+        for (int axis = 0; axis < 3; axis++) {
+            int lo = push(axis, src[axis]), hi = push(axis, src[axis] + src[axis + 3]);
+            b[axis] = lo;
+            b[axis + 3] = hi - lo;
+        }
+        return b;
     }
 
     /** Координата за гранью головы уходит наружу на сдвиг этой стороны (оси головы: y вниз, перед -z). */
-    private static float push(int axis, float c) {
+    private static int push(int axis, int c) {
         switch (axis) {
             case 0:
                 return c >= HALF ? c + CAP_SIDE : c <= -HALF ? c - CAP_SIDE : c;
@@ -111,27 +155,58 @@ final class SyncHeadModel {
         }
     }
 
-    private static void box(BufferBuilder buf, float[] b) {
-        float x0 = b[0] * VOXEL, y0 = b[1] * VOXEL, z0 = b[2] * VOXEL;
-        float x1 = x0 + b[3] * VOXEL, y1 = y0 + b[4] * VOXEL, z1 = z0 + b[5] * VOXEL;
-        float r = b[6], g = b[7], bl = b[8];
-        face(buf, r, g, bl, 1, 0, 0, x1, y0, z0, x1, y1, z0, x1, y1, z1, x1, y0, z1);
-        face(buf, r, g, bl, -1, 0, 0, x0, y0, z1, x0, y1, z1, x0, y1, z0, x0, y0, z0);
-        face(buf, r, g, bl, 0, 1, 0, x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0);
-        face(buf, r, g, bl, 0, -1, 0, x0, y0, z1, x0, y0, z0, x1, y0, z0, x1, y0, z1);
-        face(buf, r, g, bl, 0, 0, 1, x1, y0, z1, x1, y1, z1, x0, y1, z1, x0, y0, z1);
-        face(buf, r, g, bl, 0, 0, -1, x0, y0, z0, x0, y1, z0, x1, y1, z0, x1, y0, z0);
-    }
-
-    private static void face(BufferBuilder buf, float r, float g, float b, float nx, float ny, float nz, float... p) {
-        for (int i = 0; i < 12; i += 3) {
-            buf.pos(p[i], p[i + 1], p[i + 2]).tex(0.5, 0.5).color(r, g, b, 1).normal(nx, ny, nz).endVertex();
+    /** Грань коробки [x0..x1]×[y0..y1]×[z0..z1] с нормалью (axis, sign): тот же обход вершин, что у прежних граней. */
+    private static void quad(BufferBuilder buf, int axis, int sign, float x0, float y0, float z0, float x1, float y1, float z1,
+                             int rgb) {
+        float r = (rgb >> 16 & 255) / 255F, g = (rgb >> 8 & 255) / 255F, b = (rgb & 255) / 255F;
+        switch (axis * 2 + (sign > 0 ? 1 : 0)) {
+            case 1: // +x
+                vertex(buf, x1, y0, z0, r, g, b, 1, 0, 0);
+                vertex(buf, x1, y1, z0, r, g, b, 1, 0, 0);
+                vertex(buf, x1, y1, z1, r, g, b, 1, 0, 0);
+                vertex(buf, x1, y0, z1, r, g, b, 1, 0, 0);
+                break;
+            case 0: // −x
+                vertex(buf, x0, y0, z1, r, g, b, -1, 0, 0);
+                vertex(buf, x0, y1, z1, r, g, b, -1, 0, 0);
+                vertex(buf, x0, y1, z0, r, g, b, -1, 0, 0);
+                vertex(buf, x0, y0, z0, r, g, b, -1, 0, 0);
+                break;
+            case 3: // +y
+                vertex(buf, x0, y1, z0, r, g, b, 0, 1, 0);
+                vertex(buf, x0, y1, z1, r, g, b, 0, 1, 0);
+                vertex(buf, x1, y1, z1, r, g, b, 0, 1, 0);
+                vertex(buf, x1, y1, z0, r, g, b, 0, 1, 0);
+                break;
+            case 2: // −y
+                vertex(buf, x0, y0, z1, r, g, b, 0, -1, 0);
+                vertex(buf, x0, y0, z0, r, g, b, 0, -1, 0);
+                vertex(buf, x1, y0, z0, r, g, b, 0, -1, 0);
+                vertex(buf, x1, y0, z1, r, g, b, 0, -1, 0);
+                break;
+            case 5: // +z
+                vertex(buf, x1, y0, z1, r, g, b, 0, 0, 1);
+                vertex(buf, x1, y1, z1, r, g, b, 0, 0, 1);
+                vertex(buf, x0, y1, z1, r, g, b, 0, 0, 1);
+                vertex(buf, x0, y0, z1, r, g, b, 0, 0, 1);
+                break;
+            default: // −z
+                vertex(buf, x0, y0, z0, r, g, b, 0, 0, -1);
+                vertex(buf, x0, y1, z0, r, g, b, 0, 0, -1);
+                vertex(buf, x1, y1, z0, r, g, b, 0, 0, -1);
+                vertex(buf, x1, y0, z0, r, g, b, 0, 0, -1);
+                break;
         }
     }
 
-    private float[][] boxes() {
+    private static void vertex(BufferBuilder buf, float x, float y, float z, float r, float g, float b,
+                               float nx, float ny, float nz) {
+        buf.pos(x, y, z).tex(0.5, 0.5).color(r, g, b, 1).normal(nx, ny, nz).endVertex();
+    }
+
+    private List<int[]> boxes() {
         if (boxes == null && !failed) {
-            List<float[]> list = new ArrayList<>();
+            List<int[]> list = new ArrayList<>();
             try (IResource res = Minecraft.getMinecraft().getResourceManager().getResource(source);
                  BufferedReader in = new BufferedReader(new InputStreamReader(res.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
@@ -141,24 +216,21 @@ final class SyncHeadModel {
                         continue;
                     }
                     String[] f = line.split("\\s+");
-                    int rgb = Integer.parseInt(f[6], 16);
-                    float[] b = new float[10];
-                    b[9] = f.length > 7 && "hook".equals(f[7]) ? 1 : 0;
+                    int[] b = new int[8];
                     for (int i = 0; i < 6; i++) {
                         b[i] = Integer.parseInt(f[i]);
                     }
-                    b[6] = (rgb >> 16 & 255) / 255F;
-                    b[7] = (rgb >> 8 & 255) / 255F;
-                    b[8] = (rgb & 255) / 255F;
+                    b[6] = Integer.parseInt(f[6], 16);
+                    b[7] = f.length > 7 && "hook".equals(f[7]) ? 1 : 0;
                     list.add(b);
                 }
-                boxes = list.toArray(new float[0][]);
+                boxes = list;
             } catch (Exception e) {
                 MatterRebirth.LOG.error("Neurosynchronizer head model {} could not be read", source, e);
                 failed = true;
             }
         }
-        return boxes != null ? boxes : new float[0][];
+        return boxes != null ? boxes : new ArrayList<>();
     }
 
     /** Белая текстура 1×1: цвет дают вершины. */

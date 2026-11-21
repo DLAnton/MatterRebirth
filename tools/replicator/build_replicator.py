@@ -60,6 +60,17 @@ def main(out):
             finally:
                 GC.CUR = SRC
         save(sheet, kind + '_rollback')
+    # 5з: паз-рейка проекторов — плитка 4x4 (корпус, квадрат шва 2x2) на каждые 0,5 пикселя модели: 128x128 на блок;
+    # внутренность гнезда — ровный тёмный (раскадровка «Рождение клона», rackTex и cavMat)
+    rail = Image.new('RGB', (128, 128), GS.P)
+    px = rail.load()
+    for y in range(128):
+        for x in range(128):
+            if x % 4 in (1, 2) and y % 4 in (0, 1):
+                px[x, y] = (0xc0, 0xc8, 0xc9)
+    save(rail, 'rail')
+    save(Image.new('RGB', (16, 16), (0x66, 0x70, 0x73)), 'socket')
+    save(Image.new('RGB', (16, 16), (255, 255, 255)), 'white')  # линзы и штанги проекторов: цвет задают вершины
     # стекло камеры — из генератора этапа 5а (остальной его вывод — прежний корпус, в мод не идёт)
     import gen_textures5a as T5
     with tempfile.TemporaryDirectory() as tmp:

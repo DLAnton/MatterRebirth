@@ -15,6 +15,7 @@ import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
 import net.minecraft.entity.Entity;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.ResourceLocation;
+import net.minecraftforge.client.MinecraftForgeClient;
 import org.lwjgl.opengl.GL11;
 
 /**
@@ -107,7 +108,15 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         GlStateManager.translate(-0.5, 0, -0.5);
         GlStateManager.scale(1 / 16.0, 1 / 16.0, 1 / 16.0);
 
+        if (MinecraftForgeClient.getRenderPass() == 1) {
+            // прозрачный проход (после UU и стекла): только лучи проекторов (5з)
+            LaserProjectors.renderBeams(te, partialTicks);
+            GlStateManager.popMatrix();
+            return;
+        }
+
         CloneRenderer.render(this, te, partialTicks); // клон первым: пузырьки за ним прячутся, стекло и UU ложатся поверх
+        LaserProjectors.renderSolid(te, partialTicks); // проекторы и штанги (5з); положения — раз за кадр, здесь
 
         float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240F, 240F); // огни светятся сами

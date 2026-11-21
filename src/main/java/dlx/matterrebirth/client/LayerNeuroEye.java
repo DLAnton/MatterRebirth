@@ -51,8 +51,9 @@ public class LayerNeuroEye<T extends EntityLivingBase> implements LayerRenderer<
         model.setModelAttributes(renderer.getMainModel());
         model.setLivingAnimations(entity, limbSwing, limbSwingAmount, partialTicks);
         model.setVisible(false);
+        // только голова: в области второго слоя (x 32..63, y 0..15) картинки quantum_1_overlay пикселей глаза нет
+        // (проверено 21.11) — 6 граней вместо 12
         model.bipedHead.showModel = true;
-        model.bipedHeadwear.showModel = true;
         renderer.bindTexture(NeuroEyeTexture.LOCATION);
         GlStateManager.color(1, 1, 1, 1);
         model.render(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch, scale);

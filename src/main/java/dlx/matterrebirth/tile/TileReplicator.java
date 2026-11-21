@@ -665,6 +665,20 @@ public class TileReplicator extends TileEntity implements ITickable {
         return bubbles;
     }
 
+    /** 5з: состояние лазерных проекторов на клиенте (client/LaserProjectors), на сервере не используется. */
+    public Object laserState;
+    /** 5з: у машины есть лучи (ставит LaserProjectors на клиенте раз за кадр). */
+    public boolean laserBeams;
+
+    /**
+     * 5з: в прозрачном проходе отрисовщик вызывается, только пока у машины есть лучи (они ложатся поверх UU и стекла);
+     * без лучей проход пропускается целиком.
+     */
+    @Override
+    public boolean shouldRenderInPass(int pass) {
+        return pass == 0 || pass == 1 && laserBeams;
+    }
+
     /** Отрисовщик рисует по высоте обеих частей (экранчик, ореол колец, позже клон). */
     @Override
     @SideOnly(Side.CLIENT)

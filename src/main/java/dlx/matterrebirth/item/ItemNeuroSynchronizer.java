@@ -80,6 +80,19 @@ public class ItemNeuroSynchronizer extends ItemArmor {
         return leather ? null : MatterRebirth.MOD_ID + ":textures/models/armor/neuro_synchronizer_layer_1.png";
     }
 
+    /**
+     * Обычный синхронизатор: слою брони — пустая модель (его вид рисует LayerNeuroSynchronizer), без холостого прохода
+     * по прозрачной текстуре. Кожаный — штатная модель (шапку рисует игра). Клиентский класс — только внутри этого
+     * метода: на сервере он вырезается целиком (SideOnly).
+     */
+    @Nullable
+    @Override
+    @SideOnly(Side.CLIENT)
+    public net.minecraft.client.model.ModelBiped getArmorModel(net.minecraft.entity.EntityLivingBase entity, ItemStack stack,
+                                                               EntityEquipmentSlot slot, net.minecraft.client.model.ModelBiped base) {
+        return leather ? null : dlx.matterrebirth.client.EmptyArmorModel.INSTANCE;
+    }
+
     @Override
     @SideOnly(Side.CLIENT)
     public void addInformation(ItemStack stack, @Nullable World world, List<String> tooltip, ITooltipFlag flag) {

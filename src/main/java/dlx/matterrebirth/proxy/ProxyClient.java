@@ -114,6 +114,8 @@ public class ProxyClient extends Proxy {
             event.getMap().setTextureEntry(new UuChamberSprite(UuChamberSprite.UPPER, "replicator_glass_upper"));
             event.getMap().setTextureEntry(new ShimmerSprite(ShimmerSprite.FLOOR));
             event.getMap().setTextureEntry(new ShimmerSprite(ShimmerSprite.CEILING));
+            // 5з: белая плитка для линз и штанг лазерных проекторов (цвет — вершинами), в моделях её нет
+            event.getMap().registerSprite(new net.minecraft.util.ResourceLocation("matterrebirth", "blocks/replicator_white"));
         }
     }
 

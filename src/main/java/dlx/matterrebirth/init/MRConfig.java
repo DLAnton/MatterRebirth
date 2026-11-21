@@ -35,6 +35,12 @@ public class MRConfig {
         @Config.LangKey("matterrebirth.config.client.ringGlow")
         @Config.Comment("Soft colored glow around the clone replicator's floor and emitter rings. Turn it off if it looks wrong with a shader pack; the rings keep their color.")
         public boolean ringGlow = true;
+
+        // 5з: лазерные проекторы в камере (Антон 21.11); выключены — проекторы стоят в гнёздах, лучей нет
+        @Config.Name("laserProjectors")
+        @Config.LangKey("matterrebirth.config.client.laserProjectors")
+        @Config.Comment("Laser projectors in the clone replicator chamber: they slide out while the clone grows and trace the growth line. Turn off to keep them docked.")
+        public boolean laserProjectors = true;
     }
 
     public static class General {

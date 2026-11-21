@@ -123,12 +123,10 @@ final class CloneRenderer {
             return;
         }
         GlStateManager.pushMatrix();
-        float time = te.getWorld().getTotalWorldTime() % 24000 + partialTicks + (te.getPos().hashCode() & 63);
-        float feet = FEET + BOB * (float) Math.sin(Math.PI * 2 * time / BOB_TICKS);
-        GlStateManager.translate(CENTER_X, feet * 16, CENTER_Z);
+        // та же система координат, что у концов лучей проекторов (toModel): центр площадки, ступни с покачиванием
+        GlStateManager.translate(CENTER_X, feetPx(te, partialTicks), CENTER_Z);
         GlStateManager.rotate(180, 0, 1, 0); // перед клона (+z) — к лицу машины (−z модели)
-        float s = HEIGHT * 16 / 32;
-        GlStateManager.scale(s, s, s);
+        GlStateManager.scale(SCALE, SCALE, SCALE);
 
         float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
         int light = light(te);
@@ -186,6 +184,105 @@ final class CloneRenderer {
         GlStateManager.popMatrix();
         GlStateManager.color(1, 1, 1, 1);
         return true;
+    }
+
+    /**
+     * 5з: коробки слоёв для лучей проекторов — x0, y0, z0, x1, y1, z1 в пикселях клона (скелет, оболочки, мышцы;
+     * у оболочек — на 0,25 шире костей, как в shell).
+     */
+    private static final float[][] SKEL_BOXES = {{-4, 24, -4, 4, 32, 4}, {-4, 12, -2, 4, 24, 2}, {-6, 12, -1, -4, 24, 1},
+            {4, 12, -1, 6, 24, 1}, {-3, 0, -1, -1, 12, 1}, {1, 0, -1, 3, 12, 1}};
+    private static final float[][] SHELL_BOXES = {{-4.25F, 23.75F, -4.25F, 4.25F, 32.25F, 4.25F}, {-4.25F, 11.75F, -2.25F, 4.25F, 24.25F, 2.25F},
+            {-6.25F, 12, -1.25F, -3.75F, 24, 1.25F}, {3.75F, 12, -1.25F, 6.25F, 24, 1.25F}, {-3.25F, 0, -1.25F, -0.75F, 12, 1.25F},
+            {0.75F, 0, -1.25F, 3.25F, 12, 1.25F}};
+    private static final float[][] MUSCLE_BOXES = {{-4, 24, -4, 4, 32, 4}, {-4, 12, -2, 4, 24, 2}, {-8, 12, -2, -4, 24, 2},
+            {4, 12, -2, 8, 24, 2}, {-4, 0, -2, 0, 12, 2}, {0, 0, -2, 4, 12, 2}};
+    /** Мышцы при тонком скине: руки 3 пикселя, с 11,5 (как muscle). */
+    private static final float[][] MUSCLE_BOXES_SLIM = {{-4, 24, -4, 4, 32, 4}, {-4, 12, -2, 4, 24, 2}, {-7, 11.5F, -2, -4, 23.5F, 2},
+            {4, 11.5F, -2, 7, 23.5F, 2}, {-4, 0, -2, 0, 12, 2}, {0, 0, -2, 4, 12, 2}};
+
+    /**
+     * 5з: точка, в которую светит проектор, — на контуре растущего слоя по линии роста (растёт и при откате тает
+     * сверху — линия одна). s — фаза обегания: целая часть выбирает коробку среди пересекающих эту высоту, дробная —
+     * место на её периметре (как perim в раскадровке). Результат — в координатах модели машины (1/16 блока, лицо — z = 0).
+     * false — слоя на линии нет (не растёт, кожа, погибший).
+     */
+    static boolean laserTarget(TileReplicator te, float partialTicks, float s, float[] out) {
+        if (te.isDecaying()) {
+            return false;
+        }
+        float f = te.getShownGrowth(partialTicks);
+        int g = te.getStage() + 1;
+        if (!growing(te, f) || g > 4) {
+            return false;
+        }
+        float[][] boxes = g == 1 ? SKEL_BOXES : g == 4 ? (slim(te) ? MUSCLE_BOXES_SLIM : MUSCLE_BOXES) : SHELL_BOXES;
+        float y = Math.min(f * 32, 31.9F); // высота среза — как clip в body (f·32)
+        int n = 0;
+        for (float[] b : boxes) {
+            if (y > b[1] && y < b[4]) { // как Box.box: срез есть, только если линия внутри коробки
+                n++;
+            }
+        }
+        if (n == 0) {
+            return false;
+        }
+        int pick = Math.floorMod((int) Math.floor(s), n);
+        float[] b = null;
+        for (float[] c : boxes) {
+            if (y > c[1] && y < c[4] && pick-- == 0) {
+                b = c;
+                break;
+            }
+        }
+        float w = b[3] - b[0], d = b[5] - b[2];
+        float frac = s * 3.7F - (float) Math.floor(s * 3.7F);
+        float q = frac * 2 * (w + d), x, z;
+        if (q < w) {
+            x = b[0] + q;
+            z = b[5];
+        } else if ((q -= w) < d) {
+            x = b[3];
+            z = b[5] - q;
+        } else if ((q -= d) < w) {
+            x = b[3] - q;
+            z = b[2];
+        } else {
+            q -= w;
+            x = b[0];
+            z = b[2] + q;
+        }
+        toModel(te, partialTicks, x, y, z, out);
+        return true;
+    }
+
+    /** Масштаб клона: пиксель клона в пикселях модели машины. */
+    private static final float SCALE = HEIGHT * 16 / 32;
+
+    /** Подъём ступней над началом модели машины, пиксели модели: FEET и покачивание BOB (одно на render и лучи). */
+    private static float feetPx(TileReplicator te, float partialTicks) {
+        float time = te.getWorld().getTotalWorldTime() % 24000 + partialTicks + (te.getPos().hashCode() & 63);
+        return (FEET + BOB * (float) Math.sin(Math.PI * 2 * time / BOB_TICKS)) * 16;
+    }
+
+    /**
+     * Точка клона (его пиксели) → координаты модели машины — ровно преобразование из render: перенос в центр площадки
+     * на высоту ступней, поворот на 180° вокруг y (x → −x, z → −z), масштаб SCALE. Поворот по facing и 1/16 блока —
+     * общие у отрисовщика машины для клона и лучей.
+     */
+    private static void toModel(TileReplicator te, float partialTicks, float x, float y, float z, float[] out) {
+        out[0] = CENTER_X - x * SCALE;
+        out[1] = feetPx(te, partialTicks) + y * SCALE;
+        out[2] = CENTER_Z - z * SCALE;
+    }
+
+    /** Тонкие руки у мышц — по скину, как в body. */
+    private static boolean slim(TileReplicator te) {
+        ItemStack pattern = te.getPattern();
+        UUID id = pattern.isEmpty() ? null : ItemBloodSample.getOwnerId(pattern);
+        CloneSkins.Skin skin = id != null ? CloneSkins.get(id, ItemBloodSample.getOwnerName(pattern), ItemBloodSample.getSkin(pattern))
+                : CloneSkins.get(te.getOwnerId(), te.getOwnerName(), null);
+        return skin != null && skin.slim;
     }
 
     /** Растёт ли слой текущей стадии настолько, что его видно (меньше 1/20 пикселя клона — нет). */
@@ -438,7 +535,7 @@ final class CloneRenderer {
     }
 
     /** Свет в камере: как у блоков машины (берётся ярче из двух), не темнее 8 по свету блоков — UU слегка светится. */
-    private static int light(TileReplicator te) {
+    static int light(TileReplicator te) {
         BlockPos pos = te.getPos();
         int a = te.getWorld().getCombinedLight(pos, 0), b = te.getWorld().getCombinedLight(pos.up(), 0);
         int block = Math.max(8 << 4, Math.max(a & 0xFFFF, b & 0xFFFF));
