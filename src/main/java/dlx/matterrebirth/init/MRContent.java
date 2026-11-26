@@ -39,7 +39,8 @@ public final class MRContent {
     public static final CreativeTabs TAB = new CreativeTabs(MatterRebirth.MOD_ID) {
         @Override
         public ItemStack createIcon() {
-            return new ItemStack(bloodSample);
+            // Значок мода — ядро (резонирующий кристалл) в спокойном переливе, анимируется по .mcmeta (Антон 16.11, 22.11)
+            return new ItemStack(resonantCrystal);
         }
 
         /**

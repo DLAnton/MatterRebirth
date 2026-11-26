@@ -48,6 +48,7 @@ public class ProxyClient extends Proxy {
         // «свежий» скелет клона собирается из ванильного при загрузке и при каждой перезагрузке ресурсов
         Minecraft.getMinecraft().getTextureManager().loadTexture(FreshSkeletonTexture.LOCATION, new FreshSkeletonTexture());
         NeuroHelmetClient.init(); // фиолетовый глаз квантового нейрошлема на голове
+        dlx.matterrebirth.client.TestRun.register(); // TODO(релиз): отладка — команда /mrtest, убрать перед выпуском
     }
 
     /** Уведомления о беде клонов: в основной поток игры, там их очередь и показ. */
@@ -116,6 +117,8 @@ public class ProxyClient extends Proxy {
             event.getMap().setTextureEntry(new ShimmerSprite(ShimmerSprite.CEILING));
             // 5з: белая плитка для линз и штанг лазерных проекторов (цвет — вершинами), в моделях её нет
             event.getMap().registerSprite(new net.minecraft.util.ResourceLocation("matterrebirth", "blocks/replicator_white"));
+            // корпус проекторов (облик «Скошенная оправа», Антон 22.11), в моделях его тоже нет
+            event.getMap().registerSprite(new net.minecraft.util.ResourceLocation("matterrebirth", "blocks/replicator_projector"));
         }
     }
 

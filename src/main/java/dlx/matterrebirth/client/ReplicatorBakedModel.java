@@ -2,6 +2,7 @@ package dlx.matterrebirth.client;
 
 import dlx.matterrebirth.MatterRebirth;
 import dlx.matterrebirth.block.BlockReplicator;
+import dlx.matterrebirth.init.MRConfig;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.block.model.IBakedModel;
@@ -21,6 +22,7 @@ import java.util.List;
  * жидкая материя в камере (картинка жидкости IC2 со своей анимацией; Антон 08.11: почти прозрачная, стекло не красится).
  * Прозрачность UU — в самой текстуре (UuChamberSprite): вершинную прозрачность Actinium не учитывает.
  * Вне отрисовки чанка (трещины слома) слоя нет — отдаются корпус и стекло, UU только если она есть в баке.
+ * Отладка (TODO(релиз), Антон 21.11): с настройкой debugClearGlass стекла и UU нет совсем — клона видно без колбы.
  */
 public class ReplicatorBakedModel extends BakedModelWrapper<IBakedModel> {
 
@@ -34,8 +36,12 @@ public class ReplicatorBakedModel extends BakedModelWrapper<IBakedModel> {
         BlockRenderLayer layer = MinecraftForgeClient.getRenderLayer();
         boolean uu = state != null && state.getPropertyKeys().contains(BlockReplicator.UU) && state.getValue(BlockReplicator.UU);
         boolean translucent = layer == BlockRenderLayer.TRANSLUCENT;
+        boolean clear = MRConfig.CLIENT.debugClearGlass; // TODO(релиз): отладка, убрать
         List<BakedQuad> out = new ArrayList<>(all.size());
         for (BakedQuad quad : all) {
+            if (clear && (isUu(quad) || isGlass(quad))) {
+                continue;
+            }
             if (isUu(quad)) {
                 // UU — только пока она есть в баке, в том числе вне слоёв: иначе трещины слома ложились бы на пустую камеру
                 if (uu && (layer == null || translucent)) {

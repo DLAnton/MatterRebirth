@@ -70,16 +70,18 @@ public class GuiReplicator extends GuiContainer {
     // экран «Репликация»: шкала стадий слева (рамка 6x60), справа заголовок и список, модель стоит низом на AREA_BOTTOM
     private static final int BAR_X = SX + 3, BAR_Y = SY + 14, BAR_H = 60;
     private static final int TEXT_X = SX + 44, TITLE_Y = SY + 16, LIST_Y = SY + 28, LIST_STEP = 9;
+    // список шести стадий на экране «Репликация» — плотнее (21.11, стадия «Органы»): последняя строка над кнопками
+    private static final int GROW_Y = SY + 27, GROW_STEP = 8;
     private static final int STATUS_CX = SX + 55; // строка состояния по центру между «растить заново» и корзиной
     private static final int AREA_CX = SX + 26, AREA_BOTTOM = SY + 73;
-    // цвета стадий снизу вверх: скелет, нервы, сосуды, мышцы, кожа; выключенный экран — всё серое
-    private static final int[] STAGE_COLORS = {0xE2DABE, 0xEBCD46, 0xCD3737, 0xB9555F, 0xDEAA87};
+    // цвета стадий снизу вверх: нервы, сосуды, органы (печень), скелет, мышцы, кожа (21.11); выключенный экран — всё серое
+    private static final int[] STAGE_COLORS = {0xEBCD46, 0xCD3737, 0xA8503E, 0xE2DABE, 0xB9555F, 0xDEAA87};
     private static final int BAR_FRAME = 0x3C3C3C;
     private static final int TITLE = 0xC8C8C8, DONE = 0x5ADC6E, DIM = 0x505050, PAUSE_GREY = 0x969696, RED = 0xFF0000;
     // красный тревоги — чистый #FF0000, как красный конец перелива отката (Антон 14.11: с #DC4646 казался оранжевым)
     private static final int HEALTH_RED = 0xC82828;
     private static final int GROW_CYAN = 0x5CC8C8; // рост бирюзовый, как кольца машины (Антон 08.11) // шкала здоровья на экране «Поддержание» (макет 07.11)
-    private static final String[] STAGE_KEYS = {"skeleton", "nerves", "vessels", "muscles", "skin"};
+    private static final String[] STAGE_KEYS = {"nerves", "vessels", "organs", "skeleton", "muscles", "skin"};
 
     /*
      * Пунктирный каркас клона (как чертёж): фигура игрока из 6 коробок в проекции макетов (поворот 30°, наклон 25°,
@@ -495,7 +497,7 @@ public class GuiReplicator extends GuiContainer {
         boolean ready = container.getStage() >= TileReplicator.STAGES;
         String title = I18n.format(ready ? "gui.matterrebirth.replicator.confirm_destroy" : "gui.matterrebirth.replicator.confirm_reset");
         String back = I18n.format("gui.matterrebirth.replicator.confirm_uu", container.getResetUu());
-        int cx = CONF_X + CONF_W / 2, maxW = CONF_W - 4;
+        int cx = CONF_X + CONF_W / 2, maxW = CONF_W - 2; // впритык к рамке: «Возврат UU: 16000 mB» — 77 точек
         title = fontRenderer.trimStringToWidth(title, maxW);
         back = fontRenderer.trimStringToWidth(back, maxW);
         fontRenderer.drawString(title, cx - fontRenderer.getStringWidth(title) / 2, CONF_Y + 4, WHITE);
@@ -813,7 +815,129 @@ public class GuiReplicator extends GuiContainer {
         }
     }
 
+    /** Язык, для которого раскладка экрана уже записана в журнал (RenderDebug): раз на открытие окна и язык. */
+    private String layoutLogged;
+
+    /**
+     * Журнал: влезает ли текст экрана (мелкий шрифт): каждая строка — ширина и место против отведённого; обрезанное и
+     * наезжающее помечено «CUT» и «OVERLAP». Проверяет, не открывая окно на каждом языке вручную, хотя бы для текущего.
+     */
+    private void debugLayout() {
+        String lang = mc.getLanguageManager().getCurrentLanguage().getLanguageCode();
+        if (lang.equals(layoutLogged)) {
+            return;
+        }
+        layoutLogged = lang;
+        // текущий язык — как на экране; остальные языки мода — по их файлам тем же шрифтом (Антон 26.11: en_us без
+        // переключения языка вручную)
+        java.util.LinkedHashSet<String> langs = new java.util.LinkedHashSet<>(java.util.Arrays.asList(lang, "en_us", "ru_ru"));
+        for (String lg : langs) {
+            trLang = lg.equals(lang) ? null : loadLang(lg);
+            if (lg.equals(lang) || trLang != null) {
+                measureLayout(lg);
+            }
+        }
+        trLang = null;
+    }
+
+    /** Строки другого языка для журнала раскладки (null — текущий язык через I18n). */
+    private java.util.Map<String, String> trLang;
+
+    private String tr(String key, Object... args) {
+        if (trLang == null) {
+            return I18n.format(key, args);
+        }
+        String v = trLang.get(key);
+        if (v == null) {
+            return key;
+        }
+        try {
+            return String.format(v, args);
+        } catch (RuntimeException e) {
+            return v;
+        }
+    }
+
+    /** Файл языка мода (lang/xx_yy.lang) как ключ → строка; нет файла — null. */
+    private java.util.Map<String, String> loadLang(String lg) {
+        java.util.Map<String, String> m = new java.util.HashMap<>();
+        try (java.io.InputStream in = mc.getResourceManager().getResource(new ResourceLocation(MatterRebirth.MOD_ID, "lang/" + lg + ".lang"))
+                .getInputStream(); java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(in,
+                java.nio.charset.StandardCharsets.UTF_8))) {
+            for (String line; (line = r.readLine()) != null; ) {
+                int eq = line.indexOf('=');
+                if (eq > 0 && !line.startsWith("#")) {
+                    m.put(line.substring(0, eq).trim(), line.substring(eq + 1));
+                }
+            }
+        } catch (Exception e) {
+            return null;
+        }
+        return m;
+    }
+
+    private void measureLayout(String lang) {
+        TileReplicator te = container.getTile();
+        List<String> cut = new ArrayList<>();
+        int nameX = TEXT_X + fontRenderer.getStringWidth("\u2022 "), maxW = SX + SW - 2 - nameX;
+        StringBuilder rows = new StringBuilder();
+        for (int i = 0; i < TileReplicator.STAGES; i++) {
+            String n = tr("gui.matterrebirth.replicator.stage." + STAGE_KEYS[i]) + " 100%";
+            int w = fontRenderer.getStringWidth(n);
+            rows.append(i > 0 ? ", " : "").append(STAGE_KEYS[i]).append(' ').append(w).append('/').append(maxW);
+            if (w > maxW) {
+                cut.add("stage " + STAGE_KEYS[i] + " with 100% " + w + ">" + maxW);
+            }
+        }
+        int top = GROW_Y, bottom = GROW_Y + (TileReplicator.STAGES - 1) * GROW_STEP + 8;
+        String v = "title y " + (TITLE_Y - SY) + ".." + (TITLE_Y - SY + 8) + ", stage rows " + (top - SY) + ".." + (bottom - SY)
+                + " step " + GROW_STEP + ", buttons " + (BTN_Y - SY) + ".." + (BTN_Y - SY + 12) + " (screen 0..91)"
+                + (TITLE_Y + 8 > top ? " OVERLAP title/rows" : "") + (bottom > BTN_Y ? " OVERLAP rows/buttons" : "");
+        int textW = SX + SW - 2 - TEXT_X;
+        for (String k : new String[]{"title_growth", "title_upkeep", "health", "uu_for", "uu_days_less"}) {
+            int w = fontRenderer.getStringWidth(tr("gui.matterrebirth.replicator." + k, 99));
+            if (w > textW) {
+                cut.add(k + " " + w + ">" + textW);
+            }
+        }
+        int statusW = TRASH_X - REPEAT_X - 14, widest = 0;
+        for (String k : new String[]{"need_uu", "paused", "low_power", "charging", "overload", "rollback", "no_power", "ready",
+                "dead", "idle"}) {
+            int w = fontRenderer.getStringWidth(tr("gui.matterrebirth.replicator." + k));
+            widest = Math.max(widest, w);
+            if (w > statusW) {
+                cut.add("status " + k + " " + w + ">" + statusW);
+            }
+        }
+        int confW = CONF_W - 2;
+        for (String k : new String[]{"confirm_destroy", "confirm_reset", "confirm_uu"}) {
+            int w = fontRenderer.getStringWidth(tr("gui.matterrebirth.replicator." + k, 16000));
+            if (w > confW) {
+                cut.add(k + " " + w + ">" + confW);
+            }
+        }
+        String pat = te.getPatternName();
+        if (pat != null && fontRenderer.getStringWidth(pat) > PAT_R_X - PAT_L_X - 8) {
+            cut.add("pattern name " + fontRenderer.getStringWidth(pat) + ">" + (PAT_R_X - PAT_L_X - 8));
+        }
+        // строки стадий снизу вверх, как на экране (i = 0 — нижняя), с цветом отрезка шкалы и долей (журнал вместо ручной
+        // проверки окна, Антон 25.11)
+        StringBuilder order = new StringBuilder();
+        for (int i = 0; i < TileReplicator.STAGES; i++) {
+            order.append(i > 0 ? ", " : "").append(tr("gui.matterrebirth.replicator.stage." + STAGE_KEYS[i]))
+                    .append(" y ").append(GROW_Y + (TileReplicator.STAGES - 1 - i) * GROW_STEP - SY)
+                    .append(String.format(" #%06X", STAGE_COLORS[i])).append(' ').append(TileReplicator.STAGE_SHARE[i]).append('%');
+        }
+        RenderDebug.event(te, "gui stages " + lang + " (bottom to top, bar colour, share): " + order);
+        RenderDebug.event(te, "gui layout " + lang + ": " + v);
+        RenderDebug.event(te, "gui widths " + lang + ": stage rows " + rows + "; widest status " + widest + "/" + statusW
+                + "; " + (cut.isEmpty() ? "nothing cut" : "CUT " + String.join(", ", cut)));
+    }
+
     private void drawScreenText() {
+        if (RenderDebug.on()) {
+            debugLayout();
+        }
         String name = container.getTile().getPatternName();
         String pattern = name != null ? name : I18n.format("gui.matterrebirth.replicator.no_pattern");
         pattern = fontRenderer.trimStringToWidth(pattern, PAT_R_X - PAT_L_X - 8); // длинный ник не налезает на стрелки
@@ -851,7 +975,7 @@ public class GuiReplicator extends GuiContainer {
 
     private void drawGrowthText() {
         fontRenderer.drawString(I18n.format("gui.matterrebirth.replicator.title_growth"), TEXT_X, TITLE_Y, TITLE);
-        // список стадий сверху вниз (кожа сверху, скелет снизу, как на шкале): готовые зелёные, текущая жёлтая с процентом
+        // список стадий сверху вниз (кожа сверху, нервы снизу, как на шкале): готовые зелёные, текущая жёлтая с процентом
         int stage = container.getStage();
         boolean growing = container.hasGrowth() || stage >= TileReplicator.STAGES;
         // значок текущей стадии (предложение Антона 07.11): рост — жёлтая стрелка вправо, откат — красная вниз,
@@ -861,7 +985,7 @@ public class GuiReplicator extends GuiContainer {
         TileReplicator.Status st = container.getStatus();
         for (int i = 0; i < TileReplicator.STAGES; i++) {
             String stageName = I18n.format("gui.matterrebirth.replicator.stage." + STAGE_KEYS[i]);
-            int y = LIST_Y + (TileReplicator.STAGES - 1 - i) * LIST_STEP;
+            int y = GROW_Y + (TileReplicator.STAGES - 1 - i) * GROW_STEP;
             if (i == stage && growing) {
                 int color = stageMarkColor();
                 if (st == TileReplicator.Status.PAUSED) {

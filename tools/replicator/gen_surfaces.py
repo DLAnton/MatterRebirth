@@ -66,16 +66,16 @@ def build(state, stage):
     G.base_and_cap(vox, stage)
     G.chamber(vox, stage)
     # экранчик основания (правка 08.11: деления стадий вылезали за рамку): рамка 6..25, экран 7..24,
-    # полоса здоровья, лампочки UU и EU, пять делений по 1 пикселю через 1
+    # полоса здоровья, лампочки UU и EU, шесть делений по 1 пикселю через 1 (12..22, EU вплотную к UU: стадия «Органы» 21.11)
     for x in range(6, 26):
         for y in range(2, 8):
             vox[(x, y, 31)] = G.BEZEL if (x in (6, 25) or y in (2, 7)) else G.SCREEN
     for x in range(9, 23):
         vox[(x, 5, 31)] = G.HP
     vox[(9, 4, 31)] = G.LED_UU if state != 'off' else (0x3e, 0x4c, 0x4d)
-    vox[(11, 4, 31)] = G.LED_EU if state != 'off' else (0x3e, 0x4c, 0x4d)
-    for i in range(5):
-        vox[(14 + i * 2, 4, 31)] = G.CYAN_HI if i < stage else (0x3e, 0x4c, 0x4d)
+    vox[(10, 4, 31)] = G.LED_EU if state != 'off' else (0x3e, 0x4c, 0x4d)
+    for i in range(6):
+        vox[(12 + i * 2, 4, 31)] = G.CYAN_HI if i < stage else (0x3e, 0x4c, 0x4d)
     for x in range(32):
         for z in range(32):
             if 3 <= x <= 28 and 3 <= z <= 28:

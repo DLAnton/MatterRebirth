@@ -54,6 +54,9 @@ public class ReplicatorSink extends BasicSink {
     @Override
     public double getDemandedEnergy() {
         if (!upper) {
+            if (owner instanceof TileReplicator && ((TileReplicator) owner).isDebugNoInput()) {
+                return 0; // TODO(релиз): отладка /mrtest — питание отключено
+            }
             double room = Math.max(0, getCapacity() - getEnergyStored());
             if (!(owner instanceof TileReplicator)) {
                 return room;
@@ -68,6 +71,9 @@ public class ReplicatorSink extends BasicSink {
     @Override
     public double injectEnergy(EnumFacing direction, double amount, double voltage) {
         if (!upper) {
+            if (owner instanceof TileReplicator && ((TileReplicator) owner).isDebugNoInput()) {
+                return amount; // TODO(релиз): отладка /mrtest — питание отключено
+            }
             // Сначала на рост этого тика, потом ровно до полного запаса, потом в кристалл; остаток возвращаем сети
             // (BasicSink IC2 принял бы пакет целиком и перелил бы запас)
             if (owner instanceof TileReplicator) {

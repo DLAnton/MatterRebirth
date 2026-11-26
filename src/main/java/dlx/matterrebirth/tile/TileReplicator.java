@@ -43,6 +43,7 @@ import net.minecraftforge.fml.relauncher.SideOnly;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -57,7 +58,7 @@ import java.util.UUID;
  * Бак жидкой UU на 16 вёдер, как у репликатора IC2: наполняется из капсул в слоте и через порты трубами
  * (трубы могут и откачивать). Автоматика работает со слотами только через порты (ReplicatorAutomation).
  * С выталкивателем IC2 машина сама выталкивает пустые капсулы в соседние хранилища через порты.
- * Рост клона (этап 4б, решения Антона 07.11): пять стадий снизу вверх; стадия стартует, только когда в баке есть
+ * Рост клона (этап 4б, решения Антона 07.11): шесть стадий (с 21.11, добавлены органы); стадия стартует, только когда в баке есть
  * вся её UU, и забирает её сразу; без энергии выращенное откатывается (подробности у tickGrowth).
  * Поддержание готового клона (этап 4в, решения Антона 08.11): жизнь стоит 1 mB UU в игровой день и 16 EU/t; без UU
  * или без энергии клон теряет здоровье, с питанием восстанавливает (подробности у tickUpkeep).
@@ -102,19 +103,20 @@ public class TileReplicator extends TileEntity implements ITickable {
     /** Номера кнопок окна (Container.enchantItem). */
     public static final int BUTTON_PREV = 0, BUTTON_NEXT = 1, BUTTON_TRASH = 2, BUTTON_PAUSE = 3, BUTTON_REPEAT = 4;
 
-    // --- рост: стадии снизу вверх — скелет, нервы, сосуды, мышцы, кожа (числа стартовые, решения Антона 07.11) ---
+    // --- рост: стадии — нервы, сосуды, органы, скелет, мышцы, кожа (порядок как в развитии зародыша, Антон 21.11; было: скелет
+    // первым; органы после сосудов — Антон 21.11) ---
 
-    public static final int STAGES = 5;
+    public static final int STAGES = 6;
     /*
      * Баланс (настройки 5в+, Антон 11.11): числа берутся из раздела «balance» конфига при запуске мира (loadBalance),
      * так что новые значения действуют после перезахода в мир; на сервере — числа сервера, окно получает их от него.
      * Цена UU и время роста клона делятся по стадиям в постоянной пропорции STAGE_SHARE: шкала стадий в окне
-     * остаётся верной при любых числах (Антон 11.11). По умолчанию 2000 mB и 20 минут — 400/500/300/600/200 mB
-     * и 4/5/3/6/2 минуты, как решено 09.11.
+     * остаётся верной при любых числах (Антон 11.11). По умолчанию 2000 mB и 20 минут — 400/300/300/300/500/200 mB
+     * и 4/3/3/3/5/2 минуты (стадия «Органы», Антон 21.11: сумма прежняя, органы взяли долю у нервов, скелета и мышц).
      */
 
-    /** Доли стадий в цене UU и во времени роста клона, %. */
-    public static final int[] STAGE_SHARE = {20, 25, 15, 30, 10};
+    /** Доли стадий в цене UU и во времени роста клона, %: нервы, сосуды, органы, скелет, мышцы, кожа. */
+    public static final int[] STAGE_SHARE = {20, 15, 15, 15, 25, 10};
     /** UU на стадию, mB (из MRConfig.BALANCE.cloneUu). */
     private static int[] stageUu = split(2000);
     /** Время стадии без ускорителей, тики (из MRConfig.BALANCE.cloneGrowMinutes). */
@@ -229,7 +231,7 @@ public class TileReplicator extends TileEntity implements ITickable {
     /** Номер события блока «тревога» (сервер → клиенты рядом). */
     public static final int EVENT_ALARM = 1;
 
-    /** Текущая стадия 0..4; STAGES — клон готов. Стадии ниже текущей выращены целиком. */
+    /** Текущая стадия 0..5; STAGES — клон готов. Стадии ниже текущей выращены целиком. */
     private int stage;
     /** Прогресс текущей стадии, тики без ускорителей (0..stageTotal()). */
     private double progress;
@@ -724,7 +726,7 @@ public class TileReplicator extends TileEntity implements ITickable {
     }
 
     /**
-     * Сигнал компаратора (Антон 08.11): 0 — камера пуста; 1–5 — номер текущей стадии роста; живой клон — 15..10
+     * Сигнал компаратора (Антон 08.11): 0 — камера пуста; 1–6 — номер текущей стадии роста; живой клон — 15..10
      * по здоровью (20 — 15, каждые 4 единицы минус 1, 1–3 — 10); 9 — клон погиб.
      */
     public int comparatorSignal() {
@@ -793,6 +795,91 @@ public class TileReplicator extends TileEntity implements ITickable {
         }
     }
 
+    // --- TODO(релиз): ОТЛАДКА — прогон /mrtest (Антон 25.11: «сведи ручное тестирование к минимуму»), убрать перед выпуском ---
+
+    /** /mrtest: энергия сети и кристалла резерва в машину не идёт (отключение питания, «Диапауза»). */
+    private boolean debugNoInput;
+    /** /mrtest: бак считается пустым для оплаты новой стадии («Нужно UU»). */
+    private boolean debugNoUu;
+    /**
+     * /mrtest: машина на время прогона сама держит запас EU и бак UU полными (Антон 25.11: прогоны выпили кристалл
+     * резерва — 28 млн → 0, рост встал в «Диапаузу», потом откат). Не действует, пока шаг нарочно отключил питание
+     * (debugNoInput) или UU (debugNoUu). TODO(релиз): отладка /mrtest.
+     */
+    private boolean debugSupply;
+
+    /** /mrtest: сеть и кристалл отключены (ReplicatorSink не берёт энергию). */
+    public boolean isDebugNoInput() {
+        return debugNoInput;
+    }
+
+    /**
+     * Шаг прогона /mrtest (сервер). restart — клон заново с нервов: бак UU и запас полные, пауза снята; pause — кнопка
+     * паузы; nouu / uu — бак пуст для оплаты и снова нет; poweroff — сеть и кристалл отключены, запас пуст (откат);
+     * diapause — сеть и кристалл отключены, запас чуть выше половины («Диапауза»); poweron — питание снова; end — всё
+     * отладочное снято. Каждый шаг — строка «mrtest …» в журнале с состоянием машины.
+     */
+    public void debugTest(String what) {
+        switch (what) {
+            case "restart":
+                stage = 0;
+                progress = 0;
+                paid = 0;
+                refundAcc = 0;
+                decay = 0;
+                decayUu = 0;
+                dead = false;
+                paused = false;
+                health = 0;
+                System.arraycopy(stageUu, 0, costs, 0, STAGES);
+                System.arraycopy(stageTicks, 0, times, 0, STAGES);
+                Fluid uu = FluidRegistry.getFluid(ReplicatorInventory.UU_FLUID);
+                if (uu != null && tank.getFluidAmount() < TANK_CAPACITY) {
+                    tank.fill(new FluidStack(uu, TANK_CAPACITY - tank.getFluidAmount()), true);
+                }
+                sink.setEnergyStored(sink.getCapacity());
+                charging = false;
+                debugNoInput = false;
+                debugNoUu = false;
+                debugSupply = true;
+                break;
+            case "pause":
+                onButton(BUTTON_PAUSE);
+                break;
+            case "nouu":
+                debugNoUu = true;
+                break;
+            case "uu":
+                debugNoUu = false;
+                break;
+            case "poweroff":
+                debugNoInput = true;
+                sink.setEnergyStored(0);
+                break;
+            case "diapause":
+                debugNoInput = true;
+                sink.setEnergyStored(sink.getCapacity() / 2 + growEu(overclockers()) * 40);
+                break;
+            case "poweron":
+                debugNoInput = false;
+                break;
+            case "end":
+                debugNoInput = false;
+                debugNoUu = false;
+                debugSupply = false;
+                break;
+            default:
+                debug("mrtest: unknown step " + what);
+                return;
+        }
+        markSaveDirty();
+        sync();
+        boolean was = MRConfig.GENERAL.debugLog;
+        MRConfig.GENERAL.debugLog = true;
+        debug("mrtest " + what + ": status " + status + (paused ? ", paused" : "") + " | " + debugDetails());
+        MRConfig.GENERAL.debugLog = was;
+    }
+
     // --- рост ---
 
     /**
@@ -810,6 +897,17 @@ public class TileReplicator extends TileEntity implements ITickable {
         // копится до полного (charging), потом рост из запаса снова разрешён; пришедшего из сети хватает — растёт и так.
         // Решение Антона 07.11: полная молния значит «растёт», надпись не мигает. Остаток пришедшего — в запас.
         double in = sink.takeTickInput();
+        if (debugNoInput) {
+            in = 0; // TODO(релиз): отладка /mrtest
+        } else if (debugSupply) { // TODO(релиз): отладка /mrtest — запас и бак полные, как от бесконечного источника
+            sink.setEnergyStored(sink.getCapacity());
+            if (!debugNoUu) {
+                Fluid uu = FluidRegistry.getFluid(ReplicatorInventory.UU_FLUID);
+                if (uu != null && tank.getFluidAmount() < TANK_CAPACITY) {
+                    tank.fill(new FluidStack(uu, TANK_CAPACITY - tank.getFluidAmount()), true);
+                }
+            }
+        }
         if (pattern.isEmpty()) {
             storeInput(in);
             charging = false; // растить нечего: следующий рост начнётся с обычного правила половины
@@ -894,9 +992,9 @@ public class TileReplicator extends TileEntity implements ITickable {
             holdFrom(in, growth);
             return;
         }
-        if (debt() > tank.getFluidAmount()) {
+        if (debt() > payTank()) {
             status = Status.NEED_UU;
-            uuShort = debt() - tank.getFluidAmount();
+            uuShort = debt() - payTank();
             holdFrom(in, growth);
             return;
         }
@@ -949,7 +1047,7 @@ public class TileReplicator extends TileEntity implements ITickable {
     }
 
     /**
-     * Гибель клона (5г, Антон 09.11): тело около минуты распадается сверху вниз, 1/4 UU всех пяти стадий (по их ценам)
+     * Гибель клона (5г, Антон 09.11): тело около минуты распадается сверху вниз, 1/4 UU всех шести стадий (по их ценам)
      * за это время приходит в бак; шаблон остаётся. Рост стоит на паузе: «Начать рост» прерывает распад (остаток UU
      * приходит сразу) и начинает рост. С «растить заново» рост начинается сам в конце распада; без него «Клон погиб»
      * держится и после распада, пока игрок не начнёт рост, не нажмёт корзину или не сменит шаблон.
@@ -1070,7 +1168,15 @@ public class TileReplicator extends TileEntity implements ITickable {
 
     /** Можно расти, если хватит энергии: есть шаблон, стадия не последняя, не пауза, UU на долг есть. */
     private boolean canGrowNow() {
-        return !pattern.isEmpty() && stage < STAGES && !paused && debt() <= tank.getFluidAmount();
+        return !pattern.isEmpty() && stage < STAGES && !paused && debt() <= payTank();
+    }
+
+    /**
+     * UU в баке для оплаты стадии. TODO(релиз): отладка /mrtest — при debugNoUu бак для оплаты пуст (журнал 25.11: флаг
+     * проверялся только у «Нужно UU», а canGrowNow оплатил мышцы из бака, и «Нужно UU» не наступило).
+     */
+    private int payTank() {
+        return debugNoUu ? 0 : tank.getFluidAmount();
     }
 
     /** Сколько EU на рост машина просит у сети сверх места в запасе (ReplicatorSink). 0 — расти сейчас нельзя. */
@@ -1138,7 +1244,7 @@ public class TileReplicator extends TileEntity implements ITickable {
     /** Сколько кристалл резерва может отдать прямо сейчас (проверка без списания). */
     private double reserveCanGive(double amount) {
         ItemStack reserve = inventory.getStackInSlot(ReplicatorInventory.RESERVE);
-        if (amount <= 0 || reserve.isEmpty()) {
+        if (amount <= 0 || reserve.isEmpty() || debugNoInput) { // debugNoInput — TODO(релиз): отладка /mrtest
             return 0;
         }
         return ElectricItem.manager.discharge(reserve, amount, sink.getSinkTier(), true, false, true);
@@ -1303,7 +1409,9 @@ public class TileReplicator extends TileEntity implements ITickable {
             takeStageValues();
         }
         if (world != null && !world.isRemote) {
-            debug("loaded: status " + status + ", " + debugDetails());
+            debug("loaded: status " + status + ", " + debugDetails() + " | stage UU mB " + Arrays.toString(costs)
+                    + " (config now " + Arrays.toString(stageUu) + "), stage ticks " + Arrays.toString(times)
+                    + ", shares % " + Arrays.toString(STAGE_SHARE));
         }
     }
 
@@ -1778,7 +1886,7 @@ public class TileReplicator extends TileEntity implements ITickable {
         ItemStack reserve = inventory.getStackInSlot(ReplicatorInventory.RESERVE);
         double stored = sink.getEnergyStored();
         double room = sink.getCapacity() - stored;
-        if (reserve.isEmpty() || room <= 0) {
+        if (reserve.isEmpty() || room <= 0 || debugNoInput) { // debugNoInput — TODO(релиз): отладка /mrtest
             return;
         }
         double got = ElectricItem.manager.discharge(reserve, room, sink.getSinkTier(), true, false, false);

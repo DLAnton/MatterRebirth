@@ -24,17 +24,20 @@ import org.lwjgl.opengl.GL11;
  *
  * Поведение — по облику машины, который уже приходит клиенту (свет колец, стадия, текущая стадия, распад):
  * рост начат (или линия роста уже идёт) и стадия ниже кожи — проекторы за 0,3 с выдвигаются по очереди; 0,6 с стоят
- * на стартовой высоте и калибруют лучи на центр площадки (фиксированное время, не по высоте среза: на долгой стадии срез
- * поднимается медленно, и калибровка тянулась секундами — Антон 21.11), дальше ведут лучи по контуру растущего
- * слоя на линии роста (CloneRenderer.laserTarget — в той же системе координат, что срез клона), катаясь по рейке:
+ * без лучей у высоты, откуда пойдёт волна стадии (калибровка, Антон 22.11: пучок в одну точку и спуск к низу рейки на
+ * старте лишние; фиксированное время, не по высоте среза — Антон 21.11), дальше ведут лучи по фронту волны растущего
+ * слоя, как в раскадровке (CloneRenderer.laserTarget — в той же системе координат, что клон): скелет — по срезу, нервы
+ * — от головы вниз, сосуды — от сердца вверх (верхние) и вниз (нижние), мышцы — по печатаемым вокселям, как остальные
+ * слои (без дерева печати — каждый проектор по спирали своей части, пока она растёт, иначе луч погашен и проектор стоит
+ * у её начала или конца), катаясь по рейке:
  * верхний на 2,4 пикселя выше цели, нижний на 2,4 ниже. Рост — бирюзовые лучи, откат — цвета перелива. Пауза, ожидание
  * UU, диапауза, мало EU — лучи гаснут, линзы «готова», проекторы стоят где были. Кожа, готовый, погибший, корзина, пустая
  * машина без энергии — проекторы встают напротив гнезда и заезжают в него. Возврат в гнёзда — с задержкой 1 с, чтобы
  * скачущее питание не дёргало проекторы туда-обратно.
  *
  * Оптимизация: в покое все 8 проекторов — один готовый список отображения (один вызов на машину); в работе проекторы
- * — один буфер на машину (84 грани вместо 120: без штанг, у задних
- * нет грани в стенке), лучи — один буфер в прозрачном проходе
+ * — один буфер на машину (108 граней: корпус со скосом 9, у задних 8 — без грани в стенке, линза 5; в гнезде 92 —
+ * без граней, упёртых в стенки гнезда), лучи — один буфер в прозрачном проходе
  * (после UU и стекла, без записи глубины — сквозь корпус не светят); без лучей прозрачный проход для машины не
  * вызывается вовсе. Каждый кадр — без выделения памяти; координаты атласа — раз до F3+T. Ничего не рисуется, когда
  * машина вне экрана:
@@ -48,11 +51,33 @@ final class LaserProjectors {
     /** Выход из гнезда по x: передние — по диагонали, задние — только вдоль глубины. */
     private static final float[] M_X = {1, -1, 0, 0};
     private static final float DOCK_LO = 6.6F, DOCK_HI = 27.4F;
+    /**
+     * Режим цели проектора: в гнездо, калибровка, точка луча, стоянка у части (−1 от laserTarget), стоит на месте, ждёт
+     * у начала волны. Скорость цели переносится на проектор, только пока режим тот же и цель сдвинулась не дальше
+     * FOLLOW_MAX пикселей за кадр (Антон 22.11: проекторы улетали с рейки и мигали — рывки при смене режима копились).
+     */
+    private static final int MODE_DOCK = 0, MODE_CALIB = 1, MODE_BEAM = 2, MODE_PARK = 3, MODE_HOLD = 4, MODE_START = 5;
+    private static final float FOLLOW_MAX = 1.5F;
+    /** Сглаживание скорости цели и подтяжка к цели рядом с ней (1/с). */
+    private static final float VEL_RATE = 3, NEAR_RATE = 4;
     private static final float BODY = 0.45F;
-    private static final float LENS_W = 0.21F, LENS_H = 0.18F, LENS_D = 0.08F, LENS_AT = 0.509F;
+    /**
+     * Наименьшее расстояние между центрами верхнего и нижнего проектора одной рейки: корпус 2·BODY и зазор 0,1 (Антон
+     * 23.11: на некоторых стадиях проекторы одной рейки проходили друг сквозь друга).
+     */
+    private static final float RAIL_GAP = 2 * BODY + 0.1F;
+    /**
+     * Облик «Скошенная оправа» (вариант А, Антон 22.11: лаконично и легко): ребро корпуса к центру камеры срезано
+     * плоскостью на CHAMFER от центра по диагонали (скос кончается в CH_K от центра по каждой оси), на скосе — линза в
+     * рамке, сверху три щели радиатора (текстура replicator_projector). Ход, пазы и гнёзда — прежние.
+     */
+    private static final float CHAMFER = 0.36F, CH_K = CHAMFER * (float) Math.sqrt(2) - BODY;
+    private static final float LENS_W = 0.15F, LENS_H = 0.13F, LENS_D = 0.03F, LENS_AT = CHAMFER + 0.01F;
+    /** Центр линзы от центра корпуса по x и по z (откуда идёт луч). */
+    private static final float LENS_OUT = LENS_AT * (float) Math.sqrt(0.5);
     /**
      * Тайминги (с): выдвижение 0,25 + 0,015 на угол — все снаружи за 0,3 с от начала роста (Антон 21.11: на ускорении
-     * выходили, когда скелет уже рос). Калибровка на центр площадки — CALIB после выдвижения, дальше сразу слежение.
+     * выходили, когда скелет уже рос). Калибровка (без лучей, проекторы встают к началу волны) — CALIB после выдвижения, дальше сразу слежение.
      * MOVE_HOLD — сколько после последнего сдвига линии роста она считается идущей (облик с сервера приходит на 0,5 с
      * позже самого роста).
      */
@@ -63,7 +88,6 @@ final class LaserProjectors {
      * Цвет корпуса: в раскадровке side_lower с 9aa4a8 без затенения; в игре грани затенены (0,5–0,8) и стоят за UU и
      * стеклом — 9aa4a8 выходил почти чёрным, поэтому светлее (cdd7d8, как светлая часть паза).
      */
-    private static final float BODY_R = 0xcd / 255F, BODY_G = 0xd7 / 255F, BODY_B = 0xd8 / 255F;
     private static final int LENS_OFF = 0x24413F, LENS_READY = 0x3F7C7A, LENS_LIT = 0x8FF0F0;
     private static final int CORE = 0xE8FFFF, HALO = 0x5FD8DC, SPOT = 0x9FF4F4;
 
@@ -73,6 +97,8 @@ final class LaserProjectors {
      * сотни мелких массивов: цель луча, углы линзы, оси луча.
      */
     private static final float[] TARGET = new float[3];
+    /** Скачок цели луча (пиксели модели), который не повторять мгновенно, и скорость ведения к новой цели (1/с). */
+    private static final float JUMP = 1.5F, SWEEP = 18;
     private static final float[][] LENS_C = new float[8][3];
     private static final float[][] AXES = new float[2][3];
     /** Вершины ромбов пятна: 3 осевые плоскости по 4 вершины, единичный радиус. */
@@ -86,8 +112,31 @@ final class LaserProjectors {
 
     private static final class Projector {
         float sy, out, wantPrev = Float.NaN;
+        /** Сглаженная скорость цели по рейке (пиксели/с): с ней проектор идёт вровень с линией, не повторяя скачков. */
+        float vel;
+        /** Откуда взята прошлая цель (MODE_*): ведение «с её скоростью» — только в том же режиме. */
+        int mode = -1;
         final float[] st = new float[3];
         boolean stOk, on;
+        /**
+         * Луч виден: из того места, где линза сейчас, он не проходит сквозь тело (23.11: на переезде к цели, при
+         * стыковке и на паузе луч гаснет, а не идёт сквозь руку). Ведение (on, st) при этом не прерывается.
+         */
+        boolean show;
+        /** Выбранный воксель печати: держится, пока не напечатан и не сменился слот выбора (CloneRenderer.voxelTarget). */
+        final float[] hold = {Float.NaN, 0, 0, 0, 0, 0, 0};
+        /** Цель — настоящий печатаемый воксель (вспышка под лучом), его центр в координатах машины. */
+        boolean vox;
+        final float[] vt = new float[3];
+        /** Отладка (RenderDebug): прошлый шаг по рейке, смены направления за секунду. */
+        float dbgDy;
+        int dbgRev;
+        /** Сколько секунд фронт пропал, а луч держится в прошлой точке (не дольше LOST_HOLD). */
+        float lostFor;
+        /** Отладка: воксель под лучом в прошлом кадре (смена — новый воксель). */
+        final float[] dbgVt = {Float.NaN, 0, 0};
+        /** Отладка: сколько секунд видимый конец луча стоит на месте, пока линия роста движется (залипание). */
+        float dbgStill;
     }
 
     private static final class State {
@@ -101,6 +150,14 @@ final class LaserProjectors {
         boolean anyBeam;
         int beamRgb;
         final Projector[] p = new Projector[8];
+        /** Отладка (RenderDebug): счётчики за секунду и за стадию, этапы выдвижения и калибровки. */
+        final Dbg sec = new Dbg(), run = new Dbg();
+        long dbgSecStart;
+        /** Отладка: сколько секунд игра на паузе (движение считается после PAUSE_SETTLE — проектор доезжает плавно). */
+        float pausedFor;
+        boolean dbgCalib, dbgAllOut, dbgOut, dbgDocked = true;
+        float dbgOutAt;
+        int dbgStage = -1;
 
         State() {
             for (int i = 0; i < 8; i++) {
@@ -109,6 +166,118 @@ final class LaserProjectors {
             }
         }
     }
+
+    /** Отладка: рывки, упоры в концы рейки, пропадания фронта, лучи сквозь тело. */
+    private static final class Dbg {
+        int frames, clamps, lost, maxRev, pushes, maxDyAt = -1;
+        /** maxDyMs — длина кадра с наибольшим шагом: шаг в долгом кадре (сборка сеток) — следствие задержки, не рывок слежения. */
+        float maxDy, maxDyMs;
+        /**
+         * Журнал для проверки без глаз (Антон 23.11): кадры, когда пара на рейке всё же ближе RAIL_GAP (должно быть 0),
+         * и наименьший зазор между центрами; кадры луча не в печатаемый воксель (в начале стадии, на мышцах); смены
+         * вокселя под лучом и время луча на вокселях (среднее удержание); кадры паузы и наибольший сдвиг проектора и
+         * конца луча за кадр паузы (должны стоять).
+         */
+        int overlaps, offVox, voxSwitches, paused;
+        float minGap = 99, voxTime, pauseDy, pauseBeam;
+        /**
+         * Залипание (Антон 25.11: в журнал — измеренный результат, а не намерение): кадры, когда видимый конец луча
+         * стоит на месте дольше STUCK, хотя рост (или откат) идёт и игра не на паузе; наибольшее такое время.
+         * Законное удержание на вокселе — около 0,1 с, и конец луча качается вместе с клоном.
+         */
+        int stuck;
+        float maxStill;
+        final int[] cross = new int[8];
+        final String[] crossPart = new String[8];
+
+        void add(Dbg o) {
+            frames += o.frames;
+            clamps += o.clamps;
+            pushes += o.pushes;
+            lost += o.lost;
+            maxRev = Math.max(maxRev, o.maxRev);
+            overlaps += o.overlaps;
+            offVox += o.offVox;
+            voxSwitches += o.voxSwitches;
+            paused += o.paused;
+            stuck += o.stuck;
+            maxStill = Math.max(maxStill, o.maxStill);
+            minGap = Math.min(minGap, o.minGap);
+            voxTime += o.voxTime;
+            pauseDy = Math.max(pauseDy, o.pauseDy);
+            pauseBeam = Math.max(pauseBeam, o.pauseBeam);
+            if (o.maxDy > maxDy) {
+                maxDy = o.maxDy;
+                maxDyAt = o.maxDyAt;
+                maxDyMs = o.maxDyMs;
+            }
+            for (int i = 0; i < 8; i++) {
+                cross[i] += o.cross[i];
+                if (o.crossPart[i] != null) {
+                    crossPart[i] = o.crossPart[i];
+                }
+            }
+        }
+
+        void clear() {
+            frames = clamps = lost = maxRev = pushes = 0;
+            overlaps = offVox = voxSwitches = paused = stuck = 0;
+            minGap = 99;
+            voxTime = pauseDy = pauseBeam = maxStill = 0;
+            maxDyAt = -1;
+            maxDy = maxDyMs = 0;
+            java.util.Arrays.fill(cross, 0);
+            java.util.Arrays.fill(crossPart, null);
+        }
+
+        boolean abnormal() {
+            return clamps > 0 || maxRev > 6 || maxDy > FOLLOW_MAX || lost * 4 > frames * 8 || crossings() > 0
+                    || overlaps > 0 || offVox > 0 || pauseDy > 0.05F || pauseBeam > 0.05F || stuck > 0;
+        }
+
+        int crossings() {
+            int n = 0;
+            for (int c : cross) {
+                n += c;
+            }
+            return n;
+        }
+
+        String text() {
+            StringBuilder b = new StringBuilder();
+            b.append(frames).append(" frames, max step ").append(String.format("%.2f", maxDy)).append(" px")
+                    .append(maxDyAt >= 0 ? String.format(" (p%d, frame %.0f ms)", maxDyAt, maxDyMs) : "").append(", max reversals/s ").append(maxRev)
+                    .append(", rail clamps ").append(clamps).append(", pair pushes ").append(pushes)
+                    .append(", front lost ").append(lost).append(" projector-frames")
+                    .append(", pair overlaps ").append(overlaps)
+                    .append(minGap < 99 ? String.format(" (min gap %.2f, need %.2f)", minGap, RAIL_GAP) : "")
+                    .append(", beams not on a print voxel ").append(offVox).append(" projector-frames")
+                    .append(", beams stuck >").append(String.format("%.1f", STUCK)).append(" s ").append(stuck)
+                    .append(" projector-frames").append(maxStill > 0 ? String.format(" (longest still beam end %.2f s)", maxStill) : "")
+                    .append(voxSwitches > 0 ? String.format(", voxel hold avg %.0f ms (%d switches)", voxTime * 1000 / voxSwitches, voxSwitches) : "")
+                    .append(paused > 0 ? String.format(", paused %d frames (after the first %.1f s): max projector step %.3f px, max beam end move %.3f px",
+                            paused, PAUSE_SETTLE, pauseDy, pauseBeam) : "");
+            b.append(", beams hidden behind body: ");
+            if (crossings() == 0) {
+                b.append("none");
+            } else {
+                for (int i = 0; i < 8; i++) {
+                    if (cross[i] > 0) {
+                        b.append('p').append(i).append(' ').append(crossPart[i]).append(' ').append(cross[i]).append("f ");
+                    }
+                }
+            }
+            return b.toString().trim();
+        }
+    }
+
+    private static final String MODE_CH = "DCBPHS";
+    /** Сколько луч держится в прошлой точке, когда фронт пропал (с): дольше — гаснет, проектор едет к началу волны. */
+    private static final float LOST_HOLD = 0.25F;
+    /** Отладка: конец луча стоит дольше этого (с) при идущем росте — залипание (LOST_HOLD 0,25 с плюс кадр — ещё не оно). */
+    private static final float STUCK = 0.4F;
+    /** Отладка: с какой секунды паузы проекторы и лучи должны стоять (раньше — плавный доезд к цели). */
+    private static final float PAUSE_SETTLE = 0.5F;
 
     private static float dock(int i) {
         return i % 2 == 0 ? DOCK_HI : DOCK_LO;
@@ -125,10 +294,16 @@ final class LaserProjectors {
      * Должны ли проекторы быть снаружи: рост начат, стадия ниже кожи, есть энергия, клон не погиб; настройка включена.
      * moving — линия роста идёт прямо сейчас: выдвигаться сразу, не дожидаясь облика с сервера.
      */
+    /** Машина дальше подробной отрисовки (раздел «Производительность»): ставит RenderReplicator перед renderSolid. */
+    static boolean far;
+
     private static boolean wantOut(TileReplicator te, boolean moving) {
-        return MRConfig.CLIENT.laserProjectors && te.getStage() < 4 && !te.isDecaying()
-                && (moving || te.getLookCurrent() && te.getLookStage() < 4 && te.getLookLight() != BlockReplicator.Light.OFF);
+        return MRConfig.PERFORMANCE.laserProjectors && te.getStage() < SKIN && !te.isDecaying()
+                && (moving || te.getLookCurrent() && te.getLookStage() < SKIN && te.getLookLight() != BlockReplicator.Light.OFF);
     }
+
+    /** Номер стадии «Кожа» (последняя): на ней проекторы убраны. */
+    private static final int SKIN = TileReplicator.STAGES - 1;
 
     private static float smooth(float x) {
         x = Math.max(0, Math.min(1, x));
@@ -140,15 +315,28 @@ final class LaserProjectors {
         return x < 0.5F ? x * 2 : 2 - x * 2;
     }
 
+    /**
+     * Высота проектора у места, откуда пойдёт волна растущей стадии (CloneRenderer.waveOrigin): верхний на 2,4 пикселя
+     * выше, нижний на 2,4 ниже, в пределах рейки; tmp — рабочий массив.
+     */
+    private static float startY(TileReplicator te, float partialTicks, boolean hi, float ylo, float yhi, float[] tmp) {
+        CloneRenderer.waveOrigin(te, partialTicks, tmp);
+        return Math.max(ylo, Math.min(yhi, tmp[1] + (hi ? 2.4F : -2.4F)));
+    }
+
     /** Обновить положения (раз за кадр, в основном проходе). */
     private static void update(TileReplicator te, State s, float partialTicks) {
         long now = System.nanoTime();
         float dt = s.last == 0 ? -1 : (now - s.last) / 1e9F;
         s.last = now;
+        float rawDt = dt;
         boolean snap = !(dt > 0 && dt < 0.25F); // первый кадр или машина долго была вне экрана — сразу на место
         if (snap) {
             dt = 0;
         }
+        // долгий кадр (сборка кусочков на старте стадии — до 0,2 с) не превращается в рывок: шаг не длиннее 1/20 с
+        // (журнал 22.11: скачок 9,7 пикселя на старте сосудов)
+        dt = Math.min(dt, 0.05F);
         float f = te.getShownGrowth(partialTicks);
         if (te.getStage() == s.prevStage && !Float.isNaN(s.prevF) && Math.abs(f - s.prevF) > 1e-6F) {
             s.still = 0;
@@ -156,6 +344,13 @@ final class LaserProjectors {
             s.still += dt;
         }
         s.prevF = f;
+        if (te.getStage() != s.prevStage) {
+            // новая стадия: прежняя точка луча — на прошлом слое; лучи заново от начала волны новой стадии
+            for (Projector p : s.p) {
+                p.stOk = false;
+                p.hold[0] = Float.NaN;
+            }
+        }
         s.prevStage = te.getStage();
         boolean moving = !snap && s.still < MOVE_HOLD;
         boolean want = wantOut(te, moving);
@@ -180,7 +375,8 @@ final class LaserProjectors {
         BlockReplicator.Light light = te.getLookLight();
         // лучи — пока рост или откат по облику, а также пока линия идёт (облик ещё не пришёл): цвет по откату
         boolean rollback = light == BlockReplicator.Light.ROLLBACK || te.getLookRollback();
-        boolean beams = light == BlockReplicator.Light.GROW || light == BlockReplicator.Light.ROLLBACK || moving;
+        // дальше подробной отрисовки лучей нет: проекторы стоят снаружи, поиск вокселей и проверка лучей не считаются
+        boolean beams = !far && (light == BlockReplicator.Light.GROW || light == BlockReplicator.Light.ROLLBACK || moving);
         s.beamRgb = rollback ? Shimmer.color(te.getWorld()) : -1;
         boolean calib = s.out && s.since < CALIB_END; // калибровка: фиксированные 0,6 с после выдвижения
         float t = (te.getWorld().getTotalWorldTime() + partialTicks) / 20F;
@@ -188,14 +384,25 @@ final class LaserProjectors {
         float[] target = TARGET;
         s.anyOut = false;
         s.anyBeam = false;
+        boolean dbg = RenderDebug.on();
+        StringBuilder modes = dbg ? new StringBuilder(8) : null;
+        boolean paused = dbg && Minecraft.getMinecraft().isGamePaused();
+        s.pausedFor = paused ? s.pausedFor + dt : 0;
+        if (dbg && !snap) {
+            s.sec.frames++;
+            if (paused) {
+                s.sec.paused++;
+            }
+        }
         for (int i = 0; i < 8; i++) {
             Projector p = s.p[i];
             int ci = i / 2;
             boolean hi = i % 2 == 0;
             float dock = dock(i);
             float ylo = hi ? DOCK_LO + 1.4F : DOCK_LO, yhi = hi ? DOCK_HI : DOCK_HI - 1.4F;
-            float start = hi ? ylo : DOCK_LO;
-            float want_y = p.sy;
+            float want_y = p.sy, sy0 = p.sy;
+            int mode = MODE_HOLD;
+            boolean lost = false;
             boolean hasTarget = false;
             if (s.out) {
                 if (snap) {
@@ -204,37 +411,67 @@ final class LaserProjectors {
                     p.out = Math.min(1, p.out + dt / EXTEND);
                 }
                 if (calib) {
-                    want_y = start;
-                    if (beams) {
-                        target[0] = 8;
-                        target[1] = 2.3F;
-                        target[2] = 8;
-                        hasTarget = true;
-                    }
+                    // калибровка — без лучей (Антон 22.11: пучок в одну точку на старте лишний): проекторы только
+                    // встают на высоту, откуда пойдёт волна стадии (мозг, сердце, позвоночник, середина туловища),
+                    // верхний чуть выше, нижний чуть ниже, — а не к низу рейки (печать нервов начинается сверху)
+                    want_y = startY(te, partialTicks, hi, ylo, yhi, target);
+                    mode = MODE_CALIB;
                 } else if (beams) {
                     float ph = i + (((i * 0.29F) % 1) * 0.7F + 0.3F * tri(t * 0.75F + i * 0.31F)) / 3.7F;
-                    if (CloneRenderer.laserTarget(te, partialTicks, ph, target)) {
-                        hasTarget = true;
-                        want_y = Math.max(ylo, Math.min(yhi, target[1] + (hi ? 2.4F : -2.4F)));
+                    float d = reach(smooth(p.out)); // линза — как у луча в renderBeams
+                    // на входе — прошлая точка луча (поиск вокселя рядом с ней), NaN — луча не было
+                    if (p.stOk) {
+                        System.arraycopy(p.st, 0, target, 0, 3);
                     } else {
-                        // слоя на линии пока нет (срез ещё не виден, смена стадии): луч там, где был, а если его не
-                        // было — в центр площадки; проектор стоит
-                        if (p.stOk) {
-                            System.arraycopy(p.st, 0, target, 0, 3);
-                        } else {
-                            target[0] = 8;
-                            target[1] = 2.3F;
-                            target[2] = 8;
-                        }
+                        target[0] = Float.NaN;
+                    }
+                    int r = CloneRenderer.laserTarget(te, partialTicks, ph, i, CX[ci], CZ[ci],
+                            CX[ci] + M_X[ci] * d + IN_X[ci] * LENS_OUT, p.sy, CZ[ci] + IN_Z[ci] * d + IN_Z[ci] * LENS_OUT, target,
+                            p.hold);
+                    p.vox = r == 2;
+                    if (p.vox) {
+                        System.arraycopy(target, 0, p.vt, 0, 3);
+                    }
+                    if (r != 0) {
+                        p.lostFor = 0;
+                        // −1: мышца этой части сейчас не растёт — проектор едет к её точке, луч погашен
+                        hasTarget = r > 0;
+                        want_y = Math.max(ylo, Math.min(yhi, target[1] + (hi ? 2.4F : -2.4F)));
+                        mode = r > 0 ? MODE_BEAM : MODE_PARK;
+                    } else if (p.stOk && p.lostFor < LOST_HOLD) {
+                        // фронт на миг пропал: луч там, где был, проектор стоит. Не дольше LOST_HOLD: в конце отката
+                        // (Антон 23.11: «при откате наблюдались залипания лазера») у корня дерева печати вокселей со
+                        // стороны половины проекторов нет секундами — луч висел в последней точке
+                        p.lostFor += dt;
+                        System.arraycopy(p.st, 0, target, 0, 3);
                         hasTarget = true;
+                        lost = true; // в журнале — тот же луч (B), режим ведения — прежний HOLD
+                        if (dbg) {
+                            s.sec.lost++;
+                        }
+                    } else {
+                        // слоя на линии ещё нет (начало стадии): луч погашен, а не в пол площадки (Антон 22.11),
+                        // проектор ждёт у места, откуда пойдёт волна
+                        want_y = startY(te, partialTicks, hi, ylo, yhi, target);
+                        mode = MODE_START;
                     }
                 }
             } else {
                 want_y = dock;
+                mode = MODE_DOCK;
                 if (Math.abs(p.sy - dock) < 0.05F) {
                     p.sy = dock;
                     p.out = snap ? 0 : Math.max(0, p.out - dt / EXTEND);
                 }
+            }
+            if (Float.isNaN(want_y) || Float.isNaN(p.sy)) { // точка не нашлась — стоять, а не уехать в никуда
+                if (dbg) {
+                    RenderDebug.event(te, "projector p" + i + ": NaN " + (Float.isNaN(p.sy) ? "position" : "target")
+                            + " in mode " + MODE_CH.charAt(mode) + ", held");
+                }
+                p.sy = Float.isNaN(p.sy) ? dock : p.sy;
+                want_y = p.sy;
+                mode = MODE_HOLD;
             }
             // по рейке едет только полностью выдвинутый проектор; в гнездо заезжает, только встав напротив него
             if (p.out > 0.98F || snap) {
@@ -245,40 +482,229 @@ final class LaserProjectors {
                 if (s.out && calib) {
                     p.sy += (want_y - p.sy) * ky;
                 } else {
-                    // рядом с целью — ещё и с её скоростью: проектор едет вровень с линией при любой скорости роста
-                    if (near && dt > 0 && !Float.isNaN(p.wantPrev)) {
-                        p.sy += want_y - p.wantPrev;
+                    // рядом с целью — ещё и с её скоростью: проектор едет вровень с линией при любой скорости роста.
+                    // Скорость — сглаженная (VEL_RATE), а подтяжка к самой цели мягкая (NEAR_RATE): точка на кромке
+                    // скачет от кадра к кадру на доли пикселя, и проектор, повторявший её, дрожал 30–40 раз в секунду
+                    // (журнал 22.11, Антон: «стробоскопят»)
+                    if (dt > 0 && !Float.isNaN(p.wantPrev) && mode == p.mode
+                            && Math.abs(want_y - p.wantPrev) < FOLLOW_MAX) {
+                        p.vel += ((want_y - p.wantPrev) / dt - p.vel) * (1 - (float) Math.exp(-dt * VEL_RATE));
+                    } else {
+                        p.vel = 0; // новый режим или скачок цели: скорость заново
+                    }
+                    if (p.sy + p.vel * dt > yhi || p.sy + p.vel * dt < ylo) {
+                        p.vel = 0; // у конца рейки скорость не толкает за него
+                    }
+                    if (near) {
+                        p.sy += p.vel * dt;
+                        k = snap ? 1 : 1 - (float) Math.exp(-dt * NEAR_RATE);
                     }
                     p.sy += (want_y - p.sy) * k;
                 }
+                if (dbg && !snap && (p.sy < ylo - 0.01F || p.sy > yhi + 0.01F)) {
+                    s.sec.clamps++;
+                }
+                p.sy = Math.max(ylo, Math.min(yhi, p.sy)); // никогда не с рейки
+            }
+            if (!hi) { // пара на одной рейке готова: верхний и нижний не проходят друг сквозь друга
+                Projector up = s.p[i - 1];
+                if ((up.out > 0.98F || snap) && (p.out > 0.98F || snap) && up.sy - p.sy < RAIL_GAP) {
+                    // упёрлись: расходятся поровну, у конца рейки другой отступает на весь зазор
+                    float push = (RAIL_GAP - (up.sy - p.sy)) / 2;
+                    float uy = Math.min(DOCK_HI, up.sy + push), ly = Math.max(DOCK_LO, p.sy - push);
+                    if (uy - ly < RAIL_GAP) {
+                        if (uy >= DOCK_HI) {
+                            ly = uy - RAIL_GAP;
+                        } else {
+                            uy = ly + RAIL_GAP;
+                        }
+                    }
+                    up.sy = uy;
+                    p.sy = ly;
+                    up.vel = Math.max(up.vel, 0); // скорость навстречу соседу гаснет
+                    p.vel = Math.min(p.vel, 0);
+                    if (dbg && !snap) {
+                        s.sec.pushes++;
+                    }
+                }
+            }
+            if (dbg && !snap && !hi) {
+                Projector up = s.p[i - 1];
+                if (up.out > 0.98F && p.out > 0.98F) {
+                    float gap = up.sy - p.sy;
+                    s.sec.minGap = Math.min(s.sec.minGap, gap);
+                    if (gap < RAIL_GAP - 0.01F) {
+                        s.sec.overlaps++;
+                    }
+                }
+            }
+            if (dbg && !snap && paused && s.pausedFor > PAUSE_SETTLE) {
+                s.sec.pauseDy = Math.max(s.sec.pauseDy, Math.abs(p.sy - sy0));
+            }
+            if (dbg && !snap) {
+                float dy = p.sy - sy0;
+                if (mode != MODE_DOCK && Math.abs(dy) > s.sec.maxDy) { // заезд в гнездо — быстрый по замыслу
+                    s.sec.maxDy = Math.abs(dy);
+                    s.sec.maxDyAt = i;
+                    s.sec.maxDyMs = rawDt * 1000;
+                }
+                if (Math.abs(dy) > 0.02F && Math.abs(p.dbgDy) > 0.02F && dy * p.dbgDy < 0) {
+                    p.dbgRev++;
+                }
+                if (Math.abs(dy) > 0.02F) {
+                    p.dbgDy = dy;
+                }
             }
             p.wantPrev = snap ? Float.NaN : want_y;
+            p.mode = mode;
             p.on = hasTarget && beams && p.out > 0.9F;
+            float st0x = p.st[0], st0y = p.st[1], st0z = p.st[2];
+            boolean st0ok = p.stOk;
             if (p.on) {
-                // конец луча — точно на контуре клона на высоте среза в этот кадр (то же сглаженное значение роста,
-                // что у отрисовки клона), без своего догоняния: проектор подтягивается за ним
-                System.arraycopy(target, 0, p.st, 0, 3);
+                // конец луча — точно на кромке волны в этот кадр (то же сглаженное значение роста, что у отрисовки
+                // клона); проектор подтягивается за ним. Переход на другую часть тела или другое место (дальше
+                // JUMP пикселей модели) — быстрым ведением луча, а не скачком
+                float jx = target[0] - p.st[0], jy = target[1] - p.st[1], jz = target[2] - p.st[2];
+                if (p.stOk && !snap && jx * jx + jy * jy + jz * jz > JUMP * JUMP) {
+                    float k = 1 - (float) Math.exp(-dt * SWEEP);
+                    p.st[0] += jx * k;
+                    p.st[1] += jy * k;
+                    p.st[2] += jz * k;
+                } else {
+                    System.arraycopy(target, 0, p.st, 0, 3);
+                }
                 p.stOk = true;
-                s.anyBeam = true;
+                float d = reach(smooth(p.out));
+                String hit = CloneRenderer.beamCrosses(te, partialTicks, CX[ci] + M_X[ci] * d + IN_X[ci] * LENS_OUT, p.sy,
+                        CZ[ci] + IN_Z[ci] * d + IN_Z[ci] * LENS_OUT, p.st);
+                p.show = hit == null;
+                s.anyBeam |= p.show;
+                if (dbg && !snap) {
+                    if (p.show && !p.vox && !lost) { // «фронт пропал» (lost) считается отдельно
+                        s.sec.offVox++;
+                    }
+                    if (p.vox) { // воксель — по точке в координатах клона (hold): в координатах машины он качается с клоном
+                        s.sec.voxTime += dt;
+                        if (p.hold[0] != p.dbgVt[0] || p.hold[1] != p.dbgVt[1] || p.hold[2] != p.dbgVt[2]) {
+                            s.sec.voxSwitches++;
+                            System.arraycopy(p.hold, 0, p.dbgVt, 0, 3);
+                        }
+                    }
+                    // конец луча, как он рисуется в этот кадр: стоит ли он на месте, пока линия роста движется.
+                    // Точное равенство: верная цель качается вместе с клоном (BOB) и хоть немного, но сдвигается,
+                    // а залипший луч держит одну и ту же точку в координатах машины
+                    if (p.show && st0ok && !paused && moving) {
+                        boolean same = p.st[0] == st0x && p.st[1] == st0y && p.st[2] == st0z;
+                        p.dbgStill = same ? p.dbgStill + dt : 0;
+                        if (p.dbgStill > STUCK) {
+                            s.sec.stuck++;
+                        }
+                        s.sec.maxStill = Math.max(s.sec.maxStill, p.dbgStill);
+                    } else {
+                        p.dbgStill = 0;
+                    }
+                    if (paused && s.pausedFor > PAUSE_SETTLE && st0ok) {
+                        float mx = p.st[0] - st0x, my = p.st[1] - st0y, mz = p.st[2] - st0z;
+                        s.sec.pauseBeam = Math.max(s.sec.pauseBeam, (float) Math.sqrt(mx * mx + my * my + mz * mz));
+                    }
+                }
+                if (dbg && !snap && hit != null) {
+                    s.sec.cross[i]++;
+                    s.sec.crossPart[i] = hit;
+                }
             } else {
                 p.stOk = false;
+                p.show = false;
             }
             if (p.out > 0 || Math.abs(p.sy - dock) > 0.01F) {
                 s.anyOut = true;
             }
+            if (dbg) {
+                modes.append(MODE_CH.charAt(lost ? MODE_BEAM : mode));
+            }
+        }
+        if (dbg) {
+            debug(te, s, partialTicks, f, calib, modes);
         }
         // прозрачный проход вызывается для машины, только пока есть лучи (TileReplicator.shouldRenderInPass)
         te.laserBeams = s.anyBeam;
     }
 
+    /** Журнал (RenderDebug): выдвижение, калибровка, режимы, раз в секунду — только отклонения, за стадию — итог. */
+    private static void debug(TileReplicator te, State s, float partialTicks, float f, boolean calib, StringBuilder modes) {
+        String pct = String.format("%.1f%%", f * 100);
+        if (s.out != s.dbgOut) {
+            s.dbgOut = s.out;
+            s.dbgAllOut = false;
+            s.dbgOutAt = 0;
+            s.dbgDocked = false;
+            RenderDebug.always(te, s.out ? "projectors extending: stage " + te.getStage() + ", growth " + pct
+                    : "projectors docking: stage " + te.getStage() + ", light " + te.getLookLight());
+        }
+        if (s.out) {
+            s.dbgOutAt = s.since;
+            boolean all = true;
+            for (Projector p : s.p) {
+                all &= p.out >= 1;
+            }
+            if (all && !s.dbgAllOut) {
+                s.dbgAllOut = true;
+                RenderDebug.always(te, String.format("all projectors out %.2f s after start, growth %s", s.since, pct));
+            }
+        } else if (!s.anyOut && !s.dbgDocked) {
+            s.dbgDocked = true;
+            RenderDebug.always(te, "projectors docked");
+        }
+        if (s.dbgCalib && !calib && s.out) {
+            float[] o = new float[3];
+            CloneRenderer.waveOrigin(te, partialTicks, o);
+            StringBuilder b = new StringBuilder();
+            for (int i = 0; i < 8; i++) {
+                b.append(i > 0 ? " " : "").append(String.format("%.1f", s.p[i].sy));
+            }
+            RenderDebug.always(te, String.format("calibration done at %s y %.1f (upper +2.4, lower -2.4, rail %.1f..%.1f): "
+                    + "projectors y [%s]", CloneRenderer.originName(te), o[1], DOCK_LO, DOCK_HI, b));
+        }
+        s.dbgCalib = calib && s.out;
+        RenderDebug.state(te, "projectors", (s.out ? "out" : s.anyOut ? "docking" : "docked") + ", modes " + modes
+                + " (D dock, C calib, B beam, P park, H hold, S wait at wave start)"
+                + (s.beamRgb >= 0 ? ", rollback colour" : ""));
+        long now = System.currentTimeMillis();
+        if (s.dbgSecStart == 0) {
+            s.dbgSecStart = now;
+        }
+        if (now - s.dbgSecStart >= 1000) {
+            for (Projector p : s.p) {
+                s.sec.maxRev = Math.max(s.sec.maxRev, p.dbgRev);
+                p.dbgRev = 0;
+            }
+            if (s.sec.frames > 0 && s.sec.abnormal()) {
+                RenderDebug.event(te, "projectors last 1 s: " + s.sec.text());
+            }
+            s.run.add(s.sec);
+            s.sec.clear();
+            s.dbgSecStart = now;
+        }
+        if (te.getStage() != s.dbgStage) {
+            if (s.run.frames > 0) {
+                RenderDebug.always(te, "projectors over stage " + s.dbgStage + ": " + s.run.text());
+            }
+            s.run.clear();
+            s.dbgStage = te.getStage();
+        }
+    }
+
     // --- основной проход: проекторы ---
 
-    private static final String SIDE_LOWER = "matterrebirth:blocks/replicator_side_lower";
+    /** Корпус проектора 32x32: бок, верх с радиатором, скос с рамкой линзы, лицо линзы (tools/replicator/gen_projector.py). */
+    static final String PROJECTOR = "matterrebirth:blocks/replicator_projector";
     /** Белая плитка атласа: линзы — цветом вершин (так же, как корпус, — с текстурой и нормалями). */
     static final String WHITE = "matterrebirth:blocks/replicator_white";
     private static boolean reloadHook;
-    /** Текстурные координаты: корпус — середина side_lower, белое — середина белой плитки; считаются раз до F3+T. */
-    private static float bu0, bv0, bu1, bv1, wu, wv;
+    /** Текстурные координаты: корпус — начало и размер плитки проектора, белое — середина белой плитки; раз до F3+T. */
+    private static float pu0, pdu, pv0, pdv, wu, wv;
+    /** Корпус, который сейчас пишется: центр и направление к центру камеры (без выделения памяти). */
+    private static float qx, qz, qix, qiz;
     private static boolean spritesOk;
 
     /**
@@ -321,8 +747,10 @@ final class LaserProjectors {
                 }
                 tess.draw();
                 GlStateManager.glEndList();
+                RenderDebug.event(null, "built docked projectors: 8 projectors, 1 list");
             }
-            GlStateManager.callList(dockedList); // свет — текущий (lightmap задан выше), в списке его нет
+            RenderDebug.src(RenderDebug.PROJ);
+            RenderDebug.list(dockedList); // свет — текущий (lightmap задан выше), в списке его нет
         } else {
             sprites(mc);
             boolean rollback = s.beamRgb >= 0;
@@ -332,7 +760,7 @@ final class LaserProjectors {
             buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_TEX_COLOR_NORMAL);
             for (int i = 0; i < 8; i++) {
                 Projector p = s.p[i];
-                int lens = p.on ? lit : s.out && p.out > 0.9F ? LENS_READY : LENS_OFF;
+                int lens = p.on && p.show ? lit : s.out && p.out > 0.9F ? LENS_READY : LENS_OFF;
                 projector(buf, i, p.sy, smooth(p.out), lens, false);
             }
             tess.draw();
@@ -347,15 +775,18 @@ final class LaserProjectors {
             return;
         }
         spritesOk = true;
-        TextureAtlasSprite body = mc.getTextureMapBlocks().getAtlasSprite(SIDE_LOWER);
+        TextureAtlasSprite body = mc.getTextureMapBlocks().getAtlasSprite(PROJECTOR);
         TextureAtlasSprite white = mc.getTextureMapBlocks().getAtlasSprite(WHITE);
-        // корпус 0,9 пикселя модели — столько же текстуры из середины грани (как у элемента модели того же размера)
-        bu0 = body.getInterpolatedU(7.55);
-        bu1 = body.getInterpolatedU(8.45);
-        bv0 = body.getInterpolatedV(7.55);
-        bv1 = body.getInterpolatedV(8.45);
+        pu0 = body.getMinU();
+        pdu = body.getMaxU() - pu0;
+        pv0 = body.getMinV();
+        pdv = body.getMaxV() - pv0;
         wu = white.getInterpolatedU(8);
         wv = white.getInterpolatedV(8);
+        // журнал (Антон 25.11: мерить результат): какие спрайты атласа реально взяты; missingno — текстура потеряна
+        RenderDebug.event(null, "projector sprites: body " + body.getIconName() + String.format(" (u %.4f..%.4f, v %.4f..%.4f)",
+                pu0, pu0 + pdu, pv0, pv0 + pdv) + ", lens " + white.getIconName()
+                + ("missingno".equals(body.getIconName()) || "missingno".equals(white.getIconName()) ? " - TEXTURE MISSING" : ""));
     }
 
     /**
@@ -367,64 +798,95 @@ final class LaserProjectors {
     }
 
     /**
-     * Корпус и линза одного проектора. docked — в гнезде: только грани, которые видны из камеры (к камере, верх и низ в
-     * зазоре гнезда); остальные упираются в стенки гнезда. Выдвинутый задний — без грани, утопленной в стенку.
+     * Корпус и линза одного проектора. Корпус — куб со скошенным ребром к центру камеры (пятигранная призма). docked — в
+     * гнезде: только грани, которые видны из камеры (скос, бока к камере, верх и низ в зазоре гнезда; у задних бок по x
+     * в зазоре ниши не виден); остальные упираются в стенки гнезда. Выдвинутый задний — без грани, утопленной в стенку.
      */
     private static void projector(BufferBuilder buf, int i, float y, float out, int lensRgb, boolean docked) {
         int ci = i / 2;
         float mx = M_X[ci], ix = IN_X[ci], iz = IN_Z[ci];
         float d = reach(out);
         float x = CX[ci] + mx * d, z = CZ[ci] + iz * d;
-        float x0 = x - BODY, x1 = x + BODY, y0 = y - BODY, y1 = y + BODY, z0 = z - BODY, z1 = z + BODY;
         boolean back = mx == 0;
-        boolean px = !docked || mx > 0, nx = !docked || mx < 0;
-        boolean pz = docked ? iz > 0 : !(back && iz < 0), nz = docked ? iz < 0 : !(back && iz > 0);
-        box(buf, x0, y0, z0, x1, y1, z1, BODY_R, BODY_G, BODY_B, px, nx, pz, nz);
-        // линза на ребре к центру камеры: местная ось z — к (ix, iz), ось x — поперёк
+        qx = x;
+        qz = z;
+        qix = ix;
+        qiz = iz;
+        // местные оси: s — по x к центру камеры, t — по z к центру; скос — от (B, K) до (K, B)
+        float b = BODY, k = CH_K, y0 = y - b, y1 = y + b;
         float r2 = (float) Math.sqrt(0.5);
+        // верх (плитка с радиатором) и низ: пятиугольник = четырёхугольник и треугольник (повтор вершины)
+        for (int h = 0; h < 2; h++) {
+            float yy = h == 0 ? y1 : y0, sh = h == 0 ? 1F : 0.5F, ny = h == 0 ? 1 : -1, u0 = h == 0 ? 16 : 0;
+            cap(buf, -b, -b, yy, u0, sh, ny);
+            cap(buf, b, -b, yy, u0, sh, ny);
+            cap(buf, b, k, yy, u0, sh, ny);
+            cap(buf, k, b, yy, u0, sh, ny);
+            cap(buf, -b, -b, yy, u0, sh, ny);
+            cap(buf, k, b, yy, u0, sh, ny);
+            cap(buf, -b, b, yy, u0, sh, ny);
+            cap(buf, -b, b, yy, u0, sh, ny);
+        }
+        float kt = (k + b) / (2 * b) * 16; // до скоса — часть плитки бока
+        if (!docked || !back) { // бок к центру по x (у задних в гнезде — в зазоре ниши)
+            side(buf, b, -b, b, k, y0, y1, 0, kt, 0.6F, 1, 0);
+        }
+        side(buf, -b, b, k, b, y0, y1, 0, kt, 0.8F, 0, 1); // бок к центру по z
+        if (!docked) {
+            side(buf, -b, -b, -b, b, y0, y1, 0, 16, 0.6F, -1, 0);
+            if (!back) {
+                side(buf, -b, -b, b, -b, y0, y1, 0, 16, 0.8F, 0, -1);
+            }
+        }
+        // скос: плитка с рамкой линзы (нижняя левая четверть текстуры)
+        float sn = 0.7F;
+        pv(buf, b, k, y0, 0, 32, sn, r2, 0, r2);
+        pv(buf, k, b, y0, 16, 32, sn, r2, 0, r2);
+        pv(buf, k, b, y1, 16, 16, sn, r2, 0, r2);
+        pv(buf, b, k, y1, 0, 16, sn, r2, 0, r2);
+        // линза на скосе: местная ось z — к (ix, iz), ось x — поперёк
         float fzx = ix * r2, fzz = iz * r2, fxx = iz * r2, fxz = -ix * r2;
         float lr = (lensRgb >> 16 & 255) / 255F, lg = (lensRgb >> 8 & 255) / 255F, lb = (lensRgb & 255) / 255F;
         float[][] c = LENS_C;
-        for (int k = 0; k < 8; k++) {
-            float lx = (k & 1) == 0 ? -LENS_W : LENS_W, ly = (k & 2) == 0 ? -LENS_H : LENS_H, lz = LENS_AT + ((k & 4) == 0 ? -LENS_D : LENS_D);
-            c[k][0] = x + lx * fxx + lz * fzx;
-            c[k][1] = y + ly;
-            c[k][2] = z + lx * fxz + lz * fzz;
+        for (int n = 0; n < 8; n++) {
+            float lx = (n & 1) == 0 ? -LENS_W : LENS_W, ly = (n & 2) == 0 ? -LENS_H : LENS_H, lz = LENS_AT + ((n & 4) == 0 ? -LENS_D : LENS_D);
+            c[n][0] = x + lx * fxx + lz * fzx;
+            c[n][1] = y + ly;
+            c[n][2] = z + lx * fxz + lz * fzz;
         }
-        white(buf, c[4], c[5], c[7], c[6], lr, lg, lb, fzx, 0, fzz);                                 // перед
+        // лицо линзы — плитка с ободком (нижняя правая четверть текстуры), бока, верх и низ — белая плитка
+        float lu0 = pu0 + pdu * 0.5F, lu1 = pu0 + pdu, lv0 = pv0 + pdv * 0.5F, lv1 = pv0 + pdv;
+        buf.pos(c[4][0], c[4][1], c[4][2]).tex(lu0, lv1).color(lr, lg, lb, 1F).normal(fzx, 0, fzz).endVertex();
+        buf.pos(c[5][0], c[5][1], c[5][2]).tex(lu1, lv1).color(lr, lg, lb, 1F).normal(fzx, 0, fzz).endVertex();
+        buf.pos(c[7][0], c[7][1], c[7][2]).tex(lu1, lv0).color(lr, lg, lb, 1F).normal(fzx, 0, fzz).endVertex();
+        buf.pos(c[6][0], c[6][1], c[6][2]).tex(lu0, lv0).color(lr, lg, lb, 1F).normal(fzx, 0, fzz).endVertex();
         white(buf, c[1], c[3], c[7], c[5], lr * 0.7F, lg * 0.7F, lb * 0.7F, fxx, 0, fxz);             // бок +x
         white(buf, c[0], c[4], c[6], c[2], lr * 0.7F, lg * 0.7F, lb * 0.7F, -fxx, 0, -fxz);           // бок −x
         white(buf, c[2], c[6], c[7], c[3], lr, lg, lb, 0, 1, 0);                                     // верх
         white(buf, c[0], c[1], c[5], c[4], lr * 0.5F, lg * 0.5F, lb * 0.5F, 0, -1, 0);                // низ
     }
 
-    /** Корпус: верх и низ всегда, бока — по флагам; текстура side_lower, притушенная цветом корпуса. */
-    private static void box(BufferBuilder buf, float x0, float y0, float z0, float x1, float y1, float z1, float r, float g, float b,
-                            boolean px, boolean nx, boolean pz, boolean nz) {
-        tex(buf, x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0, r, g, b, 0, 1, 0);
-        tex(buf, x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1, r * 0.5F, g * 0.5F, b * 0.5F, 0, -1, 0);
-        if (pz) {
-            tex(buf, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, r * 0.8F, g * 0.8F, b * 0.8F, 0, 0, 1);
-        }
-        if (nz) {
-            tex(buf, x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0, r * 0.8F, g * 0.8F, b * 0.8F, 0, 0, -1);
-        }
-        if (px) {
-            tex(buf, x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1, r * 0.6F, g * 0.6F, b * 0.6F, 1, 0, 0);
-        }
-        if (nx) {
-            tex(buf, x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0, r * 0.6F, g * 0.6F, b * 0.6F, -1, 0, 0);
-        }
+    /** Вершина верха или низа: плитка с левым краем u0 (в текселях текстуры 32), координаты плитки — по s и t. */
+    private static void cap(BufferBuilder buf, float s, float t, float y, float u0, float shade, float ny) {
+        pv(buf, s, t, y, u0 + (s + BODY) / (2 * BODY) * 16, (t + BODY) / (2 * BODY) * 16, shade, 0, ny, 0);
     }
 
-    /** Грань корпуса по четырём вершинам a, b, c, d (без промежуточных массивов). */
-    private static void tex(BufferBuilder buf, float ax, float ay, float az, float bx, float by, float bz,
-                            float cx, float cy, float cz, float dx, float dy, float dz, float r, float g, float bl,
-                            float nx, float ny, float nz) {
-        buf.pos(ax, ay, az).tex(bu0, bv1).color(r, g, bl, 1F).normal(nx, ny, nz).endVertex();
-        buf.pos(bx, by, bz).tex(bu1, bv1).color(r, g, bl, 1F).normal(nx, ny, nz).endVertex();
-        buf.pos(cx, cy, cz).tex(bu1, bv0).color(r, g, bl, 1F).normal(nx, ny, nz).endVertex();
-        buf.pos(dx, dy, dz).tex(bu0, bv0).color(r, g, bl, 1F).normal(nx, ny, nz).endVertex();
+    /**
+     * Бок от (s0, t0) до (s1, t1) по всей высоте: плитка бока от u0 до u1 текселей (у укороченных скосом — часть
+     * плитки, без рамки у скоса). Нормаль (ns, nt) — в местных осях.
+     */
+    private static void side(BufferBuilder buf, float s0, float t0, float s1, float t1, float y0, float y1, float u0, float u1,
+                             float shade, float ns, float nt) {
+        pv(buf, s0, t0, y0, u0, 16, shade, ns, 0, nt);
+        pv(buf, s1, t1, y0, u1, 16, shade, ns, 0, nt);
+        pv(buf, s1, t1, y1, u1, 0, shade, ns, 0, nt);
+        pv(buf, s0, t0, y1, u0, 0, shade, ns, 0, nt);
+    }
+
+    /** Вершина корпуса в местных осях (s, t) текущего проектора; u, v — тексели текстуры проектора (0..32). */
+    private static void pv(BufferBuilder buf, float s, float t, float y, float u, float v, float shade, float ns, float ny, float nt) {
+        buf.pos(qx + s * qix, y, qz + t * qiz).tex(pu0 + pdu * u / 32, pv0 + pdv * v / 32).color(shade, shade, shade, 1F)
+                .normal(ns * qix, ny, nt * qiz).endVertex();
     }
 
     private static void white(BufferBuilder buf, float[] a, float[] b, float[] c, float[] d, float r, float g, float bl,
@@ -464,15 +926,19 @@ final class LaserProjectors {
         buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
         for (int i = 0; i < 8; i++) {
             Projector p = s.p[i];
-            if (!p.on) {
+            if (!p.on || !p.show) {
                 continue;
             }
             int ci = i / 2;
             float d = reach(smooth(p.out));
             // начало луча — центр линзы: (0,36; 0,36) от центра корпуса к центру камеры
-            float ox = CX[ci] + M_X[ci] * d + IN_X[ci] * 0.36F, oy = p.sy, oz = CZ[ci] + IN_Z[ci] * d + IN_Z[ci] * 0.36F;
+            float ox = CX[ci] + M_X[ci] * d + IN_X[ci] * LENS_OUT, oy = p.sy, oz = CZ[ci] + IN_Z[ci] * d + IN_Z[ci] * LENS_OUT;
             float fl = 0.85F + 0.15F * (float) Math.sin(t * 31 + i * 1.7F);
             beam(buf, ox, oy, oz, p.st, coreRgb, 0.035F, 0.95F * fl, haloRgb, 0.2F, 0.22F * fl);
+            if (p.vox) {
+                // воксель под лучом вспыхивает (Антон 22.11): чуть больше вокселя, чтобы не лечь на его грани
+                flash(buf, p.vt, CloneRenderer.voxelSize() * 0.62F, spotRgb, 0.55F * fl);
+            }
             spot(buf, p.st, spotRgb, 0.65F * (1.1F + 0.25F * (float) Math.sin(t * 23 + i)) / 1.1F, 0.9F * fl);
         }
         tess.draw();
@@ -536,6 +1002,21 @@ final class LaserProjectors {
             buf.pos(e[0] - vx, e[1] - vy, e[2] - vz).color(cR, cG, cB, ca).endVertex();
             buf.pos(e[0] + vx, e[1] + vy, e[2] + vz).color(cR, cG, cB, ca).endVertex();
             buf.pos(ox + vx, oy + vy, oz + vz).color(cR, cG, cB, ca).endVertex();
+        }
+    }
+
+    /** Вспышка печатаемого вокселя: куб с центром c и полустороной r (6 граней, аддитивно). */
+    private static void flash(BufferBuilder buf, float[] c, float r, int rgb, float a) {
+        float cr = (rgb >> 16 & 255) / 255F, cg = (rgb >> 8 & 255) / 255F, cb = (rgb & 255) / 255F;
+        float x0 = c[0] - r, x1 = c[0] + r, y0 = c[1] - r, y1 = c[1] + r, z0 = c[2] - r, z1 = c[2] + r;
+        float[][] q = {
+                {x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1}, {x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0},
+                {x0, y0, z0, x0, y1, z0, x1, y1, z0, x1, y0, z0}, {x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1},
+                {x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0}, {x1, y0, z0, x1, y1, z0, x1, y1, z1, x1, y0, z1}};
+        for (float[] v : q) {
+            for (int k = 0; k < 4; k++) {
+                buf.pos(v[k * 3], v[k * 3 + 1], v[k * 3 + 2]).color(cr, cg, cb, a).endVertex();
+            }
         }
     }
 

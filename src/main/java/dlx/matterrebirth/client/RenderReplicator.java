@@ -93,10 +93,47 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         }
     }
 
+    /** IrisApi.isRenderingShadowPass (Actinium, Iris) через отражение; без шейдерного мода — null. */
+    private static java.lang.reflect.Method shadowMethod;
+    private static Object irisApi;
+    private static boolean irisChecked;
+
+    /** Идёт ли проход теней шейдера (Iris, Actinium); без шейдерного мода или без пакета шейдеров — нет. */
+    private static boolean shadowPass() {
+        if (!irisChecked) {
+            irisChecked = true;
+            try {
+                Class<?> c = Class.forName("net.irisshaders.iris.api.v0.IrisApi");
+                irisApi = c.getMethod("getInstance").invoke(null);
+                shadowMethod = c.getMethod("isRenderingShadowPass");
+            } catch (Throwable t) {
+                shadowMethod = null;
+            }
+        }
+        if (shadowMethod == null) {
+            return false;
+        }
+        try {
+            return (Boolean) shadowMethod.invoke(irisApi);
+        } catch (Throwable t) {
+            shadowMethod = null;
+            return false;
+        }
+    }
+
     @Override
     public void render(TileReplicator te, double x, double y, double z, float partialTicks, int destroyStage, float alpha) {
         IBlockState state = te.getWorld().getBlockState(te.getPos());
         if (state.getBlock() != MRContent.replicator || state.getValue(BlockReplicator.PART) != BlockReplicator.Part.LOWER) {
+            return;
+        }
+        if (!MRConfig.PERFORMANCE.cloneShadows && shadowPass()) {
+            // карта теней шейдера (Iris, Actinium): клон, проекторы, лучи, экранчик и пузырьки в неё не рисуются —
+            // тень внутри капсулы почти не видна, а проход стоил почти столько же, сколько обычный (журнал 23.11:
+            // 0,08 мс на машину сверх 0,10). Корпус машины — модель блока, его тень остаётся
+            if (RenderDebug.on()) {
+                RenderDebug.time("shadow pass skipped", 0);
+            }
             return;
         }
         EnumFacing facing = state.getValue(BlockReplicator.FACING);
@@ -108,15 +145,36 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         GlStateManager.translate(-0.5, 0, -0.5);
         GlStateManager.scale(1 / 16.0, 1 / 16.0, 1 / 16.0);
 
+        boolean dbg = RenderDebug.on();
+        long t0 = dbg ? System.nanoTime() : 0;
         if (MinecraftForgeClient.getRenderPass() == 1) {
             // прозрачный проход (после UU и стекла): только лучи проекторов (5з)
             LaserProjectors.renderBeams(te, partialTicks);
             GlStateManager.popMatrix();
+            if (dbg) {
+                RenderDebug.time("beams", System.nanoTime() - t0);
+            }
             return;
         }
 
+        // «Производительность»: дальше detailDistance блоков от игрока (до середины машины) — без светодиодов и лучей
+        int detail = MRConfig.PERFORMANCE.detailDistance;
+        double cx = x + 0.5, cy = y + 1, cz = z + 0.5;
+        boolean far = detail > 0 && cx * cx + cy * cy + cz * cz > (double) detail * detail;
+        CloneRenderer.lite = far || !MRConfig.PERFORMANCE.ledPrint;
+        LaserProjectors.far = far;
+        RenderDebug.beginCalls();
         CloneRenderer.render(this, te, partialTicks); // клон первым: пузырьки за ним прячутся, стекло и UU ложатся поверх
+        long t1 = dbg ? System.nanoTime() : 0;
         LaserProjectors.renderSolid(te, partialTicks); // проекторы и штанги (5з); положения — раз за кадр, здесь
+        if (dbg) {
+            long t2 = System.nanoTime();
+            RenderDebug.time("clone", t1 - t0);
+            RenderDebug.time("projectors", t2 - t1);
+            RenderDebug.endCalls(te, "stage " + te.getStage() + " " + (int) (te.getShownGrowth(partialTicks) * 100) + "%"
+                    + (CloneRenderer.lite ? " plain cut" : ""));
+            debugConfig();
+        }
 
         float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240F, 240F); // огни светятся сами
@@ -133,9 +191,64 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         GlStateManager.enableLighting();
         GlStateManager.enableTexture2D();
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
+        if (dbg) {
+            RenderDebug.time("solid", System.nanoTime() - t0);
+            RenderDebug.state(te, "rings", (MRConfig.CLIENT.ringGlow ? "glow " : "glow off in config, ") + light
+                    + (te.getLookRollback() ? " rollback shimmer" : ""));
+            RenderDebug.state(te, "detail", (far ? "far (beyond " + detail + " blocks): plain cut, no beams"
+                    : MRConfig.PERFORMANCE.ledPrint ? "full" : "led print off: plain cut")
+                    + (MRConfig.PERFORMANCE.cloneShadows ? ", clone shadows on" : ""));
+        }
         GlStateManager.popMatrix();
 
         drawBubbles(te, x, y, z, partialTicks);
+    }
+
+    /** Язык, для которого уже проверены подписи настроек (журнал). */
+    private static String langChecked;
+
+    /**
+     * Журнал: значения настроек отображения (строка при смене — видно, что Forge сбросил или игрок сменил), FPS для
+     * строк time и раз на язык — проверка, что у каждой настройки мода есть подпись и подсказка (Антон 23.11: пункты
+     * тест-плана — по журналу).
+     */
+    private static void debugConfig() {
+        Minecraft mc = Minecraft.getMinecraft();
+        RenderDebug.fps = Minecraft.getDebugFPS();
+        MRConfig.Performance pf = MRConfig.PERFORMANCE;
+        RenderDebug.state(null, "config", "performance: cloneShadows " + pf.cloneShadows + ", laserProjectors " + pf.laserProjectors
+                + ", ledPrint " + pf.ledPrint + ", detailDistance " + pf.detailDistance + "; client: ringGlow "
+                + MRConfig.CLIENT.ringGlow + ", debugClearGlass " + MRConfig.CLIENT.debugClearGlass);
+        String lang = mc.getLanguageManager().getCurrentLanguage().getLanguageCode();
+        if (lang.equals(langChecked)) {
+            return;
+        }
+        langChecked = lang;
+        java.util.List<String> missing = new java.util.ArrayList<>();
+        int keys = 0;
+        for (java.lang.reflect.Field cat : MRConfig.class.getFields()) {
+            net.minecraftforge.common.config.Config.LangKey ck = cat.getAnnotation(net.minecraftforge.common.config.Config.LangKey.class);
+            if (ck == null) {
+                continue;
+            }
+            java.util.List<String> want = new java.util.ArrayList<>();
+            want.add(ck.value());
+            want.add(ck.value() + ".tooltip");
+            for (java.lang.reflect.Field f : cat.getType().getFields()) {
+                net.minecraftforge.common.config.Config.LangKey k = f.getAnnotation(net.minecraftforge.common.config.Config.LangKey.class);
+                if (k != null) {
+                    want.add(k.value());
+                    want.add(k.value() + ".tooltip");
+                }
+            }
+            for (String k : want) {
+                keys++;
+                if (!net.minecraft.client.resources.I18n.hasKey(k)) {
+                    missing.add(k);
+                }
+            }
+        }
+        RenderDebug.always(null, "config labels (" + lang + "): " + keys + " keys, missing " + (missing.isEmpty() ? "none" : missing));
     }
 
     /** Привязать текстуру (для CloneRenderer: bindTexture защищён). */
@@ -201,7 +314,8 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
 
     /**
      * Огни поверх тёмного экранчика текстуры replicator_front. Тексели картинки 32x32 на лице: столбец u, строка снизу vy
-     * (как в генераторе gen_textures5a.py). Лампочки UU (9, 4) и EU (11, 4), деления стадий 14 + 2i в строке 4,
+     * (как в генераторе gen_textures5a.py). Лампочки UU (9, 4) и EU (10, 4), шесть делений стадий 12 + 2i в строке 4
+     * (21.11: шестое деление — стадия «Органы»; EU встала вплотную к UU),
      * полоса здоровья 9..22 в строке 5.
      */
     private void drawScreen(TileReplicator te, float partialTicks) {
@@ -217,10 +331,10 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             }
         }
         lamp(buf, 9, te.getLookUuLamp(), LED_UU, time);
-        lamp(buf, 11, te.getLookEuLamp(), LED_EU, time);
+        lamp(buf, 10, te.getLookEuLamp(), LED_EU, time);
         int stage = te.getLookStage();
         for (int i = 0; i < Math.min(stage, TileReplicator.STAGES); i++) {
-            texel(buf, 14 + i * 2, 4, 1, SEGMENT_DONE);
+            texel(buf, 12 + i * 2, 4, 1, SEGMENT_DONE);
         }
         // текущая стадия — цветом колец: рост медленно пульсирует, тревога быстро, ожидание и пауза ровно (Антон 08.11)
         BlockReplicator.Light light = te.getLookLight();
@@ -228,15 +342,29 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             int mode = light == BlockReplicator.Light.GROW ? 2
                     : light == BlockReplicator.Light.ALERT || light == BlockReplicator.Light.ROLLBACK ? 3 : 1;
             int rgb = segmentColor(light, te.getLookRollback(), Shimmer.color(te.getWorld()));
-            texel(buf, 14 + stage * 2, 4, 1, dim(rgb, pulse(mode, time)));
+            texel(buf, 12 + stage * 2, 4, 1, dim(rgb, pulse(mode, time)));
         }
+        int hw = 0;
         if (stage >= TileReplicator.STAGES) {
             int w = Math.round(14F * te.getLookHealth() / TileReplicator.MAX_HEALTH);
+            hw = w;
             if (w > 0) {
                 texel(buf, 9, 5, w, HEALTH);
             }
         }
         tess.draw();
+        if (RenderDebug.on()) {
+            // как читается экранчик: деления, текущее (цвет и мигание), лампочки (0 нет, 1 ровно, 2 медленно, 3 быстро)
+            String cur = !te.getLookCurrent() ? "look not current" : stage >= TileReplicator.STAGES ? "no current (done)"
+                    : light == BlockReplicator.Light.OFF ? "current off"
+                    : "current " + (stage + 1) + " " + light + (te.getLookRollback() ? " shimmer" : "")
+                    + (light == BlockReplicator.Light.GROW ? " slow pulse"
+                    : light == BlockReplicator.Light.ALERT || light == BlockReplicator.Light.ROLLBACK ? " fast pulse" : " steady");
+            RenderDebug.state(te, "screen", "done " + Math.min(stage, TileReplicator.STAGES) + "/" + TileReplicator.STAGES
+                    + ", " + cur + ", UU lamp " + te.getLookUuLamp() + ", EU lamp " + te.getLookEuLamp()
+                    + ", anchor " + (!te.getLookAnchor() ? "-" : te.getLookEu() ? "lit" : "dim")
+                    + (stage >= TileReplicator.STAGES ? ", health " + hw + "/14 (" + te.getLookHealth() + ")" : ""));
+        }
     }
 
     /** Лампочка в строке 4 по режиму: 0 не горит, 1 ровно, 2 медленно, 3 быстро. */
@@ -273,7 +401,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         // на лице (север модели) картинка идёт справа налево по x: тексель u занимает x от 16 - (u + 1) / 2 до 16 - u / 2
         double x0 = 16 - (u + w) / 2.0, x1 = 16 - u / 2.0;
         double y0 = vy / 2.0, y1 = (vy + 1) / 2.0;
-        double z = -0.02;
+        double z = -0.06; // на 1/16 пикселя перед гранью: с 1/50 издалека мерцало бы (точность глубины)
         float r = (rgb >> 16 & 255) / 255F, g = (rgb >> 8 & 255) / 255F, b = (rgb & 255) / 255F;
         buf.pos(x0, y0, z).color(r, g, b, 1F).endVertex();
         buf.pos(x0, y1, z).color(r, g, b, 1F).endVertex();
@@ -285,7 +413,11 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
 
     /**
      * Ореол: полупрозрачное кольцо, ярче всего на самом кольце и тающее внутрь и наружу; складывается со светом под ним.
-     * Пол: круг радиусом 3,75 над полом колодца (высота 2). Излучатель: ромб «радиусом» 3,5 на потолке ниши (16 + 14).
+     * Форма повторяет пиксельное кольцо текстуры, иначе гладкий ореол смазывает его. Пол: правильный восьмиугольник
+     * (в текстуре кольцо — восьмиугольник с ровными сторонами по осям, середина линии в 3,75 от центра) над полом колодца
+     * (высота 2). Излучатель: ромб «радиусом» 3,5 на потолке ниши (16 + 14).
+     * Яркость пола вдвое ниже: верхнюю грань игра освещает полностью, нижнюю (потолок) вдвое темнее, и при 0,55 светлый
+     * пол уходил в сплошной белый диск (Антон 22.11).
      */
     private void drawGlow(int rgb) {
         float r = (rgb >> 16 & 255) / 255F, g = (rgb >> 8 & 255) / 255F, b = (rgb & 255) / 255F;
@@ -298,8 +430,9 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         Tessellator tess = Tessellator.getInstance();
         BufferBuilder buf = tess.getBuffer();
         buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
-        ring(buf, 2.05, 2.7, 3.75, 5.6, 32, r, g, b, 0.55F);
-        ring(buf, 29.95, 2.4, 3.5, 5.2, 4, r, g, b, 0.5F); // 4 отрезка — ромб
+        // на 1/10 пикселя над полом и под потолком: дальше не мерцает
+        ring(buf, 2.1, 2.9 / OCT, 3.75 / OCT, 5.2 / OCT, 8, Math.PI / 8, r, g, b, 0.25F); // восьмиугольник, стороны по осям
+        ring(buf, 29.9, 2.4, 3.5, 5.2, 4, 0, r, g, b, 0.5F); // 4 отрезка — ромб, вершины на осях
         tess.draw();
 
         GlStateManager.shadeModel(GL11.GL_FLAT);
@@ -309,14 +442,17 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         GlStateManager.disableBlend();
     }
 
+    /** Восьмиугольник: от середины стороны до вершины в 1 / cos 22,5° дальше. */
+    private static final double OCT = Math.cos(Math.PI / 8);
+
     /**
-     * Плоское кольцо на высоте y вокруг центра (8, 8): от r0 (прозрачно) к r1 (яркость a) и к r2 (снова прозрачно).
-     * Круг — n отрезков; ромб — 4 отрезка с вершинами на осях.
+     * Плоское многоугольное кольцо на высоте y вокруг центра (8, 8): от r0 (прозрачно) к r1 (яркость a) и к r2
+     * (снова прозрачно). Радиусы — до вершин; n отрезков, первая вершина под углом phase от оси x.
      */
-    private static void ring(BufferBuilder buf, double y, double r0, double r1, double r2, int n,
+    private static void ring(BufferBuilder buf, double y, double r0, double r1, double r2, int n, double phase,
                              float r, float g, float b, float a) {
         for (int i = 0; i < n; i++) {
-            double t0 = Math.PI * 2 * i / n, t1 = Math.PI * 2 * (i + 1) / n;
+            double t0 = phase + Math.PI * 2 * i / n, t1 = phase + Math.PI * 2 * (i + 1) / n;
             double c0 = Math.cos(t0), s0 = Math.sin(t0), c1 = Math.cos(t1), s1 = Math.sin(t1);
             band(buf, y, c0, s0, c1, s1, r0, r1, r, g, b, 0F, a);
             band(buf, y, c0, s0, c1, s1, r1, r2, r, g, b, a, 0F);

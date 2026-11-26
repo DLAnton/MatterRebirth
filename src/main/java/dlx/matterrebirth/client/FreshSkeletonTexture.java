@@ -28,21 +28,35 @@ public class FreshSkeletonTexture extends AbstractTexture {
     @Override
     public void loadTexture(IResourceManager manager) throws IOException {
         deleteGlTexture();
-        // прямо из jar игры (как встроенный пакет ресурсов игры), минуя выбранные пакеты
+        BufferedImage img = source(manager);
+        int w = img.getWidth(), h = img.getHeight();
+        int[] px = img.getRGB(0, 0, w, h, null, 0, w);
+        for (int i = 0; i < px.length; i++) {
+            px[i] = fresh(px[i]);
+        }
+        BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
+        out.setRGB(0, 0, w, h, px, 0, w);
+        TextureUtil.uploadTextureImageAllocate(getGlTextureId(), out, false, false);
+    }
+
+    /** Ванильная картинка скелета — прямо из jar игры (как встроенный пакет ресурсов игры), минуя выбранные пакеты. */
+    private static BufferedImage source(IResourceManager manager) throws IOException {
         InputStream raw = Minecraft.class.getResourceAsStream(VANILLA_PATH);
         if (raw == null) { // нестандартный запуск: тогда через ресурсы (могут быть из пакета)
             raw = manager.getResource(VANILLA).getInputStream();
         }
         try (InputStream in = raw) {
-            BufferedImage img = TextureUtil.readBufferedImage(in);
-            int w = img.getWidth(), h = img.getHeight();
-            int[] px = img.getRGB(0, 0, w, h, null, 0, w);
-            for (int i = 0; i < px.length; i++) {
-                px[i] = fresh(px[i]);
-            }
-            BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
-            out.setRGB(0, 0, w, h, px, 0, w);
-            TextureUtil.uploadTextureImageAllocate(getGlTextureId(), out, false, false);
+            return TextureUtil.readBufferedImage(in);
+        }
+    }
+
+    /** Картинка с прозрачностью свежего скелета (она как у исходника) — для кусочков волны роста; нет — null. */
+    static BufferedImage alphaImage() {
+        try {
+            return source(Minecraft.getMinecraft().getResourceManager());
+        } catch (IOException e) {
+            MatterRebirth.LOG.warn("skeleton texture not read for the growth wave: {}", e.toString());
+            return null;
         }
     }
 

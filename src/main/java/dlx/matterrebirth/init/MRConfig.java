@@ -28,6 +28,39 @@ public class MRConfig {
     @Config.LangKey("matterrebirth.config.client")
     public static final Client CLIENT = new Client();
 
+    // Антон 23.11: всё, что заметно нагружает отрисовку, в одном разделе — игрок на слабом ПК выключает сам
+    @Config.Name("performance")
+    @Config.LangKey("matterrebirth.config.performance")
+    public static final Performance PERFORMANCE = new Performance();
+
+    public static class Performance {
+
+        // без неё клон, проекторы и лучи в проход теней шейдера не рисуются (RenderReplicator); машина и колба отбрасывают тень всегда
+        @Config.Name("cloneShadows")
+        @Config.LangKey("matterrebirth.config.performance.cloneShadows")
+        @Config.Comment("With a shader pack, the clone and the laser projectors also cast shadows (drawn into the shadow pass, about twice the render time of the machine).")
+        public boolean cloneShadows = false;
+
+        // 5з: лазерные проекторы в камере (Антон 21.11); выключены — проекторы стоят в гнёздах, лучей нет
+        @Config.Name("laserProjectors")
+        @Config.LangKey("matterrebirth.config.performance.laserProjectors")
+        @Config.Comment("Laser projectors in the clone replicator chamber: they slide out while the clone grows and trace the growth line. Turn off to keep them docked.")
+        public boolean laserProjectors = true;
+
+        // выключена — слой открывается ровным срезом волны, без светодиодов печати и свечения кромки (CloneRenderer.lite)
+        @Config.Name("ledPrint")
+        @Config.LangKey("matterrebirth.config.performance.ledPrint")
+        @Config.Comment("The growing layer is printed with glowing LEDs and a lit edge. Off: the layer appears with a plain moving cut.")
+        public boolean ledPrint = true;
+
+        // дальше этого расстояния: готовая часть ровным срезом, без светодиодов и лучей; 0 — подробно всегда
+        @Config.Name("detailDistance")
+        @Config.LangKey("matterrebirth.config.performance.detailDistance")
+        @Config.Comment("Distance in blocks up to which the clone print is drawn in full detail (LEDs, lit edge, laser beams). Farther away only the plain cut is drawn. 0 = always in full detail.")
+        @Config.RangeInt(min = 0, max = 256)
+        public int detailDistance = 32;
+    }
+
     public static class Client {
 
         // ореол колец рисует отрисовщик машины; с шейдерами может выглядеть иначе — тогда выключить (Антон 08.11)
@@ -36,11 +69,11 @@ public class MRConfig {
         @Config.Comment("Soft colored glow around the clone replicator's floor and emitter rings. Turn it off if it looks wrong with a shader pack; the rings keep their color.")
         public boolean ringGlow = true;
 
-        // 5з: лазерные проекторы в камере (Антон 21.11); выключены — проекторы стоят в гнёздах, лучей нет
-        @Config.Name("laserProjectors")
-        @Config.LangKey("matterrebirth.config.client.laserProjectors")
-        @Config.Comment("Laser projectors in the clone replicator chamber: they slide out while the clone grows and trace the growth line. Turn off to keep them docked.")
-        public boolean laserProjectors = true;
+        // TODO(релиз): ОТЛАДКА — убрать перед выпуском (просьба Антона 21.11: на время проверок клона). Стекло и UU камеры не рисуются
+        @Config.Name("debugClearGlass")
+        @Config.LangKey("matterrebirth.config.client.debugClearGlass")
+        @Config.Comment("DEBUG, will be removed before release: the clone replicator chamber is drawn without glass and UU-matter, so the clone is seen clearly.")
+        public boolean debugClearGlass = false;
     }
 
     public static class General {
@@ -72,20 +105,20 @@ public class MRConfig {
         // отладочный лог для проверок (Антон 14.11): машина пишет в лог игры, что с ней происходит; Claude читает лог
         @Config.Name("debugLog")
         @Config.LangKey("matterrebirth.config.general.debugLog")
-        @Config.Comment("Write what clone replicators do to the game log: state changes, stages, rollback, returned UU-matter, decay, buttons, alarms. Lines start with [MR-debug]. Off for normal play.")
+        @Config.Comment("Write what clone replicators do to the game log: state changes, stages, rollback, returned UU-matter, decay, buttons, alarms. Lines start with [MR-debug]. The client also writes [MR-render] lines: what is drawn for the clone, projectors (modes, jerks, beams through the body), the small screen, window layout, draw time. Off for normal play.")
         public boolean debugLog = false;
     }
 
     /**
      * Цены клона (5в+, Антон 11.11). Числа сервера; читаются при запуске мира (TileReplicator.loadBalance), поэтому
      * новые значения действуют после перезахода в мир. UU и время делятся по стадиям в постоянной пропорции
-     * 20 / 25 / 15 / 30 / 10 % (скелет, нервы, сосуды, мышцы, кожа).
+     * 20 / 15 / 15 / 15 / 25 / 10 % (нервы, сосуды, органы, скелет, мышцы, кожа).
      */
     public static class Balance {
 
         @Config.Name("cloneUu")
         @Config.LangKey("matterrebirth.config.balance.cloneUu")
-        @Config.Comment("UU-matter for growing one clone, in mB. Split between the stages 20/25/15/30/10 % (skeleton, nerves, vessels, muscles, skin). 16000 is a full replicator tank. Applies after re-entering the world.")
+        @Config.Comment("UU-matter for growing one clone, in mB. Split between the stages 20/15/15/15/25/10 % (nerves, vessels, organs, skeleton, muscles, skin). 16000 is a full replicator tank. Applies after re-entering the world.")
         @Config.RangeInt(min = 20, max = 16000)
         @Config.RequiresWorldRestart
         public int cloneUu = 2000;
