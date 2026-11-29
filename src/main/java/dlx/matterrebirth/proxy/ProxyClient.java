@@ -63,6 +63,12 @@ public class ProxyClient extends Proxy {
         Minecraft.getMinecraft().addScheduledTask(() -> NeuroPanel.set(clones));
     }
 
+    /** 5и: пар из швов при развёртывании машины. */
+    @Override
+    public void tickDeploy(dlx.matterrebirth.tile.TileReplicator te) {
+        dlx.matterrebirth.client.ReplicatorDeploy.tick(te);
+    }
+
     /**
      * Пузырьки в камере (идея Антона 08.11, как у песка душ под водой). Свои, а не частицы Minecraft: частицы рисуются
      * поверх стекла (с шейдерами — после полупрозрачного слоя), а эти рисует отрисовщик машины до стекла и UU, и они видны

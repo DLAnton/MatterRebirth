@@ -30,6 +30,7 @@ import net.minecraft.util.EnumHand;
 import net.minecraft.util.IStringSerializable;
 import net.minecraft.util.NonNullList;
 import net.minecraft.util.SoundCategory;
+import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.RayTraceResult;
 import net.minecraft.util.text.TextComponentTranslation;
@@ -38,6 +39,8 @@ import net.minecraft.world.IBlockAccess;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraftforge.common.util.FakePlayer;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.relauncher.SideOnly;
 
 import javax.annotation.Nullable;
 import java.util.Collections;
@@ -76,6 +79,11 @@ public class BlockReplicator extends Block implements IWrenchable {
     public static final PropertyEnum<Light> LIGHT = PropertyEnum.create("light", Light.class);
     /** В баке есть UU: камера за стеклом заполнена UU. */
     public static final PropertyBool UU = PropertyBool.create("uu");
+    /**
+     * 5и: идёт развёртывание, закрытая модель — без UU и без полосы грани, где ходит крышка паза (её рисует
+     * ReplicatorDeploy); стекло на месте. Тоже только от машины (getActualState), в мире не хранится.
+     */
+    public static final PropertyBool DEPLOY = PropertyBool.create("deploy");
     /** Слабый свет машины, пока кольца горят (в 1.12 свет блока бесцветный: цвет дают кольца и ореол). */
     public static final int LIGHT_LEVEL = 5;
 
@@ -104,7 +112,7 @@ public class BlockReplicator extends Block implements IWrenchable {
         setSoundType(SoundType.METAL);
         setHarvestLevel("pickaxe", 1);
         setDefaultState(blockState.getBaseState().withProperty(FACING, EnumFacing.NORTH).withProperty(PART, Part.LOWER)
-                .withProperty(LIGHT, Light.OFF).withProperty(UU, false));
+                .withProperty(LIGHT, Light.OFF).withProperty(UU, false).withProperty(DEPLOY, false));
     }
 
     /**
@@ -142,9 +150,12 @@ public class BlockReplicator extends Block implements IWrenchable {
         world.setBlockState(lower, base.withProperty(PART, Part.LOWER), 3);
         world.setBlockState(lower.up(), base.withProperty(PART, Part.UPPER), 3);
         TileEntity te = world.getTileEntity(lower);
-        if (te instanceof TileReplicator && placer instanceof EntityPlayer) {
-            ((TileReplicator) te).setOwner((EntityPlayer) placer);
-            registry.add(placer.getUniqueID(), world.provider.getDimension(), lower);
+        if (te instanceof TileReplicator) {
+            ((TileReplicator) te).startDeploy(); // 5и: клиенты рядом покажут развёртывание
+            if (placer instanceof EntityPlayer) {
+                ((TileReplicator) te).setOwner((EntityPlayer) placer);
+                registry.add(placer.getUniqueID(), world.provider.getDimension(), lower);
+            }
         }
         world.playSound(null, lower.up(), SoundEvents.BLOCK_PISTON_EXTEND, SoundCategory.BLOCKS, 0.6F, 1.4F);
     }
@@ -328,7 +339,7 @@ public class BlockReplicator extends Block implements IWrenchable {
 
     @Override
     protected BlockStateContainer createBlockState() {
-        return new BlockStateContainer(this, FACING, PART, LIGHT, UU);
+        return new BlockStateContainer(this, FACING, PART, LIGHT, UU, DEPLOY);
     }
 
     // --- облик (этап 5а) ---
@@ -353,7 +364,9 @@ public class BlockReplicator extends Block implements IWrenchable {
         if (te == null) {
             return state;
         }
-        return state.withProperty(LIGHT, te.getLookLight()).withProperty(UU, te.getLookUu());
+        boolean closed = te.getDeployPhase() == 1; // 5и: пока машина закрыта, кольца погашены
+        return state.withProperty(LIGHT, closed ? Light.OFF : te.getLookLight()).withProperty(UU, te.getLookUu())
+                .withProperty(DEPLOY, closed);
     }
 
     /** Обе части слабо светятся, пока кольца горят. */
@@ -363,7 +376,18 @@ public class BlockReplicator extends Block implements IWrenchable {
             return super.getLightValue(state, world, pos);
         }
         TileReplicator te = lowerTile(state, world, pos);
-        return te != null && te.getLookLight() != Light.OFF ? LIGHT_LEVEL : 0;
+        return te != null && te.getLookLight() != Light.OFF && te.getDeployPhase() != 1 ? LIGHT_LEVEL : 0;
+    }
+
+    /**
+     * Рамка выделения — на всю машину сразу (обе части). У рамки одной части ребро на стыке блоков шло поперёк стекла
+     * (с шейдерами рамка светлая): Антон 29.11 видел его как полосу на стекле.
+     */
+    @Override
+    @SideOnly(Side.CLIENT)
+    public AxisAlignedBB getSelectedBoundingBox(IBlockState state, World world, BlockPos pos) {
+        BlockPos lower = state.getBlock() == this && state.getValue(PART) == Part.UPPER ? pos.down() : pos;
+        return new AxisAlignedBB(lower, lower.add(1, 2, 1));
     }
 
     /** Машина полая: соседние грани не прячутся, свет проходит внутрь камеры. */

@@ -98,18 +98,44 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
     private static Object irisApi;
     private static boolean irisChecked;
 
-    /** Идёт ли проход теней шейдера (Iris, Actinium); без шейдерного мода или без пакета шейдеров — нет. */
-    private static boolean shadowPass() {
+    /** IrisApi.isShaderPackInUse; без шейдерного мода — null. */
+    private static java.lang.reflect.Method packMethod;
+
+    private static void checkIris() {
         if (!irisChecked) {
             irisChecked = true;
             try {
                 Class<?> c = Class.forName("net.irisshaders.iris.api.v0.IrisApi");
                 irisApi = c.getMethod("getInstance").invoke(null);
                 shadowMethod = c.getMethod("isRenderingShadowPass");
+                packMethod = c.getMethod("isShaderPackInUse");
             } catch (Throwable t) {
                 shadowMethod = null;
+                packMethod = null;
             }
         }
+    }
+
+    /**
+     * Включён ли пакет шейдеров (Iris, Actinium). Тогда грани модели блока шейдер затеняет сам (ванильное затенение
+     * по сторонам света выключено), и отрисовщик своих граней корпуса тоже не затеняет (5и, видео Антона 29.11).
+     */
+    static boolean shaderPackInUse() {
+        checkIris();
+        if (packMethod == null) {
+            return false;
+        }
+        try {
+            return (Boolean) packMethod.invoke(irisApi);
+        } catch (Throwable t) {
+            packMethod = null;
+            return false;
+        }
+    }
+
+    /** Идёт ли проход теней шейдера (Iris, Actinium); без шейдерного мода или без пакета шейдеров — нет. */
+    private static boolean shadowPass() {
+        checkIris();
         if (shadowMethod == null) {
             return false;
         }
@@ -137,7 +163,10 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             return;
         }
         EnumFacing facing = state.getValue(BlockReplicator.FACING);
-        BlockReplicator.Light light = te.getLookLight();
+        // 5и: секунды развёртывания после сборки (−1 — не идёт); пока машина закрыта, кольца погашены
+        float deploy = te.getDeployTime(partialTicks);
+        boolean closedLook = te.deployClosedLook(deploy);
+        BlockReplicator.Light light = closedLook ? BlockReplicator.Light.OFF : te.getLookLight();
 
         GlStateManager.pushMatrix();
         GlStateManager.translate(x + 0.5, y, z + 0.5);
@@ -148,7 +177,10 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         boolean dbg = RenderDebug.on();
         long t0 = dbg ? System.nanoTime() : 0;
         if (MinecraftForgeClient.getRenderPass() == 1) {
-            // прозрачный проход (после UU и стекла): только лучи проекторов (5з)
+            // прозрачный проход (после UU и стекла): лучи проекторов (5з); при развёртывании — отблеск по стеклу (5и)
+            if (deploy >= TileReplicator.DEPLOY_SWEEP_FROM && deploy < TileReplicator.DEPLOY_SWEEP_END) {
+                ReplicatorDeploy.renderSweep(te, deploy);
+            }
             LaserProjectors.renderBeams(te, partialTicks);
             GlStateManager.popMatrix();
             if (dbg) {
@@ -175,6 +207,16 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
                     + (CloneRenderer.lite ? " plain cut" : ""));
             debugConfig();
         }
+        if (deploy >= 0) {
+            long d0 = dbg ? System.nanoTime() : 0;
+            if (!shadowPass()) {
+                te.deployFrame(deploy); // кадры считает только обычный проход (с тенями клона сюда заходит и проход теней)
+            }
+            ReplicatorDeploy.renderSolid(te, state, deploy, te.deployClosedLook(deploy)); // 5и: ламели, паз, крышки, контакты
+            if (dbg) {
+                RenderDebug.time("deploy", System.nanoTime() - d0);
+            }
+        }
 
         float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240F, 240F); // огни светятся сами
@@ -182,9 +224,9 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         GlStateManager.disableLighting();
         GlStateManager.disableCull();
 
-        drawScreen(te, partialTicks);
+        drawScreen(te, partialTicks, deploy);
         if (MRConfig.CLIENT.ringGlow && light != BlockReplicator.Light.OFF) {
-            drawGlow(glowColor(light, Shimmer.color(te.getWorld())));
+            drawGlow(glowColor(light, Shimmer.color(te.getWorld())), deploy >= 0 ? ReplicatorDeploy.ringFlash(deploy) : 1);
         }
 
         GlStateManager.enableCull();
@@ -217,7 +259,8 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         RenderDebug.fps = Minecraft.getDebugFPS();
         MRConfig.Performance pf = MRConfig.PERFORMANCE;
         RenderDebug.state(null, "config", "performance: cloneShadows " + pf.cloneShadows + ", laserProjectors " + pf.laserProjectors
-                + ", ledPrint " + pf.ledPrint + ", detailDistance " + pf.detailDistance + "; client: ringGlow "
+                + ", ledPrint " + pf.ledPrint + ", detailDistance " + pf.detailDistance + ", deployAnimation "
+                + pf.deployAnimation + "; client: ringGlow "
                 + MRConfig.CLIENT.ringGlow + ", debugClearGlass " + MRConfig.CLIENT.debugClearGlass);
         String lang = mc.getLanguageManager().getCurrentLanguage().getLanguageCode();
         if (lang.equals(langChecked)) {
@@ -318,10 +361,15 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
      * (21.11: шестое деление — стадия «Органы»; EU встала вплотную к UU),
      * полоса здоровья 9..22 в строке 5.
      */
-    private void drawScreen(TileReplicator te, float partialTicks) {
+    private void drawScreen(TileReplicator te, float partialTicks, float deploy) {
         Tessellator tess = Tessellator.getInstance();
         BufferBuilder buf = tess.getBuffer();
         buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
+        if (deploy >= 0 && deploy < SCREEN_REAL) {
+            deployScreen(buf, deploy);
+            tess.draw();
+            return;
+        }
         float time = te.getWorld().getTotalWorldTime() % 24000 + partialTicks;
         if (te.getLookAnchor()) {
             int bar = te.getLookEu() ? ANCHOR_BAR : mix(ANCHOR_SLOT, ANCHOR_BAR, 0.4F);
@@ -352,6 +400,9 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
                 texel(buf, 9, 5, w, HEALTH);
             }
         }
+        if (deploy >= SCREEN_REAL) {
+            deployScreenTail(buf, te, deploy);
+        }
         tess.draw();
         if (RenderDebug.on()) {
             // как читается экранчик: деления, текущее (цвет и мигание), лампочки (0 нет, 1 ровно, 2 медленно, 3 быстро)
@@ -364,6 +415,63 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
                     + ", " + cur + ", UU lamp " + te.getLookUuLamp() + ", EU lamp " + te.getLookEuLamp()
                     + ", anchor " + (!te.getLookAnchor() ? "-" : te.getLookEu() ? "lit" : "dim")
                     + (stage >= TileReplicator.STAGES ? ", health " + hw + "/14 (" + te.getLookHealth() + ")" : ""));
+        }
+    }
+
+    /**
+     * 5и: проверка ламп при развёртывании (раскадровка v28, drawScreen): планки якоря с 4,8 с, EU с 5,02, UU с 5,24,
+     * деления стадий с 5,3 через 0,05 — каждая загорается с тремя морганиями и горит ровно. Потом деления гаснут по
+     * одному с последнего (с 6,15 через 0,05, каждое тает за 0,15 с), а с 6,55 экранчик показывает настоящее состояние,
+     * и планки и лампочки, которые у машины не горят, тают за 0,4 с (deployScreenTail). Раньше всё гасло разом в 5,97
+     * и в 6,0, сразу после последнего моргания — «слишком внезапно» (Антон 29.11).
+     */
+    private static final float STAGES_OFF = 6.15F, STAGES_OFF_STEP = 0.05F, LAMP_FADE = 0.15F, SCREEN_REAL = 6.55F,
+            TAIL_FADE = 0.4F;
+    /** Цвет погасшей ячейки лампочки на экранчике (как в текстуре replicator_front). */
+    private static final int LAMP_OFF = ANCHOR_SLOT;
+
+    private static void deployScreen(BufferBuilder buf, float t) {
+        if (ReplicatorDeploy.blinkOn(t, 4.8F)) {
+            for (int vy = 3; vy <= 6; vy++) {
+                texel(buf, 7, vy, 1, ANCHOR_BAR);
+                texel(buf, 24, vy, 1, ANCHOR_BAR);
+            }
+        }
+        if (ReplicatorDeploy.blinkOn(t, 5.02F)) {
+            texel(buf, 10, 4, 1, LED_EU);
+        }
+        if (ReplicatorDeploy.blinkOn(t, 5.24F)) {
+            texel(buf, 9, 4, 1, LED_UU);
+        }
+        for (int k = 0; k < TileReplicator.STAGES; k++) {
+            if (!ReplicatorDeploy.blinkOn(t, 5.3F + k * 0.05F)) {
+                continue;
+            }
+            float f = 1 - (t - STAGES_OFF - (TileReplicator.STAGES - 1 - k) * STAGES_OFF_STEP) / LAMP_FADE;
+            if (f > 0) {
+                texel(buf, 12 + k * 2, 4, 1, f >= 1 ? SEGMENT_DONE : mix(LAMP_OFF, SEGMENT_DONE, f));
+            }
+        }
+    }
+
+    /** 5и, конец проверки: поверх настоящего экранчика тают планки и лампочки, которые у машины сейчас не горят. */
+    private static void deployScreenTail(BufferBuilder buf, TileReplicator te, float t) {
+        float f = 1 - (t - SCREEN_REAL) / TAIL_FADE;
+        if (f <= 0) {
+            return;
+        }
+        if (!te.getLookAnchor() || !te.getLookEu()) { // без якоря планки гаснут, без энергии — тускнеют до 0,4
+            int bar = mix(LAMP_OFF, ANCHOR_BAR, te.getLookAnchor() ? 0.4F + 0.6F * f : f);
+            for (int vy = 3; vy <= 6; vy++) {
+                texel(buf, 7, vy, 1, bar);
+                texel(buf, 24, vy, 1, bar);
+            }
+        }
+        if (te.getLookEuLamp() == 0) {
+            texel(buf, 10, 4, 1, mix(LAMP_OFF, LED_EU, f));
+        }
+        if (te.getLookUuLamp() == 0) {
+            texel(buf, 9, 4, 1, mix(LAMP_OFF, LED_UU, f));
         }
     }
 
@@ -419,7 +527,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
      * Яркость пола вдвое ниже: верхнюю грань игра освещает полностью, нижнюю (потолок) вдвое темнее, и при 0,55 светлый
      * пол уходил в сплошной белый диск (Антон 22.11).
      */
-    private void drawGlow(int rgb) {
+    private void drawGlow(int rgb, float flash) {
         float r = (rgb >> 16 & 255) / 255F, g = (rgb >> 8 & 255) / 255F, b = (rgb & 255) / 255F;
         GlStateManager.enableBlend();
         GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
@@ -431,8 +539,9 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         BufferBuilder buf = tess.getBuffer();
         buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
         // на 1/10 пикселя над полом и под потолком: дальше не мерцает
-        ring(buf, 2.1, 2.9 / OCT, 3.75 / OCT, 5.2 / OCT, 8, Math.PI / 8, r, g, b, 0.25F); // восьмиугольник, стороны по осям
-        ring(buf, 29.9, 2.4, 3.5, 5.2, 4, 0, r, g, b, 0.5F); // 4 отрезка — ромб, вершины на осях
+        // flash — вспышка при включении в конце развёртывания (5и), иначе 1
+        ring(buf, 2.1, 2.9 / OCT, 3.75 / OCT, 5.2 / OCT, 8, Math.PI / 8, r, g, b, 0.25F * flash); // восьмиугольник, стороны по осям
+        ring(buf, 29.9, 2.4, 3.5, 5.2, 4, 0, r, g, b, Math.min(1, 0.5F * flash)); // 4 отрезка — ромб, вершины на осях
         tess.draw();
 
         GlStateManager.shadeModel(GL11.GL_FLAT);

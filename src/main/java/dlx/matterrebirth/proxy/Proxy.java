@@ -45,4 +45,8 @@ public class Proxy {
     /** Пузырьки UU в камере репликатора (только клиент; на сервере ничего). */
     public void tickBubbles(World world, BlockPos pos, List<float[]> bubbles, boolean spawn) {
     }
+
+    /** 5и: пар из швов при развёртывании машины (только клиент). */
+    public void tickDeploy(dlx.matterrebirth.tile.TileReplicator te) {
+    }
 }

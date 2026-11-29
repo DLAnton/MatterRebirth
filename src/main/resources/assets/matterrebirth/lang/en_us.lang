@@ -73,6 +73,8 @@ matterrebirth.config.performance.ledPrint=LED print
 matterrebirth.config.performance.ledPrint.tooltip=The growing layer is printed with glowing dots and a lit edge. Off: the layer appears with a plain cut.
 matterrebirth.config.performance.detailDistance=Detail distance
 matterrebirth.config.performance.detailDistance.tooltip=In blocks. Closer: LED print and projector beams; farther: a plain cut without beams. 0 = full detail at any distance.
+matterrebirth.config.performance.deployAnimation=Unfolding on assembly
+matterrebirth.config.performance.deployAnimation.tooltip=The clone replicator unfolds for 6 seconds after assembly: slats fold into the casing and uncover the glass, contacts and lamps light up. Off: the machine appears assembled at once.
 matterrebirth.config.client=Appearance
 matterrebirth.config.client.tooltip=Display settings (per player)
 matterrebirth.config.client.ringGlow=Replicator ring glow

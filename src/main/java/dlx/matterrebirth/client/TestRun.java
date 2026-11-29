@@ -33,7 +33,7 @@ import java.util.function.BooleanSupplier;
  * TODO(релиз): ОТЛАДКА — убрать перед выпуском вместе с TileReplicator.debugTest и проверками debugNoInput.
  * Прогон /mrtest (Антон 25.11: «Сведи ручное тестирование к минимуму, логирование должно давать тебе полную картину
  * поведения машины»): в одиночной игре команда сама проводит машину, на которую смотрит игрок (или ближайшую), через
- * всё, что раньше проверялось руками: рост всех стадий, пауза кнопкой, пауза игры (Esc), F3+T, печать без
+ * всё, что раньше проверялось руками: развёртывание (5и), рост всех стадий, пауза кнопкой, пауза игры (Esc), F3+T, печать без
  * светодиодов, проекторы выключены, отход дальше подробной отрисовки, «Нужно UU», «Диапауза», тени клона, откат
  * без питания с мышц до нервов (с паузой игры и F3+T на откате), снова рост до готового клона. Каждый шаг — строка
  * «mrtest step» в журнале; Claude читает журнал. /mrtest [скорость 1–16, по умолчанию 4] — запуск, /mrtest stop — стоп.
@@ -276,6 +276,7 @@ public final class TestRun {
         Minecraft mc = Minecraft.getMinecraft();
         Runnable none = () -> {
         };
+        s.add(new Step("deploy: unfolding as right after assembly, 8 s (5и)", () -> true, () -> server("deploy"), 8000, none));
         s.add(new Step("restart: clone from nerves, tank and storage full", () -> true, () -> server("restart"), 3000, none));
         s.add(new Step("grow: pause button 5 s at nerves 40%", () -> at(0, 0.4F), () -> server("pause"), 5000, () -> server("pause")));
         s.add(new Step("grow: game paused (Esc menu) 4 s at nerves 70%", () -> at(0, 0.7F),

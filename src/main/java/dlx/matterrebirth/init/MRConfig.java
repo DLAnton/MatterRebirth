@@ -59,6 +59,12 @@ public class MRConfig {
         @Config.Comment("Distance in blocks up to which the clone print is drawn in full detail (LEDs, lit edge, laser beams). Farther away only the plain cut is drawn. 0 = always in full detail.")
         @Config.RangeInt(min = 0, max = 256)
         public int detailDistance = 32;
+
+        // 5и: развёртывание машины при сборке (раскадровка «Рождение клона», Антон 29.11); выключена — сразу собранная
+        @Config.Name("deployAnimation")
+        @Config.LangKey("matterrebirth.config.performance.deployAnimation")
+        @Config.Comment("When the clone replicator is assembled, it unfolds for 6 seconds: slats fold into the casing and uncover the glass, contacts and lamps light up. Off: the machine appears assembled at once.")
+        public boolean deployAnimation = true;
     }
 
     public static class Client {

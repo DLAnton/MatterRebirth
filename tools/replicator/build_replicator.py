@@ -75,7 +75,7 @@ def main(out):
     import gen_textures5a as T5
     with tempfile.TemporaryDirectory() as tmp:
         T5.main(tmp)
-        for n in ('glass_lower', 'glass_upper'):
+        for n in ('glass', 'glass_lower', 'glass_upper'):
             save(Image.open(os.path.join(tmp, 'replicator_%s.png' % n)), n)
     print('ok:', os.path.abspath(out))
 

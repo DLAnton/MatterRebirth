@@ -100,6 +100,11 @@ def main(out):
         suf = '_uu' if uu else ''
         save(g.crop((0, 0, 32, 32)), 'replicator_glass_upper' + suf)
         save(g.crop((0, 32, 32, 64)), 'replicator_glass_lower' + suf)
+    # 5и: стекло модели — одна грань на всю высоту камеры (5..28,5 нижнего блока): окно 26x47 в углу картинки 64x64,
+    # без стыка граней на границе блоков (полоса на стекле, Антон 29.11). Половины выше — только для UU (UuChamberSprite)
+    one = Image.new('RGBA', (64, 64), (0, 0, 0, 0))
+    one.paste(S.glass_tex(False, 47), (0, 0))
+    save(one, 'replicator_glass')
 
     # пол камеры и излучатель на потолке по шести состояниям света
     for st in STATES:

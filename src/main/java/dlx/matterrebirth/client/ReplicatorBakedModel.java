@@ -2,6 +2,7 @@ package dlx.matterrebirth.client;
 
 import dlx.matterrebirth.MatterRebirth;
 import dlx.matterrebirth.block.BlockReplicator;
+import dlx.matterrebirth.tile.TileReplicator;
 import dlx.matterrebirth.init.MRConfig;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.renderer.block.model.BakedQuad;
@@ -23,6 +24,10 @@ import java.util.List;
  * Прозрачность UU — в самой текстуре (UuChamberSprite): вершинную прозрачность Actinium не учитывает.
  * Вне отрисовки чанка (трещины слома) слоя нет — отдаются корпус и стекло, UU только если она есть в баке.
  * Отладка (TODO(релиз), Антон 21.11): с настройкой debugClearGlass стекла и UU нет совсем — клона видно без колбы.
+ * 5и: стекло — одна грань на сторону в модели нижней части, на всю высоту камеры (5..28,5), и при развёртывании тоже
+ * (стоит с самого начала, Антон 29.11). Пока машина закрыта (DEPLOY), нет UU и граней поясов, где
+ * ходят крышки пазов: у верхней части — лицевая грань плиты крышки (y 14..16), у нижней — боковые грани основания
+ * (y 0..2); эти полосы на время развёртывания рисует ReplicatorDeploy.
  */
 public class ReplicatorBakedModel extends BakedModelWrapper<IBakedModel> {
 
@@ -37,9 +42,16 @@ public class ReplicatorBakedModel extends BakedModelWrapper<IBakedModel> {
         boolean uu = state != null && state.getPropertyKeys().contains(BlockReplicator.UU) && state.getValue(BlockReplicator.UU);
         boolean translucent = layer == BlockRenderLayer.TRANSLUCENT;
         boolean clear = MRConfig.CLIENT.debugClearGlass; // TODO(релиз): отладка, убрать
+        boolean deploy = state != null && state.getPropertyKeys().contains(BlockReplicator.DEPLOY) && state.getValue(BlockReplicator.DEPLOY);
+        if (state != null && !deploy && state.getPropertyKeys().contains(BlockReplicator.DEPLOY)) {
+            TileReplicator.openModelBuilds++; // 5и: чанк с обычной моделью собран (смена фазы развёртывания)
+        }
         List<BakedQuad> out = new ArrayList<>(all.size());
         for (BakedQuad quad : all) {
-            if (clear && (isUu(quad) || isGlass(quad))) {
+            if (clear && (isUu(quad) || isGlass(quad)) || deploy && isUu(quad)) {
+                continue;
+            }
+            if (deploy && isCoverBand(state, quad)) {
                 continue;
             }
             if (isUu(quad)) {
@@ -90,6 +102,28 @@ public class ReplicatorBakedModel extends BakedModelWrapper<IBakedModel> {
     }
 
     private static volatile boolean reportedShade;
+
+    /**
+     * 5и: грань пояса, по которой ходит крышка паза: у верхней части — лицевая (y 14..16 модели), у нижней — боковые
+     * (y 0..2). Других граней с такими направлением и высотой у моделей нет.
+     */
+    private static boolean isCoverBand(IBlockState state, BakedQuad quad) {
+        EnumFacing face = quad.getFace(), front = state.getValue(BlockReplicator.FACING);
+        boolean upper = state.getValue(BlockReplicator.PART) == BlockReplicator.Part.UPPER;
+        if (upper ? face != front : face != front.rotateY() && face != front.rotateYCCW()) {
+            return false;
+        }
+        float lo = upper ? 14 / 16F : 0, hi = upper ? 1 : 2 / 16F;
+        int[] data = quad.getVertexData();
+        int stride = quad.getFormat().getIntegerSize();
+        for (int v = 0; v < 4; v++) {
+            float y = Float.intBitsToFloat(data[v * stride + 1]);
+            if (Math.abs(y - lo) > 1e-3F && Math.abs(y - hi) > 1e-3F) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     private static boolean isGlass(BakedQuad quad) {
         return quad.getSprite() != null && quad.getSprite().getIconName().contains("replicator_glass");

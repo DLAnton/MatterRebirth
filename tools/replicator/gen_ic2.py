@@ -70,17 +70,32 @@ def front(on=True):
     t.rect(5,24,26,29,L); t.im.paste(src.crop((6,24,26,30)),(6,24))
     for x in (3,27): t.bolt(x,26,L)
     return t.im
+def cover_rows(t,rows):
+    """5и (Антон 29.11, развёртывание «Ламели»): пояс со швами по краям крышки паза. rows — (строка картинки, вид), вид: 'seam' — шов во всю ширину, 'edge' — корпус со швами у краёв, 'bolts_panel' — болты 2x2 у краёв и
+    панель 6..25, 'slot' — крышка с прорезью-ручкой 6..25 посередине."""
+    for (y,kind) in rows:
+        for x in range(32):
+            if kind=='seam': c=L
+            elif kind=='bolts_panel': c=L if x in (0,31,3,4,27,28) or 6<=x<=25 else P
+            elif kind=='slot': c=L if x in (0,31) or 6<=x<=25 else P
+            else: c=L if x in (0,31) else P
+            t.put(x,y,c)
 def side_lower(on=True):
     t=T(); pillars(t,0,21)
     t.lborder(22,31)
     t.box(6,24,25,29,L); t.soft(7,25,24,28)
     for x in (3,27): t.bolt(x,26,L)
+    # крышка паза боков — строки 28..30 (y 0,52..1,98 модели), шов над ней 27
+    cover_rows(t,[(22,'seam'),(23,'edge'),(24,'bolts_panel'),(25,'bolts_panel'),(26,'edge'),(27,'seam'),
+                  (28,'edge'),(29,'slot'),(30,'edge'),(31,'seam')])
     return t.im
 def side_upper(on=True):
     t=T(); t.lborder(0,7)
     t.box(6,2,25,5,L); t.soft(7,3,24,4)
     for x in (3,27): t.bolt(x,3,L)
     pillars(t,8,31)
+    # крышка паза фасада — строки 1..3 (y 30,02..31,48 модели), шов под ней 4
+    cover_rows(t,[(0,'seam'),(1,'edge'),(2,'slot'),(3,'edge'),(4,'seam'),(5,'edge'),(6,'edge'),(7,'seam')])
     return t.im
 def panel(on=True):
     t=T(P)

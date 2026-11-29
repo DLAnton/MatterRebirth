@@ -418,7 +418,7 @@ final class LaserProjectors {
                     mode = MODE_CALIB;
                 } else if (beams) {
                     float ph = i + (((i * 0.29F) % 1) * 0.7F + 0.3F * tri(t * 0.75F + i * 0.31F)) / 3.7F;
-                    float d = reach(smooth(p.out)); // линза — как у луча в renderBeams
+                    float d = reach(ci, smooth(p.out)); // линза — как у луча в renderBeams
                     // на входе — прошлая точка луча (поиск вокселя рядом с ней), NaN — луча не было
                     if (p.stOk) {
                         System.arraycopy(p.st, 0, target, 0, 3);
@@ -574,7 +574,7 @@ final class LaserProjectors {
                     System.arraycopy(target, 0, p.st, 0, 3);
                 }
                 p.stOk = true;
-                float d = reach(smooth(p.out));
+                float d = reach(ci, smooth(p.out));
                 String hit = CloneRenderer.beamCrosses(te, partialTicks, CX[ci] + M_X[ci] * d + IN_X[ci] * LENS_OUT, p.sy,
                         CZ[ci] + IN_Z[ci] * d + IN_Z[ci] * LENS_OUT, p.st);
                 p.show = hit == null;
@@ -790,11 +790,13 @@ final class LaserProjectors {
     }
 
     /**
-     * Насколько центр проектора отстоит от угла: в гнезде −0,6 (внутри стойки), снаружи 0,15 — корпус в пазу: у передних
-     * его угол (0,3 x 0,3) внутри паза стойки, у задних он утоплен в стенку на 0,3; линза снаружи.
+     * Насколько центр проектора отстоит от угла: снаружи 0,15 — корпус в пазу: у передних его угол (0,3 x 0,3) внутри паза
+     * стойки, у задних он утоплен в стенку на 0,3; линза снаружи. В гнезде: передние −0,45 — гнездо глубиной 0,9 целиком
+     * за стеклом, корпус заподлицо с гранью стойки (Антон 29.11: гнездо глубиной 1,2 начиналось перед стеклом, и проектор
+     * в нём торчал из капсулы); задние −0,6 (внутри ниши стенки).
      */
-    private static float reach(float out) {
-        return -0.6F + 0.75F * out;
+    private static float reach(int ci, float out) {
+        return M_X[ci] != 0 ? -0.45F + 0.6F * out : -0.6F + 0.75F * out;
     }
 
     /**
@@ -805,7 +807,7 @@ final class LaserProjectors {
     private static void projector(BufferBuilder buf, int i, float y, float out, int lensRgb, boolean docked) {
         int ci = i / 2;
         float mx = M_X[ci], ix = IN_X[ci], iz = IN_Z[ci];
-        float d = reach(out);
+        float d = reach(ci, out);
         float x = CX[ci] + mx * d, z = CZ[ci] + iz * d;
         boolean back = mx == 0;
         qx = x;
@@ -930,7 +932,7 @@ final class LaserProjectors {
                 continue;
             }
             int ci = i / 2;
-            float d = reach(smooth(p.out));
+            float d = reach(ci, smooth(p.out));
             // начало луча — центр линзы: (0,36; 0,36) от центра корпуса к центру камеры
             float ox = CX[ci] + M_X[ci] * d + IN_X[ci] * LENS_OUT, oy = p.sy, oz = CZ[ci] + IN_Z[ci] * d + IN_Z[ci] * LENS_OUT;
             float fl = 0.85F + 0.15F * (float) Math.sin(t * 31 + i * 1.7F);

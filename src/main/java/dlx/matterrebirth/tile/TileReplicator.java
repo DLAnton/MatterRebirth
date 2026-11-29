@@ -320,6 +320,46 @@ public class TileReplicator extends TileEntity implements ITickable {
     private final List<float[]> bubbles = new ArrayList<>();
 
     /*
+     * 5и: развёртывание при сборке (раскадровка «Рождение клона», Антон 29.11). Сервер запоминает время мира сборки и
+     * шлёт его клиентам в пакете машины, пока идёт развёртывание (в мир не пишется). Клиент считает фазу: 1 — закрытая
+     * модель (ламели, паз, кольца погашены; стекло уже стоит), 2 — обычная модель, догорают контакты и лампочки.
+     */
+    public static final float DEPLOY_SECONDS = 7F;
+    /** До этого момента развёртывания (с) — закрытая модель (ламели, пазы), потом загораются кольца. */
+    public static final float DEPLOY_MODEL_END = 4.5F;
+    /**
+     * Отблеск по стеклу (ReplicatorDeploy.renderSweep) — единственное, что развёртывание рисует в прозрачном проходе,
+     * только в эти секунды. Стекло с 29.11 стоит в модели блока с самого начала и открывается, когда откидываются
+     * ламели (Антон: жёсткое стекло, выезжающее из крыши, — против логики).
+     */
+    public static final float DEPLOY_SWEEP_FROM = 4.6F, DEPLOY_SWEEP_END = 5.35F;
+    private long deployStart = -1;
+    /** Клиент: данные машины уже приходили. Только что поставленная машина до первого пакета рисуется закрытой. */
+    private boolean synced;
+    /** Клиент: фаза развёртывания 0 / 1 / 2; читают потоки отрисовки чанков (getActualState). */
+    private volatile int deployPhase;
+    /** Клиент: момент развёртывания на прошлом тике (пар из швов, ReplicatorDeploy). */
+    public float deployPrev = -1;
+    /**
+     * Клиент: сколько раз модель блока отдавала грани обычной (не закрытой) машины — любой; считает
+     * ReplicatorBakedModel из потоков сборки чанков. По нему отрисовщик видит, что чанк после смены фазы пересобран.
+     */
+    public static volatile int openModelBuilds;
+    /** Клиент: openModelBuilds на смене фазы 1 → 2; кадров с тех пор, как пересборку увидели (−1 — ещё нет). */
+    private int openBuildsAtSwitch, openFrames = -1;
+    private long switchNanos, openSeenNanos;
+    /**
+     * Сколько ещё держать закрытый облик после того, как чанк начали собирать обычной моделью: не меньше OPEN_FRAMES
+     * кадров и OPEN_HOLD нс. Actinium собирает чанк в другом потоке и выгружает на видеокарту позже: 2 кадров
+     * (17 мс при 120 fps) не хватило (журнал и Антон 29.11). Полосы поясов отрисовщика лежат глубже граней модели и
+     * после её появления ими закрыты, так что запас ничего не удваивает. Стекло в обеих моделях одно и то же.
+     */
+    private static final int OPEN_FRAMES = 3;
+    private static final long OPEN_HOLD = 150_000_000L;
+    /** Предел ожидания пересборки после DEPLOY_MODEL_END (с), если её так и не увидели. */
+    private static final float OPEN_WAIT = 0.5F;
+
+    /*
      * Рост клона на клиент (этап 5б): доля текущей стадии уходит клиентам ступенями по 1/GROWTH_STEPS, не чаще раза
      * в GROWTH_SYNC тиков (смену стадии и прочее sync() шлёт сразу). Клиент плавно догоняет присланное (shownGrowth).
      */
@@ -402,6 +442,8 @@ public class TileReplicator extends TileEntity implements ITickable {
     public void update() {
         sink.update(); // в сеть IC2 встаём на первом тике, когда соседи уже загружены
         if (world.isRemote) {
+            refreshDeployPhase();
+            MatterRebirth.proxy.tickDeploy(this);
             // пузырьки от площадки, пока идёт рост и в баке есть UU (идея Антона 08.11); всплывшие доживают и без роста
             MatterRebirth.proxy.tickBubbles(world, pos, bubbles, getLookLight() == BlockReplicator.Light.GROW && getLookUu());
             tickShownGrowth();
@@ -667,6 +709,90 @@ public class TileReplicator extends TileEntity implements ITickable {
         return bubbles;
     }
 
+    // --- 5и: развёртывание ---
+
+    /** Сервер: машина только что собрана (BlockReplicator.tryForm). */
+    public void startDeploy() {
+        deployStart = world.getTotalWorldTime();
+    }
+
+    /**
+     * Клиент: секунды от начала развёртывания или −1 (не идёт, выключено в «Производительности»). До первого пакета
+     * машины — 0 (закрытая). Часы клиента могут отставать от сервера на тик-другой — тогда тоже 0.
+     */
+    public float getDeployTime(float partialTicks) {
+        if (world == null || !world.isRemote || !MRConfig.PERFORMANCE.deployAnimation) {
+            return -1;
+        }
+        if (!synced) {
+            return 0;
+        }
+        if (deployStart < 0) {
+            return -1;
+        }
+        float t = (world.getTotalWorldTime() - deployStart + partialTicks) / 20F;
+        return t < -2 || t >= DEPLOY_SECONDS ? -1 : Math.max(0, t);
+    }
+
+    /** Клиент: 1 — закрытая модель (ламели, кольца погашены), 2 — конец развёртывания, 0 — нет. */
+    public int getDeployPhase() {
+        if (world == null || !world.isRemote) {
+            return 0;
+        }
+        return synced ? deployPhase : MRConfig.PERFORMANCE.deployAnimation ? 1 : 0;
+    }
+
+    /**
+     * Клиент: отрисовщик рисует закрытый облик (полосы поясов; кольца погашены) — пока модель закрыта и ещё
+     * OPEN_FRAMES кадров и OPEN_HOLD после того, как чанк начали собирать обычной моделью: фаза меняется на тике, а чанк собирается
+     * в другом потоке, и без этого на стыке несколько кадров не было ни полос отрисовщика, ни граней модели.
+     */
+    public boolean deployClosedLook(float t) {
+        if (t < 0) {
+            return false;
+        }
+        int phase = getDeployPhase();
+        return phase == 1 || phase == 2 && t < DEPLOY_MODEL_END + OPEN_WAIT
+                && (openFrames < OPEN_FRAMES || System.nanoTime() - openSeenNanos < OPEN_HOLD);
+    }
+
+    /** Клиент, раз за кадр (основной проход отрисовщика): заметить пересборку чанка после смены фазы 1 → 2. */
+    public void deployFrame(float t) {
+        if (deployPhase != 2) {
+            return;
+        }
+        if (openFrames >= 0) {
+            openFrames++;
+        } else if (openModelBuilds != openBuildsAtSwitch) {
+            openFrames = 0;
+            openSeenNanos = System.nanoTime();
+            debug(String.format(Locale.ROOT, "client: deploy open model built %.0f ms after switch, at %.2f s",
+                    (System.nanoTime() - switchNanos) / 1e6, t));
+        } else if (t >= DEPLOY_MODEL_END + OPEN_WAIT) {
+            openFrames = OPEN_FRAMES;
+            openSeenNanos = 0;
+            debug("client: deploy open model not seen in " + OPEN_WAIT + " s, closed look dropped");
+        }
+    }
+
+    /** Клиент: фаза сменилась — перерисовать обе части (модель, кольца) и пересчитать свет. */
+    private void refreshDeployPhase() {
+        float t = getDeployTime(0);
+        int phase = t < 0 ? 0 : t < DEPLOY_MODEL_END ? 1 : 2;
+        if (phase != deployPhase) {
+            // в журнал — сколько на самом деле прошло от сборки (после конца развёртывания getDeployTime уже −1)
+            float at = deployStart < 0 ? t : (world.getTotalWorldTime() - deployStart) / 20F;
+            debug("client: deploy phase " + deployPhase + " -> " + phase + " at " + String.format(Locale.ROOT, "%.2f", at) + " s");
+            openBuildsAtSwitch = openModelBuilds;
+            openFrames = -1;
+            switchNanos = System.nanoTime();
+            deployPhase = phase;
+            world.markBlockRangeForRenderUpdate(pos, pos.up());
+            world.checkLight(pos);
+            world.checkLight(pos.up());
+        }
+    }
+
     /** 5з: состояние лазерных проекторов на клиенте (client/LaserProjectors), на сервере не используется. */
     public Object laserState;
     /** 5з: у машины есть лучи (ставит LaserProjectors на клиенте раз за кадр). */
@@ -674,18 +800,23 @@ public class TileReplicator extends TileEntity implements ITickable {
 
     /**
      * 5з: в прозрачном проходе отрисовщик вызывается, только пока у машины есть лучи (они ложатся поверх UU и стекла);
-     * без лучей проход пропускается целиком.
+     * без лучей проход пропускается целиком (кроме отблеска по стеклу при развёртывании, 5и).
      */
     @Override
     public boolean shouldRenderInPass(int pass) {
-        return pass == 0 || pass == 1 && laserBeams;
+        if (pass == 0 || pass == 1 && laserBeams) {
+            return true;
+        }
+        float t = pass == 1 ? getDeployTime(0) : -1; // 5и: отблеск по стеклу — в прозрачном проходе
+        return t >= DEPLOY_SWEEP_FROM && t < DEPLOY_SWEEP_END;
     }
 
     /** Отрисовщик рисует по высоте обеих частей (экранчик, ореол колец, позже клон). */
     @Override
     @SideOnly(Side.CLIENT)
     public AxisAlignedBB getRenderBoundingBox() {
-        return new AxisAlignedBB(pos, pos.add(1, 2, 1));
+        AxisAlignedBB box = new AxisAlignedBB(pos, pos.add(1, 2, 1));
+        return getDeployPhase() == 1 ? box.grow(0.15, 0, 0.15) : box; // 5и: полки ламелей выходят за грань на 2 px
     }
 
     /**
@@ -821,6 +952,11 @@ public class TileReplicator extends TileEntity implements ITickable {
      */
     public void debugTest(String what) {
         switch (what) {
+            case "deploy": // 5и: развёртывание, как сразу после сборки
+                startDeploy();
+                sync();
+                debug("test: deploy restarted");
+                break;
             case "restart":
                 stage = 0;
                 progress = 0;
@@ -2142,6 +2278,10 @@ public class TileReplicator extends TileEntity implements ITickable {
         repeat = tag.getBoolean("Repeat");
         paused = tag.getBoolean("Paused");
         look = tag.hasKey("Look") ? tag.getInteger("Look") : -1;
+        if (tag.hasKey("Deploy")) {
+            deployStart = tag.getLong("Deploy"); // 5и: только в пакете клиенту, в мире этого тега нет
+        }
+        synced = true;
         pattern = tag.hasKey("Pattern") ? new ItemStack(tag.getCompoundTag("Pattern")) : ItemStack.EMPTY;
         if (tag.hasUniqueId("OwnerId")) {
             ownerId = tag.getUniqueId("OwnerId");
@@ -2153,7 +2293,11 @@ public class TileReplicator extends TileEntity implements ITickable {
 
     @Override
     public NBTTagCompound getUpdateTag() {
-        return writeToNBT(new NBTTagCompound());
+        NBTTagCompound tag = writeToNBT(new NBTTagCompound());
+        if (deployStart >= 0 && world != null && world.getTotalWorldTime() - deployStart < DEPLOY_SECONDS * 20) {
+            tag.setLong("Deploy", deployStart); // 5и: идёт развёртывание — клиенты, увидевшие машину сейчас, тоже его покажут
+        }
+        return tag;
     }
 
     @Override
@@ -2165,6 +2309,9 @@ public class TileReplicator extends TileEntity implements ITickable {
     public void onDataPacket(NetworkManager net, SPacketUpdateTileEntity pkt) {
         int old = look;
         readFromNBT(pkt.getNbtCompound());
+        if (world != null && world.isRemote) {
+            refreshDeployPhase(); // 5и: первый пакет только что собранной машины — развёртывание началось
+        }
         if (old != look && world != null) {
             // облик сменился: перерисовать обе части (кольца, стекло), при смене «горит / погасло» пересчитать свет
             world.markBlockRangeForRenderUpdate(pos, pos.up());
