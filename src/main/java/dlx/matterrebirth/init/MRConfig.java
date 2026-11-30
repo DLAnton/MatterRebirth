@@ -53,6 +53,13 @@ public class MRConfig {
         @Config.Comment("The growing layer is printed with glowing LEDs and a lit edge. Off: the layer appears with a plain moving cut.")
         public boolean ledPrint = true;
 
+        // 5к–5м: голограмма-контур во время печати и сетчатая волна по фронту (Антон 30.11: в «Производительность»);
+        // дальше detailDistance — контур без сетки
+        @Config.Name("hologram")
+        @Config.LangKey("matterrebirth.config.performance.hologram")
+        @Config.Comment("While the clone is printed, a faint hologram outline of the body in the color of the rings, with a grid wave following the print front (the grid is drawn up to detailDistance). Off: no hologram.")
+        public boolean hologram = true;
+
         // дальше этого расстояния: готовая часть ровным срезом, без светодиодов и лучей; 0 — подробно всегда
         @Config.Name("detailDistance")
         @Config.LangKey("matterrebirth.config.performance.detailDistance")

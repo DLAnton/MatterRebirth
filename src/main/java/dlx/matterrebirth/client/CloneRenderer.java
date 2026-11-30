@@ -69,7 +69,7 @@ final class CloneRenderer {
      */
     private static final float FEET = 3.5F / 16, BOB = 0.5F / 16, BOB_TICKS = 80;
     /** Центр площадки в модели машины (1/16 блока), как у кольца пола (было 7,5 по глубине — на полпикселя к лицу, Антон 08.11). */
-    private static final float CENTER_X = 8, CENTER_Z = 8;
+    static final float CENTER_X = 8, CENTER_Z = 8;
     /** Погибший клон сдвинут назад на столько пикселей клона: середина его наклонённой фигуры — над центром площадки. */
     private static final float DEAD_SHIFT = 3;
     private static final float[] NO_TINT = {1, 1, 1};
@@ -254,6 +254,9 @@ final class CloneRenderer {
         brainBoxes = heartBoxes = null;
         frontRange = null; // зависит от сердца и органов
         java.util.Arrays.fill(TREE, null); // дерево печати — от текстур и json
+        for (byte[][] k : HOLO_KEYS) {
+            k[0] = k[1] = null;
+        }
         musTree = null;
         treeDone = false;
         innerDone = false;
@@ -455,10 +458,10 @@ final class CloneRenderer {
     private static final float[][] SHELL_BOXES = {{-3.75F, 24.5F, -3.75F, 3.75F, 31.75F, 3.75F}, {-3.75F, 11.75F, -1.75F, 3.75F, 23.5F, 1.75F},
             {-6.25F, 12, -1.25F, -3.75F, 24, 1.25F}, {3.75F, 12, -1.25F, 6.25F, 24, 1.25F}, {-3.25F, 0, -1.25F, -0.75F, 12, 1.25F},
             {0.75F, 0, -1.25F, 3.25F, 12, 1.25F}};
-    private static final float[][] MUSCLE_BOXES = {{-4, 24, -4, 4, 32, 4}, {-4, 12, -2, 4, 24, 2}, {-8, 12, -2, -4, 24, 2},
+    static final float[][] MUSCLE_BOXES = {{-4, 24, -4, 4, 32, 4}, {-4, 12, -2, 4, 24, 2}, {-8, 12, -2, -4, 24, 2},
             {4, 12, -2, 8, 24, 2}, {-4, 0, -2, 0, 12, 2}, {0, 0, -2, 4, 12, 2}};
     /** Мышцы при тонком скине: руки 3 пикселя, с 11,5 (как muscle). */
-    private static final float[][] MUSCLE_BOXES_SLIM = {{-4, 24, -4, 4, 32, 4}, {-4, 12, -2, 4, 24, 2}, {-7, 11.5F, -2, -4, 23.5F, 2},
+    static final float[][] MUSCLE_BOXES_SLIM = {{-4, 24, -4, 4, 32, 4}, {-4, 12, -2, 4, 24, 2}, {-7, 11.5F, -2, -4, 23.5F, 2},
             {4, 11.5F, -2, 7, 23.5F, 2}, {-4, 0, -2, 0, 12, 2}, {0, 0, -2, 4, 12, 2}};
     /**
      * На мышцах проектор i ведёт свою часть — со своей стороны клона (Антон 22.11: луч не должен идти через всю модель
@@ -1125,10 +1128,10 @@ final class CloneRenderer {
     private static final long SLOW_FRAME = 8_000_000;
 
     /** Масштаб клона: пиксель клона в пикселях модели машины. */
-    private static final float SCALE = HEIGHT * 16 / 32;
+    static final float SCALE = HEIGHT * 16 / 32;
 
     /** Подъём ступней над началом модели машины, пиксели модели: FEET и покачивание BOB (одно на render и лучи). */
-    private static float feetPx(TileReplicator te, float partialTicks) {
+    static float feetPx(TileReplicator te, float partialTicks) {
         float time = te.getWorld().getTotalWorldTime() % 24000 + partialTicks + (te.getPos().hashCode() & 63);
         return (FEET + BOB * (float) Math.sin(Math.PI * 2 * time / BOB_TICKS)) * 16;
     }
@@ -1145,7 +1148,7 @@ final class CloneRenderer {
     }
 
     /** Тонкие руки у мышц — по скину, как в body. */
-    private static boolean slim(TileReplicator te) {
+    static boolean slim(TileReplicator te) {
         ItemStack pattern = te.getPattern();
         UUID id = pattern.isEmpty() ? null : ItemBloodSample.getOwnerId(pattern);
         CloneSkins.Skin skin = id != null ? CloneSkins.get(id, ItemBloodSample.getOwnerName(pattern), ItemBloodSample.getSkin(pattern))
@@ -2119,6 +2122,132 @@ final class CloneRenderer {
         return (along + ang / 3) / 1.3334F;
     }
 
+    // --- 5м: сетка голограммы по фронту печати (BirthEffects.hologram) ---
+
+    /** Поле голограммы вокруг коробок мышц, пиксели клона. */
+    static final float HOLO_PAD = 0.25F;
+    /**
+     * Ключ узла сетки — у ближайшей клетки вещества слоя не дальше стольких клеток (1/4 пикселя); дальше фронт не доходит.
+     * Органы — только в туловище и голове: у них 2 пикселя, чтобы волна органов не перекидывалась на руки.
+     */
+    private static final int HOLO_REACH = 24, HOLO_REACH_ORGANS = 8;
+    /**
+     * Грани, которыми коробки прилегают друг к другу (сетки на них нет), по частям: биты 0 −x, 1 +x, 2 −y, 3 +y, 4 −z,
+     * 5 +z. Голова — без низа, туловище — без боков, верха и низа, руки — без боков у туловища, ноги — без верха и боков
+     * друг у друга.
+     */
+    private static final int[] HOLO_HIDDEN = {4, 15, 2, 1, 10, 9};
+    /**
+     * [slim] отрезки сетки по 7 чисел (x0 y0 z0 x1 y1 z1, ось нормали грани), пиксели клона: линии по границам пикселей
+     * скина (шаг 1, Антон 30.11: шаг 2 — крупно), узлы — на каждом пикселе и на краях контура.
+     */
+    private static final float[][] HOLO_GRID = {holoGrid(MUSCLE_BOXES), holoGrid(MUSCLE_BOXES_SLIM)};
+    /** [вид волны][slim] ключ волны у концов отрезков (2 на отрезок), 255 — фронт не доходит; собирается с деревом. */
+    private static final byte[][][] HOLO_KEYS = new byte[7][2][];
+
+    private static float[] holoGrid(float[][] boxes) {
+        float[] out = new float[7 * 4096];
+        int n = 0;
+        for (int p = 0; p < 6; p++) {
+            float[] lo = new float[3], hi = new float[3];
+            for (int a = 0; a < 3; a++) {
+                lo[a] = boxes[p][a] - HOLO_PAD;
+                hi[a] = boxes[p][a + 3] + HOLO_PAD;
+            }
+            for (int face = 0; face < 6; face++) {
+                if ((HOLO_HIDDEN[p] >> face & 1) != 0) {
+                    continue;
+                }
+                int w = face / 2, u = (w + 1) % 3, v = (w + 2) % 3;
+                float fixed = face % 2 == 0 ? lo[w] : hi[w];
+                for (int dir = 0; dir < 2; dir++) { // линии поперёк u (вдоль v), потом поперёк v
+                    int a = dir == 0 ? u : v, b = dir == 0 ? v : u;
+                    int na = Math.round(boxes[p][a + 3] - boxes[p][a]), nb = Math.round(boxes[p][b + 3] - boxes[p][b]);
+                    for (int i = 1; i < na; i++) {
+                        for (int j = 0; j < nb; j++) {
+                            for (int e = 0; e < 2; e++) {
+                                int node = j + e; // узел: край контура или граница пикселя
+                                float[] q = new float[3];
+                                q[w] = fixed;
+                                q[a] = boxes[p][a] + i;
+                                q[b] = node == 0 ? lo[b] : node == nb ? hi[b] : boxes[p][b] + node;
+                                System.arraycopy(q, 0, out, n + e * 3, 3);
+                            }
+                            out[n + 6] = w;
+                            n += 7;
+                        }
+                    }
+                }
+            }
+        }
+        return java.util.Arrays.copyOf(out, n);
+    }
+
+    /** Отрезки сетки голограммы (пиксели клона, по 7 чисел: два конца и ось нормали грани). */
+    static float[] holoGrid(boolean slim) {
+        return HOLO_GRID[slim ? 1 : 0];
+    }
+
+    /** Ключи концов отрезков сетки для растущей стадии; null — дерево ещё не собрано или стадии без волны (кожа). */
+    static byte[] holoKeys(TileReplicator te) {
+        int st = te.getStage();
+        if (!treeDone || st < 0 || st >= STAGE_LAYER.length) {
+            return null;
+        }
+        return HOLO_KEYS[STAGE_LAYER[st]][slim(te) ? 1 : 0];
+    }
+
+    /** Ключ фронта печати растущей стадии (как у вокселей: revealed доли роста); −1 — печать не началась. */
+    static int holoTop(TileReplicator te, float partialTicks) {
+        return revealed(te.getShownGrowth(partialTicks));
+    }
+
+    /**
+     * Ключи узлов сетки голограммы по дереву печати t (в фоне, вместе с деревом): ключ ближайшей клетки вещества —
+     * заливкой от вещества наружу по 6 соседям не дальше HOLO_REACH клеток.
+     */
+    private static void holoKeys(int w) {
+        byte[] t = TREE[w];
+        if (t == null) {
+            return;
+        }
+        byte[] fill = t.clone();
+        int[] queue = new int[TREE_N];
+        int head = 0, tail = 0;
+        for (int c = 0; c < TREE_N; c++) {
+            if ((t[c] & 255) < RevealMesh.KEYS - 1) {
+                queue[tail++] = c;
+            }
+        }
+        int[] step = {1, -1, TREE_NX, -TREE_NX, TREE_NX * TREE_NZ, -TREE_NX * TREE_NZ};
+        int reach = w == ORGAN_WAVE ? HOLO_REACH_ORGANS : HOLO_REACH;
+        for (int d = 0; d < reach && head < tail; d++) {
+            int end = tail;
+            while (head < end) {
+                int c = queue[head++];
+                int i = c % TREE_NX, k = c / TREE_NX % TREE_NZ, j = c / (TREE_NX * TREE_NZ);
+                for (int s = 0; s < 6; s++) {
+                    boolean in = s == 0 ? i < TREE_NX - 1 : s == 1 ? i > 0 : s == 2 ? k < TREE_NZ - 1 : s == 3 ? k > 0
+                            : s == 4 ? j < TREE_NY - 1 : j > 0;
+                    int c2 = c + step[s];
+                    if (in && (fill[c2] & 255) == RevealMesh.KEYS - 1 && (t[c2] & 255) == RevealMesh.KEYS - 1) {
+                        fill[c2] = fill[c];
+                        queue[tail++] = c2;
+                    }
+                }
+            }
+        }
+        for (int sl = 0; sl < 2; sl++) {
+            float[] g = HOLO_GRID[sl];
+            byte[] keys = new byte[g.length / 7 * 2];
+            for (int v = 0; v < keys.length; v++) {
+                int o = v / 2 * 7 + v % 2 * 3;
+                keys[v] = fill[treeCell(g[o], g[o + 1], g[o + 2])];
+            }
+            HOLO_KEYS[w][sl] = keys;
+        }
+    }
+
     // --- дерево печати (Антон 23.11: «всё в стадии проистекает из чего-то») ---
 
     /**
@@ -2226,12 +2355,18 @@ final class CloneRenderer {
             TREE[ORGAN_WAVE] = tree("organs", organs, vessels, heartX, heartY, heartZ, info);
             TREE[SKELETON_WAVE] = tree("skeleton", bones, null, 0, 18, -2, info);
             TREE[MUSCLE_WAVE] = muscleTree(info);
+            for (int w : STAGE_LAYER) {
+                holoKeys(w); // 5м: сетка голограммы
+            }
             treeMs = (System.nanoTime() - t0) / 1000000;
             treeDone = true;
             RenderDebug.event(null, "print tree built in " + treeMs + " ms (" + Thread.currentThread().getName() + "):" + info);
         } catch (RuntimeException e) {
             treeDone = true; // не пересобирать на каждом кадре: до перезагрузки ресурсов — прежние формулы
             java.util.Arrays.fill(TREE, null);
+            for (byte[][] k : HOLO_KEYS) {
+                k[0] = k[1] = null;
+            }
             musTree = null;
             MatterRebirth.LOG.warn("Clone print tree failed, using wave formulas: {}", e.toString());
         } finally {

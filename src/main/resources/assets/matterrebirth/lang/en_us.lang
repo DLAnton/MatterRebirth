@@ -71,6 +71,8 @@ matterrebirth.config.performance.laserProjectors=Laser projectors
 matterrebirth.config.performance.laserProjectors.tooltip=Projectors in the replicator chamber slide out while the clone grows and trace the growth line with lasers. Off: they stay docked.
 matterrebirth.config.performance.ledPrint=LED print
 matterrebirth.config.performance.ledPrint.tooltip=The growing layer is printed with glowing dots and a lit edge. Off: the layer appears with a plain cut.
+matterrebirth.config.performance.hologram=Hologram while printing
+matterrebirth.config.performance.hologram.tooltip=While the clone is printed, a faint body outline in the color of the rings is shown around it, and a grid wave runs along it behind the print front (the grid only up to the detail distance). Off: no hologram.
 matterrebirth.config.performance.detailDistance=Detail distance
 matterrebirth.config.performance.detailDistance.tooltip=In blocks. Closer: LED print and projector beams; farther: a plain cut without beams. 0 = full detail at any distance.
 matterrebirth.config.performance.deployAnimation=Unfolding on assembly

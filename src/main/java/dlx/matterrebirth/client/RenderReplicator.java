@@ -225,8 +225,19 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         GlStateManager.disableCull();
 
         drawScreen(te, partialTicks, deploy);
+        float birth = te.getBirthFlash(partialTicks); // вспышка рождения: свет в камере, ореол колец ярче
+        int ringRgb = glowColor(light, Shimmer.color(te.getWorld())); // 5л: этим же цветом — голограмма
         if (MRConfig.CLIENT.ringGlow && light != BlockReplicator.Light.OFF) {
-            drawGlow(glowColor(light, Shimmer.color(te.getWorld())), deploy >= 0 ? ReplicatorDeploy.ringFlash(deploy) : 1);
+            drawGlow(ringRgb, deploy >= 0 ? ReplicatorDeploy.ringFlash(deploy) : 1 + 2 * birth);
+        }
+        if (!shadowPass()) { // голограмма и вспышка — свет, тени у них нет
+            if (MRConfig.PERFORMANCE.hologram) {
+                BirthEffects.hologram(te, partialTicks, light, ringRgb, far);
+            }
+            BirthEffects.flash(te, birth);
+            if (dbg) {
+                RenderDebug.state(te, "birth flash", birth > 0 ? "drawn" : "none");
+            }
         }
 
         GlStateManager.enableCull();
@@ -259,7 +270,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         RenderDebug.fps = Minecraft.getDebugFPS();
         MRConfig.Performance pf = MRConfig.PERFORMANCE;
         RenderDebug.state(null, "config", "performance: cloneShadows " + pf.cloneShadows + ", laserProjectors " + pf.laserProjectors
-                + ", ledPrint " + pf.ledPrint + ", detailDistance " + pf.detailDistance + ", deployAnimation "
+                + ", ledPrint " + pf.ledPrint + ", hologram " + pf.hologram + ", detailDistance " + pf.detailDistance + ", deployAnimation "
                 + pf.deployAnimation + "; client: ringGlow "
                 + MRConfig.CLIENT.ringGlow + ", debugClearGlass " + MRConfig.CLIENT.debugClearGlass);
         String lang = mc.getLanguageManager().getCurrentLanguage().getLanguageCode();

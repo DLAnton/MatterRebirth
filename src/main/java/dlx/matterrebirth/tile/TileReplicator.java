@@ -371,6 +371,16 @@ public class TileReplicator extends TileEntity implements ITickable {
     private int shownStage = -1;
     private float shownGrowth;
     private float prevShownGrowth;
+    /**
+     * Клиент, голограмма-чертёж (раскадровка v28, Антон 29.11: «максимально ненавязчивая»): видимость 0..1, плавно за
+     * HOLO_FADE тиков. Видна, пока идёт печать до мышц включительно; к концу мышц тает, на коже её нет.
+     */
+    private float holoFade, prevHoloFade;
+    private static final float HOLO_FADE = 30;
+    /** Клиент: время мира (тики), когда клон стал готов у нас на глазах (стадия 5 → готов); −1 — вспышки нет. */
+    private long birthTick = -1;
+    /** Вспышка рождения, тики: свет в камере (Антон 30.11 выбрал «Свет в камере»), как в раскадровке — 1,2 с. */
+    public static final float BIRTH_TICKS = 24;
 
     /** Билет загрузки чанка проверяется на первом тике машины на сервере. */
     private boolean chunkTicketChecked;
@@ -447,6 +457,7 @@ public class TileReplicator extends TileEntity implements ITickable {
             // пузырьки от площадки, пока идёт рост и в баке есть UU (идея Антона 08.11); всплывшие доживают и без роста
             MatterRebirth.proxy.tickBubbles(world, pos, bubbles, getLookLight() == BlockReplicator.Light.GROW && getLookUu());
             tickShownGrowth();
+            tickHologram();
             if (decay > 0) {
                 decay--; // распад на клиенте идёт сам, пакет приходит только в начале и в конце
             }
@@ -515,6 +526,10 @@ public class TileReplicator extends TileEntity implements ITickable {
         float target = (float) getStageProgress();
         prevShownGrowth = shownGrowth;
         if (stage != shownStage) {
+            if (shownStage == STAGES - 1 && stage == STAGES) {
+                birthTick = world.getTotalWorldTime(); // при загрузке готовой машины shownStage −1: вспышки нет
+                debug("client: clone born, birth flash for " + (int) BIRTH_TICKS + " ticks");
+            }
             shownStage = stage;
             shownGrowth = prevShownGrowth = target;
         } else if (Math.abs(target - shownGrowth) < 0.002F) {
@@ -523,6 +538,70 @@ public class TileReplicator extends TileEntity implements ITickable {
         } else {
             shownGrowth += (target - shownGrowth) * 0.1F;
         }
+    }
+
+    /** Клиент, раз в тик: голограмма плавно появляется и тает. */
+    private void tickHologram() {
+        float want = 0;
+        if (!isDecaying() && stage <= 4 && getLookLight() != BlockReplicator.Light.OFF && (stage > 0 || shownGrowth * 32 >= 0.05F)) {
+            float x = stage == 4 ? (shownGrowth - 0.8F) / 0.2F : 0; // мышцы — стадия 4: последние 20 % тает
+            x = x < 0 ? 0 : x > 1 ? 1 : x;
+            want = 1 - x * x * (3 - 2 * x);
+        }
+        prevHoloFade = holoFade;
+        holoFade = want > holoFade ? Math.min(want, holoFade + 1 / HOLO_FADE) : Math.max(want, holoFade - 1 / HOLO_FADE);
+        if (stage > 4 && !isDecaying()) { // кожа и готовый: голограммы нет сразу (показанная доля мышц не всегда доходит до 1 —
+            prevHoloFade = holoFade = 0; // остаток затухания был виден тик на коже, /mrtest 30.11)
+        }
+    }
+
+    /** Клиент: видимость голограммы 0..1 между тиками. */
+    public float getHologram(float partialTicks) {
+        if (stage > 4 && !isDecaying()) { // стадия приходит пакетом между тиками: кадр до tickHologram тоже без голограммы (/mrtest 30.11)
+            return 0;
+        }
+        return prevHoloFade + (holoFade - prevHoloFade) * partialTicks;
+    }
+
+    /** Клиент, 5л: цвет голограммы (r, g, b 0..1 и множитель яркости) — догоняет цвет колец; время прошлого кадра, нс. */
+    private final float[] holoColor = new float[4];
+    private long holoColorNanos;
+    /** Постоянная плавной смены цвета голограммы, нс: за 0,5 с — 96 % пути. */
+    private static final double HOLO_COLOR_TAU = 1.5e8;
+
+    /**
+     * Клиент, раз за кадр: цвет голограммы плавно идёт к rgb (0xRRGGBB) и яркости dim; snap — сразу (голограммы не видно).
+     */
+    public void holoColor(int rgb, float dim, boolean snap) {
+        long now = System.nanoTime();
+        float k = snap || holoColorNanos == 0 ? 1 : (float) (1 - Math.exp(-(now - holoColorNanos) / HOLO_COLOR_TAU));
+        holoColorNanos = now;
+        for (int i = 0; i < 3; i++) {
+            holoColor[i] += (((rgb >> (16 - 8 * i)) & 0xFF) / 255F - holoColor[i]) * k;
+        }
+        holoColor[3] += (dim - holoColor[3]) * k;
+    }
+
+    /** Клиент: цвет голограммы уже задан хоть раз. */
+    public boolean holoColorSet() {
+        return holoColorNanos != 0;
+    }
+
+    /** Клиент: текущий цвет голограммы {r, g, b, яркость}. */
+    public float[] getHoloColor() {
+        return holoColor;
+    }
+
+    /** Клиент: вспышка рождения 0..1 (быстро вспыхивает за 0,12 с и гаснет к 1,2 с), 0 — нет. */
+    public float getBirthFlash(float partialTicks) {
+        if (birthTick < 0 || world == null) {
+            return 0;
+        }
+        float d = (world.getTotalWorldTime() - birthTick + partialTicks) / 20F;
+        if (d < 0 || d >= BIRTH_TICKS / 20F) {
+            return 0;
+        }
+        return d < 0.12F ? d / 0.12F : 1 - (d - 0.12F) / (BIRTH_TICKS / 20F - 0.12F);
     }
 
     /** Доля роста текущей стадии для отрисовки клона, 0..1 (между тиками — плавно). */
