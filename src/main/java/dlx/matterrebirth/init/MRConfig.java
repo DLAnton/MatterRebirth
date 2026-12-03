@@ -82,12 +82,56 @@ public class MRConfig {
         @Config.Comment("Soft colored glow around the clone replicator's floor and emitter rings. Turn it off if it looks wrong with a shader pack; the rings keep their color.")
         public boolean ringGlow = true;
 
+        // 6д-3 общий HUD шлема (Антон 30.11): выкл. — IC2 рисует свой HUD, наша строка «Нейросвязь» отдельно
+        @Config.Name("unifiedHud")
+        @Config.LangKey("matterrebirth.config.client.unifiedHud")
+        @Config.Comment("Draw the helmet HUD (armor, Neural Link row, item in hand) in the Matter Rebirth style instead of the IC2 HUD. Off: IC2 draws its own HUD and the Neural Link row is placed separately.")
+        public boolean unifiedHud = true;
+
+        @Config.Name("hudSide")
+        @Config.LangKey("matterrebirth.config.client.hudSide")
+        @Config.Comment("Screen side of the helmet HUD column.")
+        public HudSide hudSide = HudSide.LEFT;
+
+        @Config.Name("hudOffsetX")
+        @Config.LangKey("matterrebirth.config.client.hudOffsetX")
+        @Config.Comment("Shift of the helmet HUD column from its screen edge, GUI pixels (to make room for other mods).")
+        @Config.RangeInt(min = 0, max = 400)
+        public int hudOffsetX = 0;
+
+        @Config.Name("hudOffsetY")
+        @Config.LangKey("matterrebirth.config.client.hudOffsetY")
+        @Config.Comment("Shift of the helmet HUD column down from the top of the screen, GUI pixels.")
+        @Config.RangeInt(min = 0, max = 400)
+        public int hudOffsetY = 0;
+
+        @Config.Name("panelPosition")
+        @Config.LangKey("matterrebirth.config.client.panelPosition")
+        @Config.Comment("Where the Neural Link row goes when the HUD is not unified with IC2: top right (under the potion icons), bottom right, or a custom place (panelX, panelY).")
+        public PanelPosition panelPosition = PanelPosition.TOP_RIGHT;
+
+        @Config.Name("panelX")
+        @Config.LangKey("matterrebirth.config.client.panelX")
+        @Config.Comment("Custom place of the Neural Link row across the screen, %: 0 at the left edge, 100 at the right edge. The row never leaves the screen.")
+        @Config.RangeInt(min = 0, max = 100)
+        public int panelX = 100;
+
+        @Config.Name("panelY")
+        @Config.LangKey("matterrebirth.config.client.panelY")
+        @Config.Comment("Custom place of the Neural Link row down the screen, %: 0 at the top, 100 at the bottom.")
+        @Config.RangeInt(min = 0, max = 100)
+        public int panelY = 30;
+
         // TODO(релиз): ОТЛАДКА — убрать перед выпуском (просьба Антона 21.11: на время проверок клона). Стекло и UU камеры не рисуются
         @Config.Name("debugClearGlass")
         @Config.LangKey("matterrebirth.config.client.debugClearGlass")
         @Config.Comment("DEBUG, will be removed before release: the clone replicator chamber is drawn without glass and UU-matter, so the clone is seen clearly.")
         public boolean debugClearGlass = false;
     }
+
+    public enum HudSide { LEFT, RIGHT }
+
+    public enum PanelPosition { TOP_RIGHT, BOTTOM_RIGHT, CUSTOM }
 
     public static class General {
 

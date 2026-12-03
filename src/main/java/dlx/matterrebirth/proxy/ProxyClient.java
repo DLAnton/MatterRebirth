@@ -49,6 +49,7 @@ public class ProxyClient extends Proxy {
         Minecraft.getMinecraft().getTextureManager().loadTexture(FreshSkeletonTexture.LOCATION, new FreshSkeletonTexture());
         NeuroHelmetClient.init(); // фиолетовый глаз квантового нейрошлема на голове
         dlx.matterrebirth.client.TestRun.register(); // TODO(релиз): отладка — команда /mrtest, убрать перед выпуском
+        dlx.matterrebirth.client.HudTest.register(); // TODO(релиз): отладка — команда /mrhud (автотест HUD шлема), убрать перед выпуском
     }
 
     /** Уведомления о беде клонов: в основной поток игры, там их очередь и показ. */

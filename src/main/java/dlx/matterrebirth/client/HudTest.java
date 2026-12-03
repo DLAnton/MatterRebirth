@@ -1,0 +1,541 @@
+package dlx.matterrebirth.client;
+
+import dlx.matterrebirth.MatterRebirth;
+import dlx.matterrebirth.hud.HudModes;
+import dlx.matterrebirth.init.MRConfig;
+import dlx.matterrebirth.item.NeuroLink;
+import ic2.api.item.ElectricItem;
+import ic2.api.item.IC2Items;
+import ic2.core.IC2;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.FontRenderer;
+import net.minecraft.client.gui.Gui;
+import net.minecraft.client.gui.ScaledResolution;
+import net.minecraft.client.renderer.GlStateManager;
+import net.minecraft.command.CommandBase;
+import net.minecraft.command.ICommandSender;
+import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.inventory.EntityEquipmentSlot;
+import net.minecraft.item.ItemStack;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.util.ScreenShotHelper;
+import net.minecraft.util.text.TextComponentString;
+import net.minecraftforge.client.ClientCommandHandler;
+import net.minecraftforge.client.event.RenderGameOverlayEvent;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.common.gameevent.TickEvent;
+
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+
+/**
+ * TODO(релиз): ОТЛАДКА — убрать перед выпуском (вместе с HudKey.simulate, NeuroPanel.debugCounts, HelmetHud.debugState).
+ * Автотест HUD шлема 6д-3 (Антон 02.12: «сделай тестирование автоматизированным… тестирование могло бы и скриншоты
+ * делать… нужных, интересующих этапов»). /mrhud в одиночной игре сам надевает на игрока набор (квантовый нейрошлем с ночным
+ * зрением, квантовые нагрудник с ранцем в режиме зависания, поножи, ботинки с разным зарядом, шахтёрский лазер и
+ * электроключ в руках), проходит режимы короткими нажатиями и удержаниями той же дорогой, что настоящая клавиша, меняет
+ * счётчики строки «Нейросвязь», убирает и возвращает предметы, пробует масштабы интерфейса, правую сторону, раздельный
+ * режим и шлем без нейросвязи. Каждый шаг — строка «[MR-hud]» в журнале с долями блоков и проверками PASS/FAIL; в
+ * ключевые моменты (середина вылета, готовый режим) — снимок в screenshots/mrhud. В конце всё возвращается как было.
+ */
+public final class HudTest {
+
+    private interface Act {
+        /** true — шаг закончен. */
+        boolean run(long sinceStepStart);
+    }
+
+    private static final class Step {
+        final String name;
+        final Act act;
+        /** Снимок всего экрана: полоску прогресса перед ним прячем, чтобы её не было на снимке. */
+        boolean wholeScreen;
+
+        Step(String name, Act act) {
+            this.name = name;
+            this.act = act;
+        }
+    }
+
+    private static List<Step> steps;
+    private static int index;
+    private static long stepStart;
+    private static int checks, failed;
+    private static File dir;
+    private static int shotNo;
+    private static long runStart;
+    private static boolean registered;
+    // как было до прогона
+    private static ItemStack[] wasArmor;
+    private static ItemStack wasMain, wasOff;
+    private static int wasGui;
+    private static boolean wasUnified;
+    private static MRConfig.HudSide wasSide;
+    private static MRConfig.PanelPosition wasPanel;
+
+    private HudTest() {
+    }
+
+    public static void register() {
+        if (registered) {
+            return;
+        }
+        registered = true;
+        ClientCommandHandler.instance.registerCommand(new Command());
+        MinecraftForge.EVENT_BUS.register(HudTest.class);
+    }
+
+    private static final class Command extends CommandBase {
+        @Override
+        public String getName() {
+            return "mrhud";
+        }
+
+        @Override
+        public String getUsage(ICommandSender sender) {
+            return "/mrhud | /mrhud stop";
+        }
+
+        @Override
+        public int getRequiredPermissionLevel() {
+            return 0;
+        }
+
+        @Override
+        public boolean checkPermission(MinecraftServer server, ICommandSender sender) {
+            return true;
+        }
+
+        @Override
+        public void execute(MinecraftServer server, ICommandSender sender, String[] args) {
+            if (args.length > 0 && "stop".equals(args[0])) {
+                finish("stopped by command");
+            } else {
+                start();
+            }
+        }
+    }
+
+    private static void log(String text) {
+        MatterRebirth.LOG.info("[MR-hud] {}", text);
+    }
+
+    private static void say(String text) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.player != null) {
+            mc.player.sendMessage(new TextComponentString("[mrhud] " + text));
+        }
+    }
+
+    private static void start() {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (steps != null) {
+            say("already running, /mrhud stop to stop");
+            return;
+        }
+        if (!mc.isIntegratedServerRunning() || mc.getIntegratedServer() == null) {
+            say("single player only");
+            return;
+        }
+        dir = new File(new File(mc.gameDir, "screenshots"), "mrhud");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            say("cannot create " + dir);
+            return;
+        }
+        File[] old = dir.listFiles((d, n) -> n.endsWith(".png"));
+        if (old != null) {
+            for (File f : old) {
+                if (!f.delete()) {
+                    log("cannot delete old " + f.getName());
+                }
+            }
+        }
+        wasArmor = new ItemStack[4];
+        EntityEquipmentSlot[] slots = armorSlots();
+        for (int i = 0; i < 4; i++) {
+            wasArmor[i] = mc.player.getItemStackFromSlot(slots[i]).copy();
+        }
+        wasMain = mc.player.getHeldItemMainhand().copy();
+        wasOff = mc.player.getHeldItemOffhand().copy();
+        wasGui = mc.gameSettings.guiScale;
+        wasUnified = MRConfig.CLIENT.unifiedHud;
+        wasSide = MRConfig.CLIENT.hudSide;
+        wasPanel = MRConfig.CLIENT.panelPosition;
+        MRConfig.CLIENT.unifiedHud = true;
+        MRConfig.CLIENT.hudSide = MRConfig.HudSide.LEFT;
+        MRConfig.CLIENT.panelPosition = MRConfig.PanelPosition.TOP_RIGHT;
+        checks = failed = shotNo = 0;
+        steps = plan();
+        index = 0;
+        stepStart = runStart = Minecraft.getSystemTime();
+        ScaledResolution res = new ScaledResolution(mc);
+        log("started: " + steps.size() + " steps, window " + mc.displayWidth + "x" + mc.displayHeight + ", GUI scale "
+                + res.getScaleFactor() + " (setting " + wasGui + "), column width " + HelmetHud.width(mc.fontRenderer)
+                + ", small text scale " + HelmetHud.smallScale(mc) + ", screenshots in " + dir);
+        say("started; do not press keys, takes about a minute");
+    }
+
+    private static EntityEquipmentSlot[] armorSlots() {
+        return new EntityEquipmentSlot[]{EntityEquipmentSlot.HEAD, EntityEquipmentSlot.CHEST, EntityEquipmentSlot.LEGS, EntityEquipmentSlot.FEET};
+    }
+
+    /** Действие с игроком на сервере (в его потоке). */
+    private static void server(Consumer<EntityPlayerMP> what) {
+        Minecraft mc = Minecraft.getMinecraft();
+        MinecraftServer server = mc.getIntegratedServer();
+        UUID id = mc.player.getUniqueID();
+        if (server != null) {
+            server.addScheduledTask(() -> {
+                EntityPlayerMP p = server.getPlayerList().getPlayerByUUID(id);
+                if (p != null) {
+                    what.accept(p);
+                }
+            });
+        }
+    }
+
+    private static ItemStack ic2(String name, double charge) {
+        ItemStack s = IC2Items.getItem(name);
+        if (s == null || s.isEmpty()) {
+            log("IC2 item " + name + " not found");
+            return ItemStack.EMPTY;
+        }
+        s = s.copy();
+        double max = ElectricItem.manager.getMaxCharge(s);
+        if (max > 0) {
+            ElectricItem.manager.charge(s, max * charge, Integer.MAX_VALUE, true, false);
+        }
+        return s;
+    }
+
+    private static ItemStack helmet(boolean neuro) {
+        ItemStack h = ic2("quantum_helmet", 0.92);
+        if (neuro) {
+            NeuroLink.mark(h);
+        }
+        h.setTagInfo("Nightvision", new net.minecraft.nbt.NBTTagByte((byte) 1));
+        return h;
+    }
+
+    private static void equip(EntityPlayerMP p) {
+        p.setItemStackToSlot(EntityEquipmentSlot.HEAD, helmet(true));
+        ItemStack chest = ic2("quantum_chestplate", 0.64);
+        chest.setTagInfo("jetpack", new net.minecraft.nbt.NBTTagByte((byte) 1));
+        chest.setTagInfo("hoverMode", new net.minecraft.nbt.NBTTagByte((byte) 1));
+        p.setItemStackToSlot(EntityEquipmentSlot.CHEST, chest);
+        p.setItemStackToSlot(EntityEquipmentSlot.LEGS, ic2("quantum_leggings", 0.37));
+        p.setItemStackToSlot(EntityEquipmentSlot.FEET, ic2("quantum_boots", 0.12));
+        hands(p, true, true);
+        HudModes.set(p.getItemStackFromSlot(EntityEquipmentSlot.HEAD), HudModes.OFF);
+    }
+
+    private static void hands(EntityPlayerMP p, boolean main, boolean off) {
+        p.setItemStackToSlot(EntityEquipmentSlot.MAINHAND, main ? ic2("mining_laser", 0.62) : ItemStack.EMPTY);
+        p.setItemStackToSlot(EntityEquipmentSlot.OFFHAND, off ? ic2("electric_wrench", 0.7) : ItemStack.EMPTY);
+    }
+
+    private static int mode() {
+        return HudModes.of(HudModes.hudHelmet(Minecraft.getMinecraft().player));
+    }
+
+    // --- шаги ---
+
+    private static Step act(String name, Runnable r) {
+        return new Step(name, t -> {
+            r.run();
+            return true;
+        });
+    }
+
+    private static Step pause(long ms) {
+        return new Step("wait " + ms + " ms", t -> t >= ms);
+    }
+
+    private static Step until(String name, BooleanSupplier c, long timeoutMs) {
+        return new Step(name, t -> {
+            if (c.getAsBoolean()) {
+                log(name + ": after " + t + " ms");
+                return true;
+            }
+            if (t > timeoutMs) {
+                fail(name + ": timeout " + timeoutMs + " ms");
+                return true;
+            }
+            return false;
+        });
+    }
+
+    private static Step check(String name, BooleanSupplier c) {
+        return act("check " + name, () -> {
+            checks++;
+            if (c.getAsBoolean()) {
+                log("PASS " + name + " [" + HelmetHud.debugState() + "]");
+            } else {
+                fail(name);
+            }
+        });
+    }
+
+    private static void fail(String what) {
+        failed++;
+        log("FAIL " + what + " [" + HelmetHud.debugState() + ", mode " + mode() + "]");
+    }
+
+    /** Снимок: area — часть экрана (left/right — колонка HUD у своего края, full — весь экран). */
+    private static Step shot(String name, String area) {
+        Step st = act("shot " + name, () -> {
+            Minecraft mc = Minecraft.getMinecraft();
+            String file = String.format("%02d_%s.png", ++shotNo, name);
+            try {
+                BufferedImage img = ScreenShotHelper.createScreenshot(mc.displayWidth, mc.displayHeight, mc.getFramebuffer());
+                int f = new ScaledResolution(mc).getScaleFactor();
+                int w = img.getWidth(), h = img.getHeight();
+                int cw = Math.min(w, (HelmetHud.width(mc.fontRenderer) + 2 * HelmetHud.MARGIN + 30) * f);
+                int ch = Math.min(h, Math.max(h / 2, 150 * f));
+                if ("left".equals(area)) {
+                    img = img.getSubimage(0, 0, cw, ch);
+                } else if ("right".equals(area)) {
+                    img = img.getSubimage(w - cw, 0, cw, ch);
+                }
+                ImageIO.write(img, "png", new File(dir, file));
+                log("shot " + file + ": " + HelmetHud.debugState() + ", mode " + mode() + ", GUI scale " + f);
+            } catch (Exception e) {
+                fail("shot " + file + ": " + e);
+            }
+        });
+        st.wholeScreen = "full".equals(area);
+        return st;
+    }
+
+    private static Step press(String name, long ms) {
+        return act("key " + name + " " + ms + " ms", () -> HudKey.simulate(ms));
+    }
+
+    private static Step counts(int... n) {
+        return act("counts " + java.util.Arrays.toString(n), () -> NeuroPanel.debugCounts = n);
+    }
+
+    private static Step gui(int scale) {
+        return act("GUI scale " + scale, () -> Minecraft.getMinecraft().gameSettings.guiScale = scale);
+    }
+
+    private static boolean at(HelmetHud.Block b, float p) {
+        return Math.abs(b.p - p) < 1e-3F;
+    }
+
+    private static List<Step> plan() {
+        List<Step> s = new ArrayList<>();
+        MRConfig.Client c = MRConfig.CLIENT;
+        s.add(act("equip test set, HUD off", () -> server(HudTest::equip)));
+        s.add(counts(0, 0, 0, 0, 0, 2, 1));
+        s.add(pause(1500));
+        s.add(check("IC2 HUD key masked (mixin applied)", () -> HudModes.Masked.class.isAssignableFrom(ic2.core.util.Keyboard.class)));
+        s.add(check("IC2 HUD hidden (mixin applied)", () -> HudModes.Masked.class.isAssignableFrom(ic2.core.GuiOverlayer.class)));
+        boolean[] keys = new boolean[2];
+        s.add(act("server: all IC2 keys down for a moment", () -> server(p -> {
+            IC2.keyboard.processKeyUpdate(p, 0xFF);
+            keys[0] = IC2.keyboard.isAltKeyDown(p);
+            keys[1] = IC2.keyboard.isHudModeKeyDown(p);
+            IC2.keyboard.processKeyUpdate(p, 0);
+        })));
+        s.add(pause(300));
+        s.add(check("server sees Alt but not the HUD key", () -> keys[0] && !keys[1]));
+        s.add(check("mode off, nothing shown", () -> mode() == HudModes.OFF && at(HelmetHud.ARMOR_BLOCK, 0) && at(HelmetHud.STRIP_BLOCK, 0)));
+        s.add(shot("off", "left"));
+
+        // выкл → базовый
+        s.add(press("short", 100));
+        s.add(until("mode basic", () -> mode() == HudModes.BASIC, 3000));
+        s.add(pause(200));
+        s.add(shot("basic_fly_in", "left"));
+        s.add(pause(700));
+        s.add(check("basic: armor and strip in, no item", () -> at(HelmetHud.ARMOR_BLOCK, 1) && at(HelmetHud.STRIP_BLOCK, 1) && at(HelmetHud.ITEM_BLOCK, 0)));
+        s.add(shot("basic", "left"));
+        s.add(counts(0, 1, 1, 0, 1, 2, 1));
+        s.add(pause(400));
+        s.add(shot("basic_trouble", "left"));
+        s.add(counts(1, 4, 2, 1, 2, 12, 11));
+        s.add(pause(400));
+        s.add(shot("basic_33_clones", "left"));
+        s.add(counts(3, 0, 0, 0, 0, 128, 0));
+        s.add(pause(400));
+        s.add(shot("basic_wide_counter", "left"));
+        s.add(counts(1, 4, 2, 1, 2, 12, 11));
+
+        // базовый → полный
+        s.add(press("short", 100));
+        s.add(until("mode full", () -> mode() == HudModes.FULL, 3000));
+        s.add(pause(390));
+        s.add(shot("full_fly_in", "left"));
+        s.add(pause(600));
+        s.add(check("full: item card in", () -> at(HelmetHud.ITEM_BLOCK, 1)));
+        s.add(shot("full", "left"));
+        s.add(act("main hand empty", () -> server(p -> hands(p, false, true))));
+        s.add(pause(800));
+        s.add(shot("full_offhand_only", "left"));
+        s.add(act("both hands empty", () -> server(p -> hands(p, false, false))));
+        s.add(until("item card leaving", () -> !HelmetHud.ITEM_BLOCK.target, 2000));
+        s.add(pause(360));
+        s.add(shot("item_fly_out", "left"));
+        s.add(pause(700));
+        s.add(check("full, empty hands: no item card", () -> at(HelmetHud.ITEM_BLOCK, 0) && at(HelmetHud.ARMOR_BLOCK, 1)));
+        s.add(act("items back", () -> server(p -> hands(p, true, true))));
+        s.add(pause(900));
+        s.add(check("items back: card in", () -> at(HelmetHud.ITEM_BLOCK, 1)));
+        s.add(press("hold", 1200));
+        s.add(pause(1700));
+        s.add(check("hold 1.2 s in full: mode kept", () -> mode() == HudModes.FULL));
+
+        // полный → выкл
+        s.add(press("short", 100));
+        s.add(until("mode off", () -> mode() == HudModes.OFF, 3000));
+        s.add(pause(150));
+        s.add(shot("off_fly_out", "left"));
+        s.add(pause(800));
+        s.add(check("off: all gone", () -> at(HelmetHud.ARMOR_BLOCK, 0) && at(HelmetHud.STRIP_BLOCK, 0) && at(HelmetHud.ITEM_BLOCK, 0)));
+        s.add(press("hold", 1200));
+        s.add(pause(1700));
+        s.add(check("hold 1.2 s while off: mode kept", () -> mode() == HudModes.OFF));
+
+        // масштабы интерфейса: полный режим при 2, 3, 4
+        s.add(press("short", 100));
+        s.add(until("mode basic", () -> mode() == HudModes.BASIC, 3000));
+        s.add(press("short", 100));
+        s.add(until("mode full", () -> mode() == HudModes.FULL, 3000));
+        s.add(pause(900));
+        for (int g : new int[]{2, 3, 4}) {
+            s.add(gui(g));
+            s.add(pause(400));
+            s.add(shot("full_gui" + g, "left"));
+        }
+        s.add(act("GUI scale back", () -> Minecraft.getMinecraft().gameSettings.guiScale = wasGui));
+        s.add(pause(300));
+
+        // правая сторона
+        s.add(act("column on the right", () -> c.hudSide = MRConfig.HudSide.RIGHT));
+        s.add(pause(400));
+        s.add(shot("full_right", "right"));
+        s.add(act("column on the left", () -> c.hudSide = MRConfig.HudSide.LEFT));
+
+        // раздельный режим: HUD IC2 + наша строка
+        s.add(act("unified off", () -> c.unifiedHud = false));
+        s.add(pause(900));
+        s.add(check("separate: armor and item gone, strip kept", () -> at(HelmetHud.ARMOR_BLOCK, 0) && at(HelmetHud.ITEM_BLOCK, 0) && at(HelmetHud.STRIP_BLOCK, 1)));
+        s.add(shot("separate_top_right", "full"));
+        s.add(act("strip bottom right", () -> c.panelPosition = MRConfig.PanelPosition.BOTTOM_RIGHT));
+        s.add(pause(300));
+        s.add(shot("separate_bottom_right", "full"));
+        s.add(act("unified on", () -> {
+            c.unifiedHud = true;
+            c.panelPosition = MRConfig.PanelPosition.TOP_RIGHT;
+        }));
+        s.add(pause(900));
+
+        // шлем без нейросвязи: строка улетает, броня и предмет остаются
+        s.add(act("plain quantum helmet, full mode", () -> server(p -> {
+            ItemStack h = helmet(false);
+            HudModes.set(h, HudModes.FULL);
+            p.setItemStackToSlot(EntityEquipmentSlot.HEAD, h);
+        })));
+        s.add(pause(1000));
+        s.add(check("plain helmet: no strip, armor and item kept", () -> at(HelmetHud.STRIP_BLOCK, 0) && at(HelmetHud.ARMOR_BLOCK, 1) && at(HelmetHud.ITEM_BLOCK, 1)));
+        s.add(shot("plain_helmet_full", "left"));
+        return s;
+    }
+
+    /**
+     * Полоска прогресса вверху по центру (Антон 03.12), как у /mrtest. Снимки колонки HUD берут край экрана, полоска на них
+     * не попадает; перед снимком всего экрана она прячется.
+     */
+    @SubscribeEvent
+    public static void onOverlay(RenderGameOverlayEvent.Post event) {
+        if (event.getType() != RenderGameOverlayEvent.ElementType.ALL || steps == null) {
+            return;
+        }
+        for (int i = index; i < steps.size(); i++) {
+            if (steps.get(i).name.startsWith("shot ")) {
+                if (steps.get(i).wholeScreen) {
+                    return;
+                }
+                break;
+            }
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        FontRenderer font = mc.fontRenderer;
+        int n = steps.size();
+        float pr = Math.min(1, (float) index / n);
+        String head = "mrhud " + Math.min(index + 1, n) + "/" + n + "  " + (int) (pr * 100) + "%  "
+                + (Minecraft.getSystemTime() - runStart) / 1000 + " s";
+        String name = index < n ? steps.get(index).name : "";
+        int w = 182, x = (event.getResolution().getScaledWidth() - w) / 2, y = 4;
+        Gui.drawRect(x - 3, y - 2, x + w + 3, y + 28, 0x90000000);
+        font.drawStringWithShadow(head, x + (w - font.getStringWidth(head)) / 2F, y, 0xFFFFFF);
+        Gui.drawRect(x, y + 11, x + w, y + 16, 0xFF404040);
+        Gui.drawRect(x, y + 11, x + Math.round(w * pr), y + 16, 0xFF8C3CDC);
+        name = font.trimStringToWidth(name, w + 4);
+        font.drawStringWithShadow(name, x + (w - font.getStringWidth(name)) / 2F, y + 18, 0xC0C0C0);
+        GlStateManager.color(1, 1, 1, 1);
+    }
+
+    @SubscribeEvent
+    public static void onTick(TickEvent.ClientTickEvent event) {
+        if (event.phase != TickEvent.Phase.START || steps == null) {
+            return;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.world == null || mc.player == null) {
+            finish("world closed");
+            return;
+        }
+        long now = Minecraft.getSystemTime();
+        // несколько мгновенных шагов за тик, ожидания — по времени
+        for (int guard = 0; guard < 20 && steps != null && index < steps.size(); guard++) {
+            Step st = steps.get(index);
+            if (!st.act.run(now - stepStart)) {
+                return;
+            }
+            index++;
+            stepStart = now;
+            if (st.name.startsWith("shot ") || st.name.startsWith("wait ")) {
+                return; // после снимка и паузы — следующий кадр
+            }
+        }
+        if (steps != null && index >= steps.size()) {
+            finish("done");
+        }
+    }
+
+    private static void finish(String why) {
+        if (steps == null) {
+            return;
+        }
+        steps = null;
+        Minecraft mc = Minecraft.getMinecraft();
+        NeuroPanel.debugCounts = null;
+        mc.gameSettings.guiScale = wasGui;
+        MRConfig.CLIENT.unifiedHud = wasUnified;
+        MRConfig.CLIENT.hudSide = wasSide;
+        MRConfig.CLIENT.panelPosition = wasPanel;
+        if (mc.player != null) {
+            ItemStack[] armor = wasArmor;
+            ItemStack main = wasMain, off = wasOff;
+            server(p -> {
+                EntityEquipmentSlot[] slots = armorSlots();
+                for (int i = 0; i < 4; i++) {
+                    p.setItemStackToSlot(slots[i], armor[i]);
+                }
+                p.setItemStackToSlot(EntityEquipmentSlot.MAINHAND, main);
+                p.setItemStackToSlot(EntityEquipmentSlot.OFFHAND, off);
+            });
+        }
+        log("finished: " + why + "; " + checks + " checks, " + failed + " failed, " + shotNo + " screenshots; equipment and settings restored");
+        say("finished: " + why + "; " + checks + " checks, " + failed + " failed, " + shotNo + " screenshots");
+    }
+}
