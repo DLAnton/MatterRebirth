@@ -10,6 +10,7 @@ import dlx.matterrebirth.client.RenderReplicator;
 import dlx.matterrebirth.client.ReplicatorBakedModel;
 import dlx.matterrebirth.client.ShimmerSprite;
 import dlx.matterrebirth.client.UuChamberSprite;
+import dlx.matterrebirth.client.compat.HwylaCompat;
 import dlx.matterrebirth.init.MRContent;
 import dlx.matterrebirth.network.CloneAlertMessage;
 import dlx.matterrebirth.network.CloneListMessage;
@@ -27,6 +28,7 @@ import net.minecraftforge.client.event.ModelRegistryEvent;
 import net.minecraftforge.client.event.TextureStitchEvent;
 import net.minecraftforge.client.model.ModelLoader;
 import net.minecraftforge.fml.client.registry.ClientRegistry;
+import net.minecraftforge.fml.common.Loader;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.common.event.FMLInitializationEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
@@ -48,6 +50,9 @@ public class ProxyClient extends Proxy {
         // «свежий» скелет клона собирается из ванильного при загрузке и при каждой перезагрузке ресурсов
         Minecraft.getMinecraft().getTextureManager().loadTexture(FreshSkeletonTexture.LOCATION, new FreshSkeletonTexture());
         NeuroHelmetClient.init(); // фиолетовый глаз квантового нейрошлема на голове
+        if (Loader.isModLoaded("waila")) {
+            HwylaCompat.register(); // уведомления о беде клонов обходят подсказку Hwyla
+        }
         dlx.matterrebirth.client.TestRun.register(); // TODO(релиз): отладка — команда /mrtest, убрать перед выпуском
         dlx.matterrebirth.client.HudTest.register(); // TODO(релиз): отладка — команда /mrhud (автотест HUD шлема), убрать перед выпуском
     }

@@ -138,8 +138,18 @@ public final class HelmetHud {
     private static float stripTop = -1;
 
     private static ItemStack nightvisionIcon, jetpackIcon, jetpackElectricIcon;
+    /** Высота карточки предмета в последнем кадре. */
+    private static float itemH;
+    /** Для уведомлений (6д-3): колонка общего HUD и отдельная строка «Нейросвязь» на экране (x, y, w, h); null — нет. */
+    static float[] columnRect;
+    static float[] stripRect;
 
     private HelmetHud() {
+    }
+
+    /** Строка «Нейросвязь» на экране (или почти вылетела): уведомление сначала вспыхивает в ней. */
+    static boolean stripShown() {
+        return STRIP_BLOCK.target && STRIP_BLOCK.p > 0.5F;
     }
 
     /** Для автотеста: доли блоков. */
@@ -155,6 +165,7 @@ public final class HelmetHud {
         Minecraft mc = Minecraft.getMinecraft();
         EntityPlayerSP player = mc.player;
         if (player == null || mc.world == null) {
+            columnRect = stripRect = null;
             return;
         }
         long now = Minecraft.getSystemTime();
@@ -188,6 +199,7 @@ public final class HelmetHud {
         if (!ARMOR_BLOCK.visible() && !STRIP_BLOCK.visible() && !ITEM_BLOCK.visible()) {
             ARMOR_BLOCK.y = STRIP_BLOCK.y = ITEM_BLOCK.y = -1;
             stripTop = -1;
+            columnRect = stripRect = null;
             return;
         }
 
@@ -205,27 +217,35 @@ public final class HelmetHud {
         begin2d();
         // колонка: блоки сверху вниз, место — по блокам, которые видны или появляются
         float y = MARGIN + MRConfig.CLIENT.hudOffsetY;
+        float columnTop = y;
+        float columnBottom = -1;
+        stripRect = null;
         if (ARMOR_BLOCK.visible()) {
             place(ARMOR_BLOCK, y, ease);
             fly(ARMOR_BLOCK, x0, w, sw, right, () -> drawArmor(mc, x0, ARMOR_BLOCK.y, w, alpha(ARMOR_BLOCK)));
+            columnBottom = ARMOR_BLOCK.y + ARMOR_H;
             y += ARMOR_H + GAP;
         }
         if (STRIP_BLOCK.visible()) {
             if (unified) {
                 place(STRIP_BLOCK, y, ease);
                 fly(STRIP_BLOCK, x0, w, sw, right, () -> drawStrip(mc, x0, STRIP_BLOCK.y, w, alpha(STRIP_BLOCK)));
+                columnBottom = STRIP_BLOCK.y + STRIP_H;
                 y += STRIP_H + GAP;
             } else {
                 float[] at = separatePlace(player, sw, sh, w, dt);
                 boolean r = at[0] + w / 2F > sw / 2F;
                 STRIP_BLOCK.y = at[1];
                 fly(STRIP_BLOCK, at[0], w, sw, r, () -> drawStrip(mc, at[0], at[1], w, alpha(STRIP_BLOCK)));
+                stripRect = new float[]{at[0], at[1], w, STRIP_H};
             }
         }
         if (ITEM_BLOCK.visible()) {
             place(ITEM_BLOCK, y, ease);
-            fly(ITEM_BLOCK, x0, w, sw, right, () -> drawItem(mc, player, x0, ITEM_BLOCK.y, w, alpha(ITEM_BLOCK)));
+            fly(ITEM_BLOCK, x0, w, sw, right, () -> itemH = drawItem(mc, player, x0, ITEM_BLOCK.y, w, alpha(ITEM_BLOCK)));
+            columnBottom = ITEM_BLOCK.y + itemH;
         }
+        columnRect = columnBottom > columnTop ? new float[]{x0, columnTop, w, columnBottom - columnTop} : null;
         end2d();
         if (depth) {
             GlStateManager.enableDepth();
@@ -480,6 +500,7 @@ public final class HelmetHud {
                 HudDraw.fillRounded(ccx - 2.25F, ccy - 2.5F, 1.5F, 5, 0.5F, HudDraw.argb(0xFFFFFF, pa), HudDraw.argb(0xFFFFFF, pa));
                 HudDraw.fillRounded(ccx + 0.75F, ccy - 2.5F, 1.5F, 5, 0.5F, HudDraw.argb(0xFFFFFF, pa), HudDraw.argb(0xFFFFFF, pa));
             }
+            CloneAlerts.drawSlotFx(i, ccx, ccy, a); // вспышка и пульс уведомления — под счётчиком
             counter(mc, fr, String.valueOf(n[i]), ccx + 6.5F, ccy + 6.5F, col, empty, small, a);
             x += CORE_STEP;
         }
@@ -501,7 +522,8 @@ public final class HelmetHud {
 
     // --- предмет в руках ---
 
-    private static void drawItem(Minecraft mc, EntityPlayerSP player, float x0, float y0, int w, float a) {
+    /** Карточка предмета; возвращает её высоту. */
+    private static float drawItem(Minecraft mc, EntityPlayerSP player, float x0, float y0, int w, float a) {
         FontRenderer fr = mc.fontRenderer;
         float s = smallScale(mc);
         float ls = 8 * s + 2.5F;
@@ -532,6 +554,7 @@ public final class HelmetHud {
                 smallText(mc, fr, trim(fr, offLines.get(i), textW / s), x0 + 25, yy + 4 + (i + 1) * ls, DIM, s, a, true);
             }
         }
+        return h;
     }
 
     /**

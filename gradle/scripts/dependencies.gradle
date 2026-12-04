@@ -62,6 +62,7 @@ dependencies {
     // --- Matter Rebirth dependencies ---
     implementation rfg.deobf(modJar('industrialcraft-2-*.jar'))
     compileOnly rfg.deobf(modJar('HadEnoughItems_*.jar'))   // информационные страницы в HEI/JEI
+    compileOnly rfg.deobf(modJar('Hwyla-*.jar'))   // уведомления о беде клонов обходят подсказку Hwyla
     if (propertyBool('run_with_hei')) {
         runtimeOnly rfg.deobf(modJar('HadEnoughItems_*.jar'))   // HEI в тестовом клиенте (-Prun_with_hei=true)
     }

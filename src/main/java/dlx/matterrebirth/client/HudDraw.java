@@ -80,6 +80,37 @@ public final class HudDraw {
         t.draw();
     }
 
+    /**
+     * Круглое свечение (6д-3, вспышка уведомления): до радиуса inner цвет in, дальше плавно до out к радиусу outer —
+     * как радиальный градиент концепта.
+     */
+    public static void radial(float cx, float cy, float inner, float outer, int in, int out) {
+        if (outer <= 0) {
+            return;
+        }
+        int n = 48;
+        Tessellator t = Tessellator.getInstance();
+        BufferBuilder b = t.getBuffer();
+        if (inner > 0) {
+            b.begin(GL11.GL_TRIANGLE_FAN, DefaultVertexFormats.POSITION_COLOR);
+            vertex(b, cx, cy, in);
+            for (int i = n; i >= 0; i--) { // против часовой на экране, как fillRounded
+                double a = 2 * Math.PI * i / n;
+                vertex(b, cx + (float) Math.cos(a) * inner, cy + (float) Math.sin(a) * inner, in);
+            }
+            t.draw();
+        }
+        b.begin(GL11.GL_TRIANGLE_STRIP, DefaultVertexFormats.POSITION_COLOR);
+        for (int i = n; i >= 0; i--) {
+            double a = 2 * Math.PI * i / n;
+            float c = (float) Math.cos(a);
+            float s = (float) Math.sin(a);
+            vertex(b, cx + c * inner, cy + s * inner, in);
+            vertex(b, cx + c * outer, cy + s * outer, out);
+        }
+        t.draw();
+    }
+
     /** Точки контура против часовой стрелки на экране (как у прямоугольников игры), x и y подряд. */
     private static float[] path(float x, float y, float w, float h, float r) {
         r = Math.max(0, Math.min(r, Math.min(w, h) / 2));

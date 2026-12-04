@@ -1,22 +1,25 @@
 package dlx.matterrebirth.client;
 
 import dlx.matterrebirth.MatterRebirth;
+import dlx.matterrebirth.init.MRConfig;
 import dlx.matterrebirth.mind.CloneWatch;
 import dlx.matterrebirth.network.CloneAlertMessage;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.audio.ISound;
 import net.minecraft.client.audio.PositionedSoundRecord;
 import net.minecraft.client.gui.FontRenderer;
+import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.renderer.BufferBuilder;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.init.SoundEvents;
+import net.minecraft.potion.Potion;
+import net.minecraft.potion.PotionEffect;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.SoundCategory;
 import net.minecraft.util.SoundEvent;
-import net.minecraft.util.math.MathHelper;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.common.eventhandler.EventPriority;
@@ -32,10 +35,15 @@ import java.util.Deque;
 import java.util.List;
 
 /**
- * Уведомления о беде клонов на экране (6д-1, концепт 16.11, стиль Glass): карточка вверху по центру, при полосах
- * боссов — под ними. Слева ядро в тревожном переливе в круге цвета беды, справа что случилось и где, внизу полоса
- * 4 с. Видно до 3 карточек стопкой, остальные ждут; звук — один на пачку (временно нотный блок, свой — этап 8).
- * Решает всё сервер (CloneWatch), здесь только показ.
+ * Уведомления о беде клонов (6д-1; облик 6д-3, концепт vspyshka-uvedomleniya.html, Антон 30.11 и 01.12). Карточка
+ * высотой со строку брони, верх на одной линии с верхом колонки HUD; место — по настройке (вверху слева, по центру,
+ * справа, внизу справа), карточки обходят колонку HUD, отдельную строку «Нейросвязь», полосы боссов, значки эффектов и
+ * панель предметов. Слева ядро в тревожном переливе в круге цвета беды, справа что случилось и где, внизу полоса-таймер.
+ * <p>
+ * Вспышка: если строка «Нейросвязь» на экране, место группы беды (по виду беды из пакета) 0,5 с вспыхивает двумя
+ * кольцами пульса, затем карточка выезжает и проявляется за 250 мс; пока она висит, свечение места пульсирует яркостью
+ * раз в 0,9 с; уходит карточка за 250 мс. Строки нет — карточка сразу. Время идёт по часам, которые стоят на паузе игры.
+ * До 3 карточек стопкой, остальные ждут; звук — один на пачку (временно нотный блок, свой — этап 8).
  */
 @SideOnly(Side.CLIENT)
 @Mod.EventBusSubscriber(modid = MatterRebirth.MOD_ID, value = Side.CLIENT)
@@ -44,22 +52,37 @@ public final class CloneAlerts {
     private static final ResourceLocation CORE = new ResourceLocation(MatterRebirth.MOD_ID, "textures/gui/core_alarm.png");
     /** Кадров в ленте ядра (16×16 друг под другом), по кадру на тик, со смешиванием соседних. */
     private static final int FRAMES = 64;
-
-    /** Сколько живёт карточка, тиков (4 с), и сколько она появляется и гаснет. */
-    private static final int LIFE = 80;
-    private static final float FADE_IN = 4;
-    private static final float FADE_OUT = 8;
     private static final int MAX_SHOWN = 3;
     private static final int MAX_QUEUE = 12;
 
-    /** Размеры карточки в пикселях интерфейса (по концепту при масштабе 4). */
-    private static final int H = 30;
+    // времена, мс (концепт: вспышка 0–0,5 с, выезд 0,5–0,75, таймер, уход 250 мс)
+    static final long FLASH_MS = 500;
+    private static final long MOVE_MS = 250;
+    private static final long PULSE_MS = 900;
+    private static final long RING_MS = 450;
+    private static final long[] RING_DELAY = {0, 160};
+    private static final long FLASH_FX_MS = 700;
+
+    // карточка в пикселях интерфейса: концепт высотой 100 (= строке брони) / 4
+    static final int H = 25;
     private static final int R = 6;
     private static final int GAP = 4;
-    private static final int TOP = 12;
-    private static final int TEXT_X = 30;
-    private static final int PAD_RIGHT = 12;
-    private static final float DETAIL_SCALE = 0.75F;
+    /** Отступ карточки от того, что она обходит (ореол карточки). */
+    private static final int CLEAR = 4;
+    private static final float CIRCLE_X = 5.5F;
+    private static final float CIRCLE_Y = 3.5F;
+    private static final float CIRCLE = 16;
+    private static final float CORE_SIZE = 12;
+    private static final float TEXT_X = 26.5F;
+    private static final float TITLE_Y = 3.5F;
+    private static final float DETAIL_Y = 13.5F;
+    private static final float PAD_RIGHT = 13.5F;
+    private static final float BAR_Y = 22.5F;
+    private static final float SLIDE = 10;
+    /** Панель предметов с полосками здоровья и опыта: от центра влево, вправо и высота снизу. */
+    private static final int HOTBAR_LEFT = 91 + 29;
+    private static final int HOTBAR_RIGHT = 91 + 24;
+    private static final int HOTBAR_HUD = 64;
 
     private static final int TINT = 0x141020;
     private static final int WHITE = 0xF2F2F8;
@@ -71,12 +94,25 @@ public final class CloneAlerts {
 
     private static final List<Alert> SHOWN = new ArrayList<>();
     private static final Deque<Alert> QUEUE = new ArrayDeque<>();
-    /** Тики клиента без паузы игры: по ним живут карточки. */
+    /** Часы уведомлений, мс: идут, только пока игра не на паузе. */
     private static long clock;
+    private static long lastFrame;
     /** Через сколько тиков второй тон звука (0 — не ждём). */
     private static int secondTone;
     /** Низ полос боссов в этом кадре (0 — полос нет). */
     private static int bossBottom;
+    /** Место стопки: по X — левый край, середина или правый край (по настройке), по Y — верх или низ; плавно едет. */
+    private static float anchorX, anchorY;
+    private static boolean anchored;
+    private static MRConfig.AlertPosition anchorPos;
+    /** Подсказка другого мода поверх HUD (Hwyla): место (x, y, w, h) и когда рисовалась; держится HOLD_TOOLTIP_MS после. */
+    private static float[] tooltip;
+    private static long tooltipTime;
+    /** Подсказка мигает, когда прицел переходит между блоками: столько мс после исчезновения стопка её ещё обходит. */
+    private static final long HOLD_TOOLTIP_MS = 300;
+    /** Для автотеста: стопка в последнем кадре (x, y, w, h) и сколько кадров рисовалась вспышка места. */
+    static float[] stackRect;
+    static int fxFrames;
 
     private CloneAlerts() {
     }
@@ -97,44 +133,105 @@ public final class CloneAlerts {
         secondTone = 3; // мягкий двойной тон: второй выше на кварту
     }
 
+    /** Для автотеста: убрать все карточки. */
+    static void clear() {
+        SHOWN.clear();
+        QUEUE.clear();
+        anchored = false;
+    }
+
+    /** Для автотеста: карточек на экране, в очереди, задержки и сколько прошло у каждой. */
+    static String debugState() {
+        StringBuilder b = new StringBuilder("alerts ").append(SHOWN.size()).append('+').append(QUEUE.size());
+        for (Alert a : SHOWN) {
+            b.append(" [slot ").append(a.slot).append(a.flash ? " flash" : "").append(" delay ").append(a.delay)
+                    .append(" t ").append(clock - a.start).append('/').append(a.end).append(']');
+        }
+        if (stackRect != null) {
+            b.append(String.format(" stack %.1f %.1f %.1fx%.1f", stackRect[0], stackRect[1], stackRect[2], stackRect[3]));
+        }
+        float[] tip = tooltipRect();
+        if (tip != null) {
+            b.append(String.format(" tooltip %.1f %.1f %.1fx%.1f", tip[0], tip[1], tip[2], tip[3]));
+        }
+        return b.toString();
+    }
+
+    static int shown() {
+        return SHOWN.size();
+    }
+
+    static int queued() {
+        return QUEUE.size();
+    }
+
+    /** Задержка карточки до выезда, мс (последняя вошедшая; −1 — карточек нет). */
+    static long lastDelay() {
+        return SHOWN.isEmpty() ? -1 : SHOWN.get(SHOWN.size() - 1).delay;
+    }
+
+    /** Карточка уже выехала и видна целиком (последняя вошедшая). */
+    static boolean lastIn() {
+        if (SHOWN.isEmpty()) {
+            return false;
+        }
+        Alert a = SHOWN.get(SHOWN.size() - 1);
+        long t = clock - a.start;
+        return t >= a.delay + MOVE_MS && t < a.end - MOVE_MS;
+    }
+
     @SubscribeEvent
-    public static void onClientTick(TickEvent.ClientTickEvent event) {
-        if (event.phase != TickEvent.Phase.END) {
+    public static void onRenderTick(TickEvent.RenderTickEvent event) {
+        if (event.phase != TickEvent.Phase.START) {
             return;
         }
         Minecraft mc = Minecraft.getMinecraft();
+        long now = Minecraft.getSystemTime();
+        long dt = Math.max(0, Math.min(250, now - lastFrame));
+        lastFrame = now;
         if (mc.world == null) {
-            SHOWN.clear();
-            QUEUE.clear();
+            clear();
             secondTone = 0;
             return;
         }
         if (mc.isGamePaused()) {
             return;
         }
-        clock++;
-        if (secondTone > 0 && --secondTone == 0) {
-            tone(1.335F);
-        }
-        SHOWN.removeIf(a -> clock - a.start >= LIFE);
+        clock += dt;
+        SHOWN.removeIf(a -> clock - a.start >= a.end);
         fill();
+        float ease = 1 - (float) Math.exp(-dt / 50.0);
         for (int i = 0; i < SHOWN.size(); i++) {
             Alert a = SHOWN.get(i);
-            a.prevY = a.y;
             float target = i * (H + GAP);
-            a.y += (target - a.y) * 0.5F; // ушла верхняя — остальные плавно поднимаются
+            a.y += (target - a.y) * ease; // ушла верхняя — остальные плавно подтягиваются
             if (Math.abs(target - a.y) < 0.05F) {
                 a.y = target;
             }
         }
+        if (SHOWN.isEmpty() && QUEUE.isEmpty()) {
+            anchored = false;
+        }
     }
 
-    /** Свободные места стопки — из очереди. */
+    @SubscribeEvent
+    public static void onClientTick(TickEvent.ClientTickEvent event) {
+        if (event.phase == TickEvent.Phase.END && secondTone > 0 && !Minecraft.getMinecraft().isGamePaused()
+                && --secondTone == 0) {
+            tone(1.335F);
+        }
+    }
+
+    /** Свободные места стопки — из очереди. Вспышка — только если строка «Нейросвязь» сейчас на экране. */
     private static void fill() {
         while (SHOWN.size() < MAX_SHOWN && !QUEUE.isEmpty()) {
             Alert a = QUEUE.pollFirst();
             a.start = clock;
-            a.y = a.prevY = SHOWN.size() * (H + GAP);
+            a.flash = HelmetHud.stripShown();
+            a.delay = a.flash ? FLASH_MS : 0;
+            a.seconds = Math.max(2, Math.min(15, MRConfig.CLIENT.alertSeconds)) * 1000L;
+            a.end = a.delay + MOVE_MS + a.seconds + MOVE_MS;
+            a.y = SHOWN.size() * (H + GAP);
             SHOWN.add(a);
         }
     }
@@ -146,6 +243,17 @@ public final class CloneAlerts {
         }
         Minecraft.getMinecraft().getSoundHandler().playSound(new PositionedSoundRecord(sound.getSoundName(),
                 SoundCategory.PLAYERS, 0.6F, pitch, false, 0, ISound.AttenuationType.NONE, 0, 0, 0));
+    }
+
+    /** Подсказка другого мода нарисована в этом кадре (её рисуют после HUD, поэтому обходим место прошлого кадра). */
+    public static void foreignTooltip(float x, float y, float w, float h) {
+        tooltip = new float[]{x, y, w, h};
+        tooltipTime = Minecraft.getSystemTime();
+    }
+
+    /** Место подсказки другого мода, если она на экране или пропала меньше HOLD_TOOLTIP_MS назад; иначе null. */
+    static float[] tooltipRect() {
+        return tooltip != null && Minecraft.getSystemTime() - tooltipTime <= HOLD_TOOLTIP_MS ? tooltip : null;
     }
 
     @SubscribeEvent
@@ -161,14 +269,108 @@ public final class CloneAlerts {
         bossBottom = Math.max(bossBottom, event.getY() + event.getIncrement());
     }
 
-    @SubscribeEvent
-    public static void onOverlayPost(RenderGameOverlayEvent.Post event) {
-        if (event.getType() != RenderGameOverlayEvent.ElementType.ALL || SHOWN.isEmpty()) {
+    // --- вспышка места в строке «Нейросвязь» ---
+
+    /**
+     * Вспышка и пульс места slot строки «Нейросвязь» (вызывает HelmetHud.drawStrip после ядра и до счётчика, чтобы счётчик
+     * был поверх свечения). a — прозрачность строки.
+     */
+    static void drawSlotFx(int slot, float cx, float cy, float a) {
+        if (SHOWN.isEmpty() || a <= 0) {
             return;
         }
-        float partial = event.getPartialTicks();
-        int width = event.getResolution().getScaledWidth();
-        float top = bossBottom > 0 ? bossBottom + 2 : TOP;
+        boolean any = false;
+        float on = 0;
+        float pulse = 0;
+        for (Alert al : SHOWN) {
+            if (al.slot != slot) {
+                continue;
+            }
+            long t = clock - al.start;
+            float o = clamp((t - al.delay) / (float) MOVE_MS) * clamp((al.end - t) / 300F);
+            if (o > on) {
+                on = o;
+                pulse = 0.5F - 0.5F * (float) Math.cos(Math.max(0, t - al.delay) * 2 * Math.PI / PULSE_MS);
+            }
+            any |= al.flash && t <= FLASH_FX_MS || o > 0;
+        }
+        if (!any) {
+            return;
+        }
+        int col = slot == NeuroPanel.SLOT_NO_LINK ? GREY : RED;
+        GlStateManager.disableTexture2D();
+        // светлое сложение, как «lighter» концепта
+        GlStateManager.tryBlendFuncSeparate(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE,
+                GlStateManager.SourceFactor.ZERO, GlStateManager.DestFactor.ONE);
+        if (on > 0) { // пульс яркостью, размер не меняется
+            float g = on * (0.25F + 0.6F * pulse) * a;
+            HudDraw.radial(cx, cy, 2, 9.5F, HudDraw.argb(col, g), HudDraw.argb(col, 0));
+            float ra = on * (0.35F + 0.6F * pulse) * a;
+            HudDraw.arc(cx, cy, 5.75F, 2, 0, 1, HudDraw.argb(col, 0.25F * ra));
+            HudDraw.arc(cx, cy, 5.75F, 0.75F, 0, 1, HudDraw.argb(HudDraw.lerp(col, 0xFFFFFF, 0.25F), ra));
+        }
+        for (Alert al : SHOWN) {
+            long t = clock - al.start;
+            if (al.slot != slot || !al.flash || t > FLASH_FX_MS) {
+                continue;
+            }
+            fxFrames++;
+            float gp = Math.max(0, 1 - Math.abs(t - 200) / 400F); // вспышка ядра
+            HudDraw.radial(cx, cy, 1, 10, HudDraw.argb(HudDraw.lerp(col, 0xFFFFFF, 0.3F), 0.8F * gp * a), HudDraw.argb(col, 0));
+            for (long d : RING_DELAY) { // два кольца пульса
+                float p = (t - d) / (float) RING_MS;
+                if (p < 0 || p > 1) {
+                    continue;
+                }
+                float r = 5.5F + 7.5F * p;
+                float w = 1.5F - 0.75F * p;
+                float ra = (float) Math.pow(1 - p, 1.5) * a;
+                HudDraw.arc(cx, cy, r, w + 2, 0, 1, HudDraw.argb(col, 0.25F * ra));
+                HudDraw.arc(cx, cy, r, w, 0, 1, HudDraw.argb(col, ra));
+            }
+        }
+        GlStateManager.tryBlendFuncSeparate(GlStateManager.SourceFactor.SRC_ALPHA,
+                GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA, GlStateManager.SourceFactor.ONE,
+                GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
+    }
+
+    private static float clamp(float v) {
+        return Math.max(0, Math.min(1, v));
+    }
+
+    private static float ease(float p) {
+        return 1 - (float) Math.pow(1 - clamp(p), 3);
+    }
+
+    // --- карточки ---
+
+    @SubscribeEvent
+    public static void onOverlayPost(RenderGameOverlayEvent.Post event) {
+        if (event.getType() != RenderGameOverlayEvent.ElementType.ALL) {
+            return;
+        }
+        if (SHOWN.isEmpty()) {
+            stackRect = null;
+            return;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        FontRenderer fr = mc.fontRenderer;
+        ScaledResolution res = event.getResolution();
+        int sw = res.getScaledWidth();
+        int sh = res.getScaledHeight();
+        MRConfig.AlertPosition pos = MRConfig.CLIENT.alertPosition != null ? MRConfig.CLIENT.alertPosition
+                : MRConfig.AlertPosition.TOP_CENTER;
+        boolean bottom = pos == MRConfig.AlertPosition.BOTTOM_RIGHT;
+        float stackW = 0;
+        float stackH = 0;
+        for (Alert a : SHOWN) {
+            stackW = Math.max(stackW, width(mc, fr, a));
+            stackH = Math.max(stackH, a.y + H);
+        }
+        layout(mc, pos, sw, sh, stackW, stackH);
+        float left = left(pos, anchorX, stackW);
+        stackRect = new float[]{left, bottom ? anchorY - stackH : anchorY, stackW, stackH};
+
         boolean cull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
         GlStateManager.disableCull();
         GlStateManager.disableAlpha(); // иначе слабые блики и тени отсекаются
@@ -178,11 +380,25 @@ public final class CloneAlerts {
                 GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
         GlStateManager.shadeModel(GL11.GL_SMOOTH);
         for (Alert a : SHOWN) {
-            float age = clock - a.start + partial;
-            float alpha = Math.max(0, Math.min(1, Math.min(age / FADE_IN, (LIFE - age) / FADE_OUT)));
-            if (alpha > 0) {
-                draw(a, width, top + a.prevY + (a.y - a.prevY) * partial, alpha, Math.min(1, age / LIFE));
+            long t = clock - a.start;
+            if (t < a.delay) {
+                continue; // место ещё вспыхивает
             }
+            float pin = ease((t - a.delay) / (float) MOVE_MS);
+            float pout = t > a.end - MOVE_MS ? ease((t - (a.end - MOVE_MS)) / (float) MOVE_MS) : 0;
+            float alpha = pin * (1 - pout);
+            if (alpha <= 0) {
+                continue;
+            }
+            // сверху выезжает сверху и уходит вверх; снизу — наоборот, первая карточка всегда у края
+            float slide = -SLIDE * (1 - pin) - SLIDE * pout;
+            float y = bottom ? anchorY - H - a.y - slide : anchorY + a.y + slide;
+            float w = width(mc, fr, a);
+            float x = pos == MRConfig.AlertPosition.TOP_CENTER ? Math.round(anchorX - w / 2)
+                    : pos == MRConfig.AlertPosition.TOP_LEFT ? left : left + stackW - w;
+            long run = t - a.delay - MOVE_MS;
+            float spent = run <= 0 ? 0 : Math.min(1, run / (float) a.seconds);
+            draw(mc, fr, a, x, y, w, alpha, spent);
         }
         GlStateManager.shadeModel(GL11.GL_FLAT);
         GlStateManager.enableTexture2D();
@@ -194,12 +410,122 @@ public final class CloneAlerts {
         }
     }
 
-    private static void draw(Alert a, int screenWidth, float y, float alpha, float spent) {
-        Minecraft mc = Minecraft.getMinecraft();
-        FontRenderer fr = mc.fontRenderer;
-        int textWidth = Math.max(fr.getStringWidth(a.title), MathHelper.ceil(fr.getStringWidth(a.detail) * DETAIL_SCALE));
-        int w = TEXT_X + textWidth + PAD_RIGHT;
-        float x = (screenWidth - w) / 2;
+    private static float width(Minecraft mc, FontRenderer fr, Alert a) {
+        float s = HelmetHud.smallScale(mc);
+        return (float) Math.ceil(TEXT_X + Math.max(fr.getStringWidth(a.title), fr.getStringWidth(a.detail) * s) + PAD_RIGHT);
+    }
+
+    /** Левый край стопки шириной w по месту X (левый край, середина или правый край). */
+    private static float left(MRConfig.AlertPosition pos, float ax, float w) {
+        switch (pos) {
+            case TOP_LEFT:
+                return ax;
+            case TOP_CENTER:
+                return ax - w / 2;
+            default:
+                return ax - w;
+        }
+    }
+
+    /**
+     * Место стопки: от края по настройке; колонку HUD — обойти сбоку; полосы боссов, значки эффектов и отдельную строку
+     * «Нейросвязь» вверху — опуститься под них; панель предметов и строку внизу — подняться над ними. Плавно едет к месту.
+     */
+    private static void layout(Minecraft mc, MRConfig.AlertPosition pos, int sw, int sh, float w, float h) {
+        boolean bottom = pos == MRConfig.AlertPosition.BOTTOM_RIGHT;
+        float m = HelmetHud.MARGIN;
+        float ax = pos == MRConfig.AlertPosition.TOP_LEFT ? m : pos == MRConfig.AlertPosition.TOP_CENTER ? sw / 2F : sw - m;
+        float x = left(pos, ax, w);
+        float top = bottom ? sh - m - h : m;
+        float[] col = HelmetHud.columnRect;
+        if (col != null && hits(x, top, w, h, col)) {
+            boolean colLeft = col[0] + col[2] / 2 < sw / 2F;
+            float edge = ax - x; // где край-якорь относительно левого края стопки
+            x = colLeft ? col[0] + col[2] + CLEAR : col[0] - CLEAR - w;
+            ax = x + edge;
+            if (!bottom) {
+                top = col[1]; // рядом с колонкой — верх на одной линии с ней (и со сдвигом HUD вниз)
+            }
+        }
+        List<float[]> obstacles = new ArrayList<>();
+        if (bottom) {
+            obstacles.add(new float[]{sw / 2F - HOTBAR_LEFT, sh - HOTBAR_HUD, HOTBAR_LEFT + HOTBAR_RIGHT, HOTBAR_HUD});
+        } else {
+            if (bossBottom > 0) { // полосы боссов шириной 182 по центру
+                obstacles.add(new float[]{sw / 2F - 91, 0, 182, bossBottom});
+            }
+            float[] potions = potionRect(mc, sw);
+            if (potions != null) {
+                obstacles.add(potions);
+            }
+        }
+        if (HelmetHud.stripRect != null) {
+            obstacles.add(HelmetHud.stripRect);
+        }
+        float[] tip = tooltipRect();
+        if (tip != null) {
+            obstacles.add(tip);
+        }
+        for (int pass = 0; pass <= obstacles.size(); pass++) { // сдвиг под одну помеху может навести на другую
+            for (float[] o : obstacles) {
+                if (hits(x, top, w, h, o)) {
+                    top = bottom ? o[1] - CLEAR - h : o[1] + o[3] + CLEAR;
+                }
+            }
+        }
+        float ay = bottom ? top + h : top;
+        if (!anchored || anchorPos != pos) {
+            anchorX = ax;
+            anchorY = ay;
+            anchored = true;
+            anchorPos = pos;
+        } else {
+            float e = 1 - (float) Math.exp(-Math.min(100, Math.max(1, Minecraft.getSystemTime() - lastLayout)) / 70.0);
+            anchorX += (ax - anchorX) * e;
+            anchorY += (ay - anchorY) * e;
+            if (Math.abs(ax - anchorX) < 0.05F) {
+                anchorX = ax;
+            }
+            if (Math.abs(ay - anchorY) < 0.05F) {
+                anchorY = ay;
+            }
+        }
+        lastLayout = Minecraft.getSystemTime();
+    }
+
+    private static long lastLayout;
+
+    /** Пересекается ли стопка (с отступом ореола) с прямоугольником o (x, y, w, h). */
+    private static boolean hits(float x, float y, float w, float h, float[] o) {
+        return x - CLEAR < o[0] + o[2] && x + w + CLEAR > o[0] && y - CLEAR < o[1] + o[3] && y + h + CLEAR > o[1];
+    }
+
+    /** Значки эффектов в правом верхнем углу, как их рисует игра (полезные — первый ряд, остальные — второй). */
+    private static float[] potionRect(Minecraft mc, int sw) {
+        if (mc.player == null) {
+            return null;
+        }
+        int good = 0;
+        int bad = 0;
+        for (PotionEffect effect : mc.player.getActivePotionEffects()) {
+            Potion potion = effect.getPotion();
+            if (potion.shouldRenderHUD(effect) && potion.hasStatusIcon() && effect.doesShowParticles()) {
+                if (potion.isBeneficial()) {
+                    good++;
+                } else {
+                    bad++;
+                }
+            }
+        }
+        if (good + bad == 0) {
+            return null;
+        }
+        int n = Math.max(good, bad);
+        int bottom = bad > 0 ? 1 + 26 + 24 : 1 + 24;
+        return new float[]{sw - 25 * n - 1, 0, 25 * n + 1, bottom};
+    }
+
+    private static void draw(Minecraft mc, FontRenderer fr, Alert a, float x, float y, float w, float alpha, float spent) {
         GlStateManager.disableTexture2D();
         // ореол цвета беды и мягкая тень под карточкой
         for (int i = 0; i < GLOW.length; i++) {
@@ -215,24 +541,22 @@ public final class CloneAlerts {
         HudDraw.fillRounded(x, y, w, H, R, HudDraw.argb(0xFFFFFF, 0.07F * alpha), HudDraw.argb(0xFFFFFF, 0));
         HudDraw.ring(x, y, w, H, R, 0.5F, HudDraw.argb(0xFFFFFF, 0.31F * alpha));
         // круг цвета беды под ядром
-        HudDraw.fillRounded(x + 5, y + 5, 20, 20, 10, HudDraw.argb(a.color, 0.22F * alpha), HudDraw.argb(a.color, 0.22F * alpha));
-        HudDraw.ring(x + 5, y + 5, 20, 20, 10, 0.75F, HudDraw.argb(a.color, 0.78F * alpha));
+        float r = CIRCLE / 2;
+        HudDraw.fillRounded(x + CIRCLE_X, y + CIRCLE_Y, CIRCLE, CIRCLE, r, HudDraw.argb(a.color, 0.22F * alpha), HudDraw.argb(a.color, 0.22F * alpha));
+        HudDraw.ring(x + CIRCLE_X, y + CIRCLE_Y, CIRCLE, CIRCLE, r, 0.75F, HudDraw.argb(a.color, 0.78F * alpha));
         // полоса-таймер: сколько осталось
         float barW = w - 12;
-        HudDraw.fillRounded(x + 6, y + H - 4, barW, 1, 0.5F, HudDraw.argb(0xFFFFFF, 0.14F * alpha), HudDraw.argb(0xFFFFFF, 0.14F * alpha));
-        HudDraw.fillRounded(x + 6, y + H - 4, barW * (1 - spent), 1, 0.5F, HudDraw.argb(a.color, 0.9F * alpha), HudDraw.argb(a.color, 0.9F * alpha));
-        drawCore(mc, x + 7, y + 7, alpha);
-        if (alpha >= 0.1F) { // у шрифта прозрачность ниже 4/255 считается непрозрачной
-            fr.drawStringWithShadow(a.title, x + TEXT_X, y + 6, HudDraw.argb(WHITE, alpha));
-            GlStateManager.pushMatrix();
-            GlStateManager.translate(x + TEXT_X, y + 17, 0);
-            GlStateManager.scale(DETAIL_SCALE, DETAIL_SCALE, 1);
-            fr.drawString(a.detail, 0, 0, HudDraw.argb(a.color, alpha), false);
-            GlStateManager.popMatrix();
+        HudDraw.fillRounded(x + 6, y + BAR_Y, barW, 1.25F, 0.6F, HudDraw.argb(0xFFFFFF, 0.14F * alpha), HudDraw.argb(0xFFFFFF, 0.14F * alpha));
+        if (spent < 1) {
+            HudDraw.fillRounded(x + 6, y + BAR_Y, barW * (1 - spent), 1.25F, 0.6F, HudDraw.argb(a.color, 0.92F * alpha), HudDraw.argb(a.color, 0.92F * alpha));
         }
+        float c = (CIRCLE - CORE_SIZE) / 2;
+        drawCore(mc, x + CIRCLE_X + c, y + CIRCLE_Y + c, alpha);
+        HelmetHud.smallText(mc, fr, a.title, x + TEXT_X, y + TITLE_Y, WHITE, 1, alpha, true);
+        HelmetHud.smallText(mc, fr, a.detail, x + TEXT_X, y + DETAIL_Y, a.color, HelmetHud.smallScale(mc), alpha, false);
     }
 
-    /** Ядро в тревожном переливе 16×16: кадр по времени игры и следующий поверх со смешиванием, как у текстур игры. */
+    /** Ядро в тревожном переливе: кадр по времени игры и следующий поверх со смешиванием, как у текстур игры. */
     private static void drawCore(Minecraft mc, float x, float y, float alpha) {
         float time = (mc.world.getTotalWorldTime() % FRAMES) + mc.getRenderPartialTicks();
         int frame = (int) time % FRAMES;
@@ -244,17 +568,19 @@ public final class CloneAlerts {
         GlStateManager.color(1, 1, 1, alpha * mix);
         quad(x, y, (frame + 1) % FRAMES);
         GlStateManager.color(1, 1, 1, 1);
+        GlStateManager.disableTexture2D();
     }
 
     private static void quad(float x, float y, int frame) {
         float v0 = (float) frame / FRAMES;
         float v1 = (float) (frame + 1) / FRAMES;
+        float s = CORE_SIZE;
         Tessellator t = Tessellator.getInstance();
         BufferBuilder b = t.getBuffer();
         b.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_TEX);
-        b.pos(x, y + 16, 0).tex(0, v1).endVertex();
-        b.pos(x + 16, y + 16, 0).tex(1, v1).endVertex();
-        b.pos(x + 16, y, 0).tex(1, v0).endVertex();
+        b.pos(x, y + s, 0).tex(0, v1).endVertex();
+        b.pos(x + s, y + s, 0).tex(1, v1).endVertex();
+        b.pos(x + s, y, 0).tex(1, v0).endVertex();
         b.pos(x, y, 0).tex(0, v0).endVertex();
         t.draw();
     }
@@ -264,9 +590,15 @@ public final class CloneAlerts {
         final String title;
         final String detail;
         final int color;
+        /** Место группы в строке «Нейросвязь» — по виду беды из пакета. */
+        final int slot;
         long start;
+        boolean flash;
+        long delay;
+        long seconds;
+        /** Сколько живёт от входа в стопку, мс. */
+        long end;
         float y;
-        float prevY;
 
         Alert(CloneAlertMessage.Card card) {
             String kind;
@@ -274,18 +606,22 @@ public final class CloneAlerts {
                 case CloneWatch.HEALTH:
                     kind = "health";
                     color = RED;
+                    slot = NeuroPanel.SLOT_TROUBLE;
                     break;
                 case CloneWatch.ROLLBACK:
                     kind = "rollback";
                     color = VIOLET;
+                    slot = NeuroPanel.SLOT_TROUBLE;
                     break;
                 case CloneWatch.DEAD:
                     kind = "dead";
                     color = RED;
+                    slot = NeuroPanel.SLOT_DEAD;
                     break;
                 default:
                     kind = "link";
                     color = GREY;
+                    slot = NeuroPanel.SLOT_NO_LINK;
                     break;
             }
             String key = "matterrebirth.alert." + kind + "." + (card.count <= 1 ? "one" : plural(card.count));

@@ -122,6 +122,18 @@ public class MRConfig {
         @Config.RangeInt(min = 0, max = 100)
         public int panelY = 30;
 
+        // 6д-3 уведомления (Антон 17.11 и 30.11): место по углам («внизу слева» убрано — там чат), время показа
+        @Config.Name("alertPosition")
+        @Config.LangKey("matterrebirth.config.client.alertPosition")
+        @Config.Comment("Where clone alerts appear: top left, top center, top right or bottom right. The cards keep clear of the helmet HUD, boss bars, potion icons, the hotbar and the Hwyla tooltip.")
+        public AlertPosition alertPosition = AlertPosition.TOP_CENTER;
+
+        @Config.Name("alertSeconds")
+        @Config.LangKey("matterrebirth.config.client.alertSeconds")
+        @Config.Comment("How long a clone alert stays on screen, seconds.")
+        @Config.RangeInt(min = 2, max = 15)
+        public int alertSeconds = 4;
+
         // TODO(релиз): ОТЛАДКА — убрать перед выпуском (просьба Антона 21.11: на время проверок клона). Стекло и UU камеры не рисуются
         @Config.Name("debugClearGlass")
         @Config.LangKey("matterrebirth.config.client.debugClearGlass")
@@ -132,6 +144,8 @@ public class MRConfig {
     public enum HudSide { LEFT, RIGHT }
 
     public enum PanelPosition { TOP_RIGHT, BOTTOM_RIGHT, CUSTOM }
+
+    public enum AlertPosition { TOP_LEFT, TOP_CENTER, TOP_RIGHT, BOTTOM_RIGHT }
 
     public static class General {
 

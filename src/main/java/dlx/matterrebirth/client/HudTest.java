@@ -4,6 +4,8 @@ import dlx.matterrebirth.MatterRebirth;
 import dlx.matterrebirth.hud.HudModes;
 import dlx.matterrebirth.init.MRConfig;
 import dlx.matterrebirth.item.NeuroLink;
+import dlx.matterrebirth.mind.CloneWatch;
+import dlx.matterrebirth.network.CloneAlertMessage;
 import ic2.api.item.ElectricItem;
 import ic2.api.item.IC2Items;
 import ic2.core.IC2;
@@ -43,7 +45,8 @@ import java.util.function.Consumer;
  * электроключ в руках), проходит режимы короткими нажатиями и удержаниями той же дорогой, что настоящая клавиша, меняет
  * счётчики строки «Нейросвязь», убирает и возвращает предметы, пробует масштабы интерфейса, правую сторону, раздельный
  * режим и шлем без нейросвязи. Каждый шаг — строка «[MR-hud]» в журнале с долями блоков и проверками PASS/FAIL; в
- * ключевые моменты (середина вылета, готовый режим) — снимок в screenshots/mrhud. В конце всё возвращается как было.
+ * ключевые моменты (середина вылета, готовый режим) — снимок в screenshots/mrhud. Шаг 3: уведомления — вспышка места в
+ * строке и задержка карточки, стопка из 3, места на экране, без строки — сразу. В конце всё возвращается как было.
  */
 public final class HudTest {
 
@@ -79,6 +82,8 @@ public final class HudTest {
     private static boolean wasUnified;
     private static MRConfig.HudSide wasSide;
     private static MRConfig.PanelPosition wasPanel;
+    private static MRConfig.AlertPosition wasAlertPos;
+    private static int wasAlertSeconds;
 
     private HudTest() {
     }
@@ -168,9 +173,14 @@ public final class HudTest {
         wasUnified = MRConfig.CLIENT.unifiedHud;
         wasSide = MRConfig.CLIENT.hudSide;
         wasPanel = MRConfig.CLIENT.panelPosition;
+        wasAlertPos = MRConfig.CLIENT.alertPosition;
+        wasAlertSeconds = MRConfig.CLIENT.alertSeconds;
         MRConfig.CLIENT.unifiedHud = true;
         MRConfig.CLIENT.hudSide = MRConfig.HudSide.LEFT;
         MRConfig.CLIENT.panelPosition = MRConfig.PanelPosition.TOP_RIGHT;
+        MRConfig.CLIENT.alertPosition = MRConfig.AlertPosition.TOP_CENTER;
+        MRConfig.CLIENT.alertSeconds = 2; // короче прогон: карточка живёт 0,5 + 0,25 + 2 + 0,25 с
+        CloneAlerts.clear();
         checks = failed = shotNo = 0;
         steps = plan();
         index = 0;
@@ -276,7 +286,7 @@ public final class HudTest {
         return act("check " + name, () -> {
             checks++;
             if (c.getAsBoolean()) {
-                log("PASS " + name + " [" + HelmetHud.debugState() + "]");
+                log("PASS " + name + " [" + HelmetHud.debugState() + ", " + CloneAlerts.debugState() + "]");
             } else {
                 fail(name);
             }
@@ -285,7 +295,7 @@ public final class HudTest {
 
     private static void fail(String what) {
         failed++;
-        log("FAIL " + what + " [" + HelmetHud.debugState() + ", mode " + mode() + "]");
+        log("FAIL " + what + " [" + HelmetHud.debugState() + ", mode " + mode() + ", " + CloneAlerts.debugState() + "]");
     }
 
     /** Снимок: area — часть экрана (left/right — колонка HUD у своего края, full — весь экран). */
@@ -305,7 +315,7 @@ public final class HudTest {
                     img = img.getSubimage(w - cw, 0, cw, ch);
                 }
                 ImageIO.write(img, "png", new File(dir, file));
-                log("shot " + file + ": " + HelmetHud.debugState() + ", mode " + mode() + ", GUI scale " + f);
+                log("shot " + file + ": " + HelmetHud.debugState() + ", mode " + mode() + ", GUI scale " + f + ", " + CloneAlerts.debugState());
             } catch (Exception e) {
                 fail("shot " + file + ": " + e);
             }
@@ -324,6 +334,40 @@ public final class HudTest {
 
     private static Step gui(int scale) {
         return act("GUI scale " + scale, () -> Minecraft.getMinecraft().gameSettings.guiScale = scale);
+    }
+
+    /** Пришло уведомление (как из пакета сервера): вид беды, причина, число клонов. */
+    private static Step alert(String name, int... kinds) {
+        return act("alert " + name, () -> {
+            List<CloneAlertMessage.Card> cards = new ArrayList<>();
+            for (int k : kinds) {
+                cards.add(new CloneAlertMessage.Card(k, CloneWatch.NO_UU, k == CloneWatch.HEALTH ? 3 : 1, "overworld", 112, 64, -305));
+            }
+            CloneAlerts.show(cards);
+        });
+    }
+
+    private static Step alertPlace(MRConfig.AlertPosition pos) {
+        return act("alerts " + pos, () -> {
+            CloneAlerts.clear();
+            MRConfig.CLIENT.alertPosition = pos;
+        });
+    }
+
+    private static boolean near(float a, float b) {
+        return Math.abs(a - b) < 0.6F;
+    }
+
+    /** Стопка уведомлений не заходит под подсказку Hwyla (её рисуют поверх HUD); без подсказки — да. */
+    private static boolean clearOfTooltip() {
+        float[] r = CloneAlerts.stackRect, t = CloneAlerts.tooltipRect();
+        return r != null && (t == null || r[0] >= t[0] + t[2] || r[0] + r[2] <= t[0] || r[1] >= t[1] + t[3] || r[1] + r[3] <= t[1]);
+    }
+
+    /** Верх стопки на уровне y, а если там подсказка Hwyla — сразу под ней (зазор 4). */
+    private static boolean topAt(float[] r, float y) {
+        float[] t = CloneAlerts.tooltipRect();
+        return near(r[1], y) || t != null && near(r[1], t[1] + t[3] + 4);
     }
 
     private static boolean at(HelmetHud.Block b, float p) {
@@ -369,6 +413,61 @@ public final class HudTest {
         s.add(shot("basic_wide_counter", "left"));
         s.add(counts(1, 4, 2, 1, 2, 12, 11));
 
+        // уведомления (шаг 3): строка на экране — сначала вспышка места, через 0,5 с карточка
+        s.add(alert("health", CloneWatch.HEALTH));
+        s.add(check("alert with strip: card waits 500 ms for the flash", () -> CloneAlerts.lastDelay() == CloneAlerts.FLASH_MS && !CloneAlerts.lastIn()));
+        s.add(pause(200));
+        s.add(shot("alert_flash", "full"));
+        s.add(check("flash drawn in the strip slot", () -> CloneAlerts.fxFrames > 0));
+        s.add(until("alert card in", CloneAlerts::lastIn, 1500));
+        s.add(pause(150));
+        s.add(shot("alert_card", "full"));
+        s.add(check("alert top level with the HUD column, clear of it", () -> {
+            float[] r = CloneAlerts.stackRect, col = HelmetHud.columnRect;
+            return r != null && col != null && topAt(r, HelmetHud.MARGIN) && r[0] >= col[0] + col[2];
+        }));
+        s.add(check("alert clear of the Hwyla tooltip", HudTest::clearOfTooltip));
+        s.add(until("alert gone", () -> CloneAlerts.shown() == 0, 4500));
+        s.add(alert("three kinds + one queued", CloneWatch.HEALTH, CloneWatch.DEAD, CloneWatch.LINK_LOST, CloneWatch.ROLLBACK));
+        s.add(check("3 shown, 1 queued", () -> CloneAlerts.shown() == 3 && CloneAlerts.queued() == 1));
+        s.add(pause(900));
+        s.add(shot("alert_stack3", "full"));
+        s.add(check("stack of 3 clear of the Hwyla tooltip", HudTest::clearOfTooltip));
+        s.add(alertPlace(MRConfig.AlertPosition.TOP_LEFT));
+        s.add(alert("top left", CloneWatch.DEAD));
+        s.add(until("alert card in", CloneAlerts::lastIn, 1500));
+        s.add(pause(100));
+        s.add(shot("alert_top_left", "full"));
+        s.add(check("top left: beside the column, same top", () -> {
+            float[] r = CloneAlerts.stackRect, col = HelmetHud.columnRect;
+            return r != null && col != null && near(r[0], col[0] + col[2] + 4) && topAt(r, col[1]);
+        }));
+        s.add(check("top left: clear of the Hwyla tooltip", HudTest::clearOfTooltip));
+        s.add(alertPlace(MRConfig.AlertPosition.TOP_RIGHT));
+        s.add(alert("top right", CloneWatch.LINK_LOST));
+        s.add(until("alert card in", CloneAlerts::lastIn, 1500));
+        s.add(pause(100));
+        s.add(shot("alert_top_right", "full"));
+        s.add(check("top right: at the right edge", () -> {
+            float[] r = CloneAlerts.stackRect;
+            int sw = new ScaledResolution(Minecraft.getMinecraft()).getScaledWidth();
+            return r != null && near(r[0] + r[2], sw - HelmetHud.MARGIN) && r[1] >= HelmetHud.MARGIN - 0.6F;
+        }));
+        s.add(alertPlace(MRConfig.AlertPosition.BOTTOM_RIGHT));
+        s.add(alert("bottom right", CloneWatch.ROLLBACK));
+        s.add(until("alert card in", CloneAlerts::lastIn, 1500));
+        s.add(pause(100));
+        s.add(shot("alert_bottom_right", "full"));
+        s.add(check("bottom right: above the bottom edge, clear of the hotbar", () -> {
+            float[] r = CloneAlerts.stackRect;
+            ScaledResolution res = new ScaledResolution(Minecraft.getMinecraft());
+            int sw = res.getScaledWidth(), sh = res.getScaledHeight();
+            boolean overHotbar = r != null && r[0] < sw / 2F + 91 + 24 + 4;
+            return r != null && near(r[0] + r[2], sw - HelmetHud.MARGIN)
+                    && (overHotbar ? r[1] + r[3] <= sh - 64 - 4 + 0.6F : near(r[1] + r[3], sh - HelmetHud.MARGIN));
+        }));
+        s.add(alertPlace(MRConfig.AlertPosition.TOP_CENTER));
+
         // базовый → полный
         s.add(press("short", 100));
         s.add(until("mode full", () -> mode() == HudModes.FULL, 3000));
@@ -400,6 +499,13 @@ public final class HudTest {
         s.add(shot("off_fly_out", "left"));
         s.add(pause(800));
         s.add(check("off: all gone", () -> at(HelmetHud.ARMOR_BLOCK, 0) && at(HelmetHud.STRIP_BLOCK, 0) && at(HelmetHud.ITEM_BLOCK, 0)));
+        s.add(alert("HUD off", CloneWatch.HEALTH));
+        s.add(check("alert without strip: no delay", () -> CloneAlerts.lastDelay() == 0));
+        s.add(pause(300));
+        s.add(check("alert without strip: card in after 300 ms", CloneAlerts::lastIn));
+        s.add(shot("alert_hud_off", "full"));
+        s.add(check("HUD off: alert clear of the Hwyla tooltip", HudTest::clearOfTooltip));
+        s.add(act("alerts cleared", CloneAlerts::clear));
         s.add(press("hold", 1200));
         s.add(pause(1700));
         s.add(check("hold 1.2 s while off: mode kept", () -> mode() == HudModes.OFF));
@@ -452,14 +558,14 @@ public final class HudTest {
 
     /**
      * Полоска прогресса вверху по центру (Антон 03.12), как у /mrtest. Снимки колонки HUD берут край экрана, полоска на них
-     * не попадает; перед снимком всего экрана она прячется.
+     * не попадает; незадолго до снимка всего экрана (за 3 шага) она прячется.
      */
     @SubscribeEvent
     public static void onOverlay(RenderGameOverlayEvent.Post event) {
         if (event.getType() != RenderGameOverlayEvent.ElementType.ALL || steps == null) {
             return;
         }
-        for (int i = index; i < steps.size(); i++) {
+        for (int i = index; i < steps.size() && i <= index + 3; i++) { // прячем только незадолго до снимка
             if (steps.get(i).name.startsWith("shot ")) {
                 if (steps.get(i).wholeScreen) {
                     return;
@@ -523,6 +629,9 @@ public final class HudTest {
         MRConfig.CLIENT.unifiedHud = wasUnified;
         MRConfig.CLIENT.hudSide = wasSide;
         MRConfig.CLIENT.panelPosition = wasPanel;
+        MRConfig.CLIENT.alertPosition = wasAlertPos;
+        MRConfig.CLIENT.alertSeconds = wasAlertSeconds;
+        CloneAlerts.clear();
         if (mc.player != null) {
             ItemStack[] armor = wasArmor;
             ItemStack main = wasMain, off = wasOff;
