@@ -6,6 +6,8 @@ import dlx.matterrebirth.init.MRConfig;
 import dlx.matterrebirth.item.NeuroLink;
 import dlx.matterrebirth.mind.CloneWatch;
 import dlx.matterrebirth.network.CloneAlertMessage;
+import dlx.matterrebirth.network.CloneListMessage;
+import dlx.matterrebirth.tile.TileReplicator;
 import ic2.api.item.ElectricItem;
 import ic2.api.item.IC2Items;
 import ic2.core.IC2;
@@ -38,7 +40,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
- * TODO(релиз): ОТЛАДКА — убрать перед выпуском (вместе с HudKey.simulate, NeuroPanel.debugCounts, HelmetHud.debugState).
+ * TODO(релиз): ОТЛАДКА — убрать перед выпуском (вместе с HudKey.simulate, NeuroPanel.debugCounts и debugClones, HelmetHud.debugState, NeuroScreen.last*).
  * Автотест HUD шлема 6д-3 (Антон 02.12: «сделай тестирование автоматизированным… тестирование могло бы и скриншоты
  * делать… нужных, интересующих этапов»). /mrhud в одиночной игре сам надевает на игрока набор (квантовый нейрошлем с ночным
  * зрением, квантовые нагрудник с ранцем в режиме зависания, поножи, ботинки с разным зарядом, шахтёрский лазер и
@@ -496,8 +498,11 @@ public final class HudTest {
         s.add(pause(900));
         s.add(check("items back: card in", () -> at(HelmetHud.ITEM_BLOCK, 1)));
         s.add(press("hold", 1200));
-        s.add(pause(1700));
-        s.add(check("hold 1.2 s in full: mode kept", () -> mode() == HudModes.FULL));
+        s.add(until("fullscreen open", NeuroScreen::isOpen, 2500));
+        s.add(check("hold 1 s in full: fullscreen open, mode kept", () -> NeuroScreen.isOpen() && mode() == HudModes.FULL));
+        s.add(esc());
+        s.add(pause(900));
+        s.add(check("Esc: fullscreen closed, no reopen while the key is held, mode kept", () -> !NeuroScreen.isOpen() && mode() == HudModes.FULL));
 
         // полный → выкл
         s.add(press("short", 100));
@@ -514,8 +519,11 @@ public final class HudTest {
         s.add(check("HUD off: alert clear of the Hwyla tooltip", HudTest::clearOfTooltip));
         s.add(act("alerts cleared", CloneAlerts::clear));
         s.add(press("hold", 1200));
-        s.add(pause(1700));
-        s.add(check("hold 1.2 s while off: mode kept", () -> mode() == HudModes.OFF));
+        s.add(until("fullscreen open", NeuroScreen::isOpen, 2500));
+        s.add(check("hold 1 s while off: fullscreen open, mode kept", () -> NeuroScreen.isOpen() && mode() == HudModes.OFF));
+        s.add(esc());
+        s.add(pause(900));
+        s.add(check("Esc while off: closed, mode kept", () -> !NeuroScreen.isOpen() && mode() == HudModes.OFF));
 
         // масштабы интерфейса: полный режим при 2, 3, 4
         s.add(press("short", 100));
@@ -576,6 +584,8 @@ public final class HudTest {
         }));
         s.add(pause(900));
 
+        fullscreen(s);
+
         // шлем без нейросвязи: строка улетает, броня и предмет остаются
         s.add(act("plain quantum helmet, full mode", () -> server(p -> {
             ItemStack h = helmet(false);
@@ -585,7 +595,167 @@ public final class HudTest {
         s.add(pause(1000));
         s.add(check("plain helmet: no strip, armor and item kept", () -> at(HelmetHud.STRIP_BLOCK, 0) && at(HelmetHud.ARMOR_BLOCK, 1) && at(HelmetHud.ITEM_BLOCK, 1)));
         s.add(shot("plain_helmet_full", "left"));
+        s.add(press("hold", 1200));
+        s.add(pause(1700));
+        s.add(check("plain helmet: hold opens nothing, mode kept", () -> !NeuroScreen.isOpen() && mode() == HudModes.FULL));
         return s;
+    }
+
+    /**
+     * Полноэкранная «Нейросвязь» (шаг 4а): 33 клона, как в раскадровке panel-svedeniy.html (1 нет связи, 4 стоят, 2 в
+     * беде, 1 погиб, 2 на паузе, 12 растут, 11 готовы); столбцы при масштабах 2, 3, 4, сворачивание групп, колесо, Esc.
+     */
+    private static void fullscreen(List<Step> s) {
+        s.add(act("33 clones", () -> NeuroPanel.debugClones = sampleClones()));
+        s.add(press("hold", 1200));
+        s.add(until("fullscreen open", NeuroScreen::isOpen, 2500));
+        s.add(pause(300));
+        s.add(check("fullscreen: 33 clones, list and summary panel", () -> NeuroScreen.isOpen() && NeuroScreen.lastCards == 33
+                && NeuroScreen.lastPanel == NeuroScreen.lastColumns > 1));
+        s.add(shot("fullscreen", "full"));
+        for (int g : new int[]{2, 3, 4}) {
+            s.add(screenGui(g));
+            s.add(pause(400));
+            s.add(check("fullscreen GUI " + g + ": columns fit the width", HudTest::columnsFit));
+            s.add(shot("fullscreen_gui" + g, "full"));
+        }
+        s.add(screenGui(3));
+        s.add(pause(300));
+        s.add(act("collapse 'Growing'", () -> NeuroScreen.clickGroup(NeuroPanel.SLOT_GROW, 0)));
+        s.add(pause(300));
+        s.add(check("collapsed: only 'Growing' shut", () -> shutOnly(NeuroPanel.SLOT_GROW)));
+        s.add(shot("fullscreen_growing_shut", "full"));
+        s.add(act("expand 'Growing'", () -> NeuroScreen.clickGroup(NeuroPanel.SLOT_GROW, 0)));
+        s.add(act("right click 'Trouble'", () -> NeuroScreen.clickGroup(NeuroPanel.SLOT_TROUBLE, 1)));
+        s.add(pause(300));
+        s.add(check("right click: only 'Trouble' open", () -> {
+            for (int g = 0; g < NeuroPanel.SLOTS; g++) {
+                if (NeuroScreen.shut(g) == (g == NeuroPanel.SLOT_TROUBLE)) {
+                    return false;
+                }
+            }
+            return true;
+        }));
+        s.add(shot("fullscreen_only_trouble", "full"));
+        s.add(act("right click 'Trouble' again", () -> NeuroScreen.clickGroup(NeuroPanel.SLOT_TROUBLE, 1)));
+        s.add(pause(300));
+        s.add(check("right click again: all open", () -> shutOnly(-1)));
+        s.add(act("wheel down x3", () -> {
+            NeuroScreen screen = (NeuroScreen) Minecraft.getMinecraft().currentScreen;
+            for (int i = 0; i < 3; i++) {
+                screen.wheel(1);
+            }
+        }));
+        s.add(pause(600));
+        s.add(check("wheel: list scrolled 96 (or to the end)", () -> NeuroScreen.lastMaxScroll > 0
+                && Math.abs(NeuroScreen.lastScroll - Math.min(96, NeuroScreen.lastMaxScroll)) < 0.5F));
+        s.add(shot("fullscreen_scrolled", "full"));
+        s.add(screenGui(wasGui));
+        s.add(act("no clones", () -> NeuroPanel.debugClones = new ArrayList<>()));
+        s.add(pause(400));
+        s.add(check("no clones: empty list", () -> NeuroScreen.lastCards == 0));
+        s.add(shot("fullscreen_empty", "full"));
+        s.add(act("33 clones back", () -> NeuroPanel.debugClones = sampleClones()));
+        s.add(esc());
+        s.add(pause(900));
+        s.add(check("Esc: closed, HUD back", () -> !NeuroScreen.isOpen() && mode() == HudModes.FULL && at(HelmetHud.ARMOR_BLOCK, 1)
+                && at(HelmetHud.STRIP_BLOCK, 1)));
+        s.add(act("clones from the server again", () -> NeuroPanel.debugClones = null));
+    }
+
+    /**
+     * Масштаб интерфейса при открытом экране: игра сама пересчитывает размер экрана только при смене размера окна (в
+     * настройках масштаба экран другой), поэтому — тем же путём, что при смене размера окна.
+     */
+    private static Step screenGui(int scale) {
+        return act("GUI scale " + scale + " (screen resized)", () -> {
+            Minecraft mc = Minecraft.getMinecraft();
+            mc.gameSettings.guiScale = scale;
+            ScaledResolution r = new ScaledResolution(mc);
+            if (mc.currentScreen != null) {
+                mc.currentScreen.onResize(mc, r.getScaledWidth(), r.getScaledHeight());
+            }
+        });
+    }
+
+    /** Esc на открытом экране — тем же путём, что настоящая клавиша. */
+    private static Step esc() {
+        return act("Esc", () -> {
+            net.minecraft.client.gui.GuiScreen g = Minecraft.getMinecraft().currentScreen;
+            if (g instanceof NeuroScreen) {
+                try {
+                    ((NeuroScreen) g).keyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+                } catch (java.io.IOException e) {
+                    fail("Esc: " + e);
+                }
+            }
+        });
+    }
+
+    /** Свёрнута только группа g (−1 — ни одной). */
+    private static boolean shutOnly(int g) {
+        for (int q = 0; q < NeuroPanel.SLOTS; q++) {
+            if (NeuroScreen.shut(q) != (q == g)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Столбцы: сколько влезает по ширине ~200, ещё один уже не влез бы; при одном столбце панели нет. */
+    private static boolean columnsFit() {
+        Minecraft mc = Minecraft.getMinecraft();
+        float sw = new ScaledResolution(mc).getScaledWidth();
+        int n = NeuroScreen.lastColumns;
+        float need = 2 * NeuroScreen.M + n * NeuroScreen.COL_W + (n - 1) * NeuroScreen.GAP;
+        float more = need + NeuroScreen.COL_W + NeuroScreen.GAP;
+        log("fullscreen: width " + sw + ", columns " + n + ", panel " + NeuroScreen.lastPanel + ", column width "
+                + NeuroScreen.lastColumnWidth);
+        return n >= 1 && (need <= sw || n == 1) && more > sw && NeuroScreen.lastPanel == n > 1
+                && NeuroScreen.lastColumnWidth >= NeuroScreen.COL_W - 0.01F;
+    }
+
+    /** Список как в раскадровке: состояния по группам, рост и места — постоянные (одинаковые снимки от прогона к прогону). */
+    static List<CloneListMessage.Entry> sampleClones() {
+        Minecraft mc = Minecraft.getMinecraft();
+        int px = (int) Math.floor(mc.player.posX);
+        int pz = (int) Math.floor(mc.player.posZ);
+        java.util.Random r = new java.util.Random(4122);
+        List<CloneListMessage.Entry> out = new ArrayList<>();
+        int[][] spec = { // статус (−1 нет связи, −2 погиб), стадия, сколько
+                {CloneListMessage.NO_LINK, 3, 1},
+                {TileReplicator.Status.NEED_UU.ordinal(), 2, 1}, {TileReplicator.Status.LOW_POWER.ordinal(), 3, 1},
+                {TileReplicator.Status.CHARGING.ordinal(), 1, 1}, {TileReplicator.Status.OVERLOAD.ordinal(), 4, 1},
+                {TileReplicator.Status.NEED_UU.ordinal(), 6, 1}, {TileReplicator.Status.ROLLBACK.ordinal(), 3, 1},
+                {-2, 6, 1},
+                {TileReplicator.Status.PAUSED.ordinal(), 2, 2},
+                {TileReplicator.Status.GROWING.ordinal(), -1, 12},
+                {TileReplicator.Status.READY.ordinal(), 6, 11}};
+        int[] share = {200, 150, 150, 150, 250, 100};
+        for (int[] k : spec) {
+            for (int i = 0; i < k[2]; i++) {
+                int stage = k[1] >= 0 ? k[1] : r.nextInt(6);
+                int pct = stage >= 6 ? 0 : 5 + r.nextInt(90);
+                int growth = 0;
+                for (int st = 0; st < Math.min(stage, 6); st++) {
+                    growth += share[st];
+                }
+                if (stage < 6) {
+                    growth += share[stage] * pct / 100;
+                }
+                int far = r.nextInt(10);
+                int dim = far < 7 ? 0 : far < 9 ? -1 : 1;
+                String dimName = dim == 0 ? "overworld" : dim == -1 ? "the_nether" : "the_end";
+                int x = dim == 0 ? px + r.nextInt(600) - 300 : r.nextInt(800) - 400;
+                int z = dim == 0 ? pz + r.nextInt(600) - 300 : r.nextInt(800) - 400;
+                boolean dead = k[0] == -2;
+                int status = dead ? TileReplicator.Status.READY.ordinal() : k[0];
+                int health = stage >= 6 ? (dead ? 0 : k[0] == TileReplicator.Status.NEED_UU.ordinal() ? 7 : 12 + r.nextInt(9)) : 0;
+                out.add(new CloneListMessage.Entry(status, dead, stage, pct, growth, health, r.nextInt(4) == 0, dim, dimName,
+                        x, 40 + r.nextInt(50), z));
+            }
+        }
+        return out;
     }
 
     /**
@@ -657,6 +827,11 @@ public final class HudTest {
         steps = null;
         Minecraft mc = Minecraft.getMinecraft();
         NeuroPanel.debugCounts = null;
+        NeuroPanel.debugClones = null;
+        if (NeuroScreen.isOpen()) {
+            mc.displayGuiScreen(null);
+        }
+        NeuroScreen.openAll();
         mc.gameSettings.guiScale = wasGui;
         MRConfig.CLIENT.unifiedHud = wasUnified;
         MRConfig.CLIENT.hudSide = wasSide;

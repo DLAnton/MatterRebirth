@@ -111,6 +111,26 @@ public final class HudDraw {
         t.draw();
     }
 
+    /** Отрезок толщиной width (черта подписи, стрелка свернуть в полноэкранной «Нейросвязи»). */
+    public static void line(float x0, float y0, float x1, float y1, float width, int color) {
+        float dx = x1 - x0;
+        float dy = y1 - y0;
+        float len = (float) Math.sqrt(dx * dx + dy * dy);
+        if (len <= 0 || width <= 0) {
+            return;
+        }
+        float nx = -dy / len * width / 2;
+        float ny = dx / len * width / 2;
+        Tessellator t = Tessellator.getInstance();
+        BufferBuilder b = t.getBuffer();
+        b.begin(GL11.GL_TRIANGLE_STRIP, DefaultVertexFormats.POSITION_COLOR);
+        vertex(b, x0 + nx, y0 + ny, color);
+        vertex(b, x0 - nx, y0 - ny, color);
+        vertex(b, x1 + nx, y1 + ny, color);
+        vertex(b, x1 - nx, y1 - ny, color);
+        t.draw();
+    }
+
     /** Точки контура против часовой стрелки на экране (как у прямоугольников игры), x и y подряд. */
     private static float[] path(float x, float y, float w, float h, float r) {
         r = Math.max(0, Math.min(r, Math.min(w, h) / 2));

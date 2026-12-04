@@ -2,6 +2,7 @@ package dlx.matterrebirth.client;
 
 import dlx.matterrebirth.MatterRebirth;
 import dlx.matterrebirth.hud.HudModes;
+import dlx.matterrebirth.item.NeuroLink;
 import dlx.matterrebirth.network.HudModeMessage;
 import dlx.matterrebirth.network.MRNetwork;
 import net.minecraft.client.Minecraft;
@@ -16,7 +17,7 @@ import net.minecraftforge.fml.relauncher.SideOnly;
 /**
  * 6д-3, клавиша HUD (Антон 02.12): та же комбинация, что у IC2 (клавиша IC2 «Alt» + клавиша HUD, по умолчанию Alt+X),
  * но короткое нажатие (меньше 0,3 с) переключает режим при отпускании, а удержание режим не меняет — оно для
- * полноэкранной «Нейросвязи» (шаг 4). Комбинация начинается, когда клавиша HUD нажата при зажатом Alt; дальше считается,
+ * полноэкранной «Нейросвязи»: в нейрошлеме через OPEN_MS открывается NeuroScreen. Комбинация начинается, когда клавиша HUD нажата при зажатом Alt; дальше считается,
  * пока зажата клавиша HUD. Свои привязки не заводятся: берутся привязки IC2 из настроек управления.
  */
 @SideOnly(Side.CLIENT)
@@ -25,6 +26,8 @@ public final class HudKey {
 
     /** Короче — короткое нажатие, дольше — удержание (Антон 02.12). */
     public static final long SHORT_MS = 300;
+    /** Удержание, после которого открывается полноэкранная «Нейросвязь» (PLAN: 1 с; в настройки — шаг 4г). */
+    public static final long OPEN_MS = 1000;
 
     private static KeyBinding alt, hud;
     private static boolean searched;
@@ -33,6 +36,8 @@ public final class HudKey {
     /** Автотест: нажатие «как будто» до этого времени (тот же путь, что у настоящей клавиши). */
     private static long simulatedUntil;
     private static boolean simulatedAlt;
+    /** Экран открыт удержанием — новое нажатие только после того, как клавишу HUD отпустят. */
+    private static boolean waitRelease;
 
     private HudKey() {
     }
@@ -75,6 +80,10 @@ public final class HudKey {
         }
         long now = Minecraft.getSystemTime();
         boolean sim = now < simulatedUntil;
+        if (waitRelease) {
+            waitRelease = sim || hud != null && GameSettings.isKeyDown(hud);
+            return;
+        }
         // как у IC2: клавиши читаются только в мире без открытого экрана
         boolean inWorld = mc.player != null && mc.currentScreen == null;
         boolean hudDown = inWorld && (sim || hud != null && GameSettings.isKeyDown(hud));
@@ -87,6 +96,13 @@ public final class HudKey {
             return;
         }
         if (hudDown) {
+            long held = now - pressedAt;
+            if (held >= OPEN_MS && NeuroLink.isNeuroHelmet(HudModes.hudHelmet(mc.player)) && NeuroPanel.ready()) {
+                down = false;
+                waitRelease = true;
+                MatterRebirth.LOG.info("[MR-hud] fullscreen opened after {} ms", held);
+                mc.displayGuiScreen(new NeuroScreen());
+            }
             return;
         }
         down = false;
