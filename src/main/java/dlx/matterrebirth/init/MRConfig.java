@@ -107,8 +107,8 @@ public class MRConfig {
 
         @Config.Name("panelPosition")
         @Config.LangKey("matterrebirth.config.client.panelPosition")
-        @Config.Comment("Where the Neural Link row goes when the HUD is not unified with IC2: top right (under the potion icons), bottom right, or a custom place (panelX, panelY).")
-        public PanelPosition panelPosition = PanelPosition.TOP_RIGHT;
+        @Config.Comment("Where the Neural Link row goes when the HUD is not unified with IC2: left under the IC2 HUD (follows its height), top right (under the potion icons), bottom right, or a custom place (panelX, panelY).")
+        public PanelPosition panelPosition = PanelPosition.UNDER_IC2;
 
         @Config.Name("panelX")
         @Config.LangKey("matterrebirth.config.client.panelX")
@@ -143,7 +143,7 @@ public class MRConfig {
 
     public enum HudSide { LEFT, RIGHT }
 
-    public enum PanelPosition { TOP_RIGHT, BOTTOM_RIGHT, CUSTOM }
+    public enum PanelPosition { UNDER_IC2, TOP_RIGHT, BOTTOM_RIGHT, CUSTOM }
 
     public enum AlertPosition { TOP_LEFT, TOP_CENTER, TOP_RIGHT, BOTTOM_RIGHT }
 

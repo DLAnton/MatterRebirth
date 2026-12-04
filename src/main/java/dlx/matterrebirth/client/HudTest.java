@@ -358,6 +358,13 @@ public final class HudTest {
         return Math.abs(a - b) < 0.6F;
     }
 
+    /** Строка «Нейросвязь» слева (отступ 7) и на 3 ниже HUD IC2; items — ниже строк предметов в руках (низ больше фона 69). */
+    private static boolean stripUnderIc2(boolean items) {
+        float[] st = HelmetHud.stripRect, ic2 = Ic2HudBounds.rect();
+        return st != null && ic2 != null && near(st[0], HelmetHud.MARGIN) && near(st[1], ic2[1] + ic2[3] + 3)
+                && (items ? ic2[3] > 69 : near(ic2[3], 69));
+    }
+
     /** Стопка уведомлений не заходит под подсказку Hwyla (её рисуют поверх HUD); без подсказки — да. */
     private static boolean clearOfTooltip() {
         float[] r = CloneAlerts.stackRect, t = CloneAlerts.tooltipRect();
@@ -531,9 +538,34 @@ public final class HudTest {
         s.add(act("column on the left", () -> c.hudSide = MRConfig.HudSide.LEFT));
 
         // раздельный режим: HUD IC2 + наша строка
-        s.add(act("unified off", () -> c.unifiedHud = false));
+        s.add(act("unified off, strip under the IC2 HUD", () -> {
+            c.unifiedHud = false;
+            c.panelPosition = MRConfig.PanelPosition.UNDER_IC2;
+        }));
         s.add(pause(900));
         s.add(check("separate: armor and item gone, strip kept", () -> at(HelmetHud.ARMOR_BLOCK, 0) && at(HelmetHud.ITEM_BLOCK, 0) && at(HelmetHud.STRIP_BLOCK, 1)));
+        s.add(check("separate: strip on the left under the IC2 HUD (items in hands)", () -> stripUnderIc2(true)));
+        s.add(shot("separate_under_ic2", "full"));
+        s.add(alertPlace(MRConfig.AlertPosition.TOP_LEFT));
+        s.add(alert("top left, separate", CloneWatch.DEAD));
+        s.add(until("alert card in", CloneAlerts::lastIn, 1500));
+        s.add(pause(100));
+        s.add(shot("separate_alert_top_left", "full"));
+        s.add(check("separate, top left: beside the IC2 HUD and the strip", () -> {
+            float[] r = CloneAlerts.stackRect, ic2 = Ic2HudBounds.rect(), st = HelmetHud.stripRect;
+            return r != null && ic2 != null && st != null && near(r[0], Math.max(ic2[0] + ic2[2], st[0] + st[2]) + 4)
+                    && topAt(r, HelmetHud.MARGIN) && clearOfTooltip();
+        }));
+        s.add(alertPlace(MRConfig.AlertPosition.TOP_CENTER));
+        s.add(act("both hands empty", () -> server(p -> hands(p, false, false))));
+        s.add(pause(700));
+        s.add(check("separate: strip follows the IC2 HUD up (empty hands)", () -> stripUnderIc2(false)));
+        s.add(shot("separate_under_ic2_empty_hands", "full"));
+        s.add(act("items back", () -> server(p -> hands(p, true, true))));
+        s.add(pause(700));
+        s.add(check("separate: strip back under the item lines", () -> stripUnderIc2(true)));
+        s.add(act("strip top right", () -> c.panelPosition = MRConfig.PanelPosition.TOP_RIGHT));
+        s.add(pause(300));
         s.add(shot("separate_top_right", "full"));
         s.add(act("strip bottom right", () -> c.panelPosition = MRConfig.PanelPosition.BOTTOM_RIGHT));
         s.add(pause(300));

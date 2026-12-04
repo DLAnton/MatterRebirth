@@ -300,6 +300,14 @@ public final class HelmetHud {
         MRConfig.Client c = MRConfig.CLIENT;
         float x, y;
         switch (c.panelPosition) {
+            case UNDER_IC2: { // слева под HUD IC2; его высота меняется с предметом в руках — строка плавно едет за ним
+                x = MARGIN;
+                float[] ic2 = Ic2HudBounds.rect();
+                float target = Math.min(ic2 == null ? MARGIN : ic2[1] + ic2[3] + GAP, sh - MARGIN - STRIP_H);
+                stripTop = stripTop < 0 ? target : stripTop + (target - stripTop) * (1 - (float) Math.exp(-dt / 70.0));
+                y = Math.round(stripTop);
+                break;
+            }
             case BOTTOM_RIGHT:
                 x = sw - MARGIN - w;
                 y = sh - MARGIN - STRIP_H;

@@ -438,13 +438,20 @@ public final class CloneAlerts {
         float x = left(pos, ax, w);
         float top = bottom ? sh - m - h : m;
         float[] col = HelmetHud.columnRect;
+        float[] ic2 = Ic2HudBounds.rect();
+        if (ic2 != null) { // раздельный режим: HUD IC2 в углу (и строка «Нейросвязь» под ним) — такая же колонка
+            col = union(col, ic2);
+            if (MRConfig.CLIENT.panelPosition == MRConfig.PanelPosition.UNDER_IC2) {
+                col = union(col, HelmetHud.stripRect);
+            }
+        }
         if (col != null && hits(x, top, w, h, col)) {
             boolean colLeft = col[0] + col[2] / 2 < sw / 2F;
             float edge = ax - x; // где край-якорь относительно левого края стопки
             x = colLeft ? col[0] + col[2] + CLEAR : col[0] - CLEAR - w;
             ax = x + edge;
             if (!bottom) {
-                top = col[1]; // рядом с колонкой — верх на одной линии с ней (и со сдвигом HUD вниз)
+                top = Math.max(m, col[1]); // рядом с колонкой — верх на одной линии с ней (и со сдвигом HUD вниз)
             }
         }
         List<float[]> obstacles = new ArrayList<>();
@@ -494,6 +501,16 @@ public final class CloneAlerts {
     }
 
     private static long lastLayout;
+
+    /** Общий прямоугольник двух (x, y, w, h); null — нет прямоугольника. */
+    private static float[] union(float[] a, float[] b) {
+        if (a == null || b == null) {
+            return a == null ? b : a;
+        }
+        float x = Math.min(a[0], b[0]);
+        float y = Math.min(a[1], b[1]);
+        return new float[]{x, y, Math.max(a[0] + a[2], b[0] + b[2]) - x, Math.max(a[1] + a[3], b[1] + b[3]) - y};
+    }
 
     /** Пересекается ли стопка (с отступом ореола) с прямоугольником o (x, y, w, h). */
     private static boolean hits(float x, float y, float w, float h, float[] o) {
