@@ -155,6 +155,9 @@ public final class NeuroPanel {
     }
 
     static void glass(float x, float y, float w, float h, float a, int tint) {
+        if (HudStyle.minecraft()) { // у Minecraft стекла нет: свои детали (табло, ячейки, полосы боссов)
+            return;
+        }
         GlStateManager.disableTexture2D();
         for (int d = 1; d <= 2; d++) {
             HudDraw.fillRounded(x - d + 1, y + d, w + 2 * d - 2, h, R + d, HudDraw.argb(0, 0.06F * a), HudDraw.argb(0, 0.06F * a));

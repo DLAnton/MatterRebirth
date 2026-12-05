@@ -96,6 +96,19 @@ public class MRConfig {
         @Config.Comment("Draw the helmet HUD (armor, Neural Link row, item in hand) in the Matter Rebirth style instead of the IC2 HUD. Off: IC2 draws its own HUD and the Neural Link row is placed separately.")
         public boolean unifiedHud = true;
 
+        // шаг 5 (Антон 05.12): к релизу два пресета облика — Glass и Minecraft
+        @Config.Name("hudPreset")
+        @Config.LangKey("matterrebirth.config.client.hudPreset")
+        @Config.Comment("Look of the helmet HUD, clone alerts and the full-screen Neural Link: GLASS (tinted glass, rounded) or MINECRAFT (like the game's item tooltip).")
+        public HudPreset hudPreset = HudPreset.GLASS;
+
+        // шаг 5 (Антон 05.12): свой масштаб HUD обязателен, плюс «Авто» по масштабу интерфейса игры
+        @Config.Name("hudScale")
+        @Config.LangKey("matterrebirth.config.client.hudScale")
+        @Config.Comment("Scale of the helmet HUD and clone alerts: 0 = Auto (same as the game's GUI scale); 1, 2, 3, 4... = screen pixels per HUD pixel, independent of the game (capped at what fits the screen, as the game does). The full-screen Neural Link uses the game's GUI scale.")
+        @Config.RangeInt(min = 0, max = 10)
+        public int hudScale = 0;
+
         @Config.Name("hudSide")
         @Config.LangKey("matterrebirth.config.client.hudSide")
         @Config.Comment("Screen side of the helmet HUD column.")
@@ -103,13 +116,13 @@ public class MRConfig {
 
         @Config.Name("hudOffsetX")
         @Config.LangKey("matterrebirth.config.client.hudOffsetX")
-        @Config.Comment("Shift of the helmet HUD column from its screen edge, GUI pixels (to make room for other mods).")
+        @Config.Comment("Shift of the helmet HUD column from its screen edge, HUD pixels (to make room for other mods).")
         @Config.RangeInt(min = 0, max = 400)
         public int hudOffsetX = 0;
 
         @Config.Name("hudOffsetY")
         @Config.LangKey("matterrebirth.config.client.hudOffsetY")
-        @Config.Comment("Shift of the helmet HUD column down from the top of the screen, GUI pixels.")
+        @Config.Comment("Shift of the helmet HUD column down from the top of the screen, HUD pixels.")
         @Config.RangeInt(min = 0, max = 400)
         public int hudOffsetY = 0;
 
@@ -149,6 +162,8 @@ public class MRConfig {
         @Config.RangeDouble(min = 0.5, max = 2)
         public double fullscreenHold = 1.0;
     }
+
+    public enum HudPreset { GLASS, MINECRAFT }
 
     public enum HudSide { LEFT, RIGHT }
 

@@ -65,6 +65,12 @@ public final class HelmetHud {
     static final int STRIP_H = 16;
     /** Ширина колонки по концепту; шрифт Minecraft шире концептного, поэтому она растёт под «100%» в каждой ячейке. */
     private static final int MIN_W = 155;
+    /** Minecraft: колонка — четыре ячейки панели быстрого доступа; табло — заголовок 9 и черта 1, строки по 9. */
+    private static final int MC_W = 4 * HudStyle.CELL + 2;
+    static final int BOARD_TITLE = 10;
+    static final int BOARD_ROW = 9;
+    /** Minecraft: текст справа от ячейки предмета — не шире. */
+    private static final int MC_TEXT_W = 150;
     private static final float CORE_STEP = 13;
     private static final float SEP_GAP = 5.5F;
     private static final long FLY_MS = 420;
@@ -244,9 +250,8 @@ public final class HelmetHud {
             return;
         }
 
-        ScaledResolution res = event.getResolution();
-        int sw = res.getScaledWidth();
-        int sh = res.getScaledHeight();
+        int sw = HudScale.width(mc); // в пикселях HUD (свой масштаб, шаг 5)
+        int sh = HudScale.height(mc);
         FontRenderer fr = mc.fontRenderer;
         int w = width(fr);
         boolean right = MRConfig.CLIENT.hudSide == MRConfig.HudSide.RIGHT;
@@ -255,6 +260,7 @@ public final class HelmetHud {
 
         boolean depth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
         boolean cullWas = GL11.glIsEnabled(GL11.GL_CULL_FACE);
+        HudScale.begin(mc);
         begin2d();
         // колонка: блоки сверху вниз, место — по блокам, которые видны или появляются
         float y = MARGIN + MRConfig.CLIENT.hudOffsetY;
@@ -264,8 +270,8 @@ public final class HelmetHud {
         if (ARMOR_BLOCK.visible()) {
             place(ARMOR_BLOCK, y, ease);
             fly(ARMOR_BLOCK, x0, w, sw, right, () -> drawArmor(mc, x0, ARMOR_BLOCK.y, w, alpha(ARMOR_BLOCK)));
-            columnBottom = ARMOR_BLOCK.y + ARMOR_H;
-            y += ARMOR_H + GAP;
+            columnBottom = ARMOR_BLOCK.y + armorH();
+            y += armorH() + GAP;
         }
         if (STRIP_BLOCK.visible()) {
             // пока открыт полноэкранный экран, строку рисует он (разворот и сворачивание)
@@ -275,8 +281,8 @@ public final class HelmetHud {
                 draw = () -> drawStrip(mc, x0, STRIP_BLOCK.y, w, alpha(STRIP_BLOCK));
                 lastStrip = new float[]{x0, STRIP_BLOCK.y, flyShift(STRIP_BLOCK, x0, w, sw, right), w};
                 fly(STRIP_BLOCK, x0, w, sw, right, screen ? () -> { } : draw);
-                columnBottom = STRIP_BLOCK.y + STRIP_H;
-                y += STRIP_H + GAP;
+                columnBottom = STRIP_BLOCK.y + stripH();
+                y += stripH() + GAP;
             } else {
                 float[] at = separatePlace(player, sw, sh, w, dt);
                 boolean r = at[0] + w / 2F > sw / 2F;
@@ -284,7 +290,7 @@ public final class HelmetHud {
                 draw = () -> drawStrip(mc, at[0], at[1], w, alpha(STRIP_BLOCK));
                 lastStrip = new float[]{at[0], at[1], flyShift(STRIP_BLOCK, at[0], w, sw, r), w};
                 fly(STRIP_BLOCK, at[0], w, sw, r, screen ? () -> { } : draw);
-                stripRect = new float[]{at[0], at[1], w, STRIP_H};
+                stripRect = new float[]{at[0], at[1], w, stripH()};
             }
         } else {
             lastStrip = null;
@@ -296,6 +302,8 @@ public final class HelmetHud {
         }
         columnRect = columnBottom > columnTop ? new float[]{x0, columnTop, w, columnBottom - columnTop} : null;
         end2d();
+        HudScale.end();
+        lastStrip = HudScale.toGame(mc, lastStrip); // полноэкранный экран — в единицах игры
         if (depth) {
             GlStateManager.enableDepth();
         }
@@ -322,6 +330,9 @@ public final class HelmetHud {
     /** Блок за краем экрана на долю 1 − p: левый — за левым краем, правый — за правым. */
     private static void fly(Block b, float x, int w, int sw, boolean right, Runnable draw) {
         float dx = flyShift(b, x, w, sw, right);
+        if (HudStyle.minecraft()) {
+            dx = Math.round(dx); // Minecraft: блоки едут целыми пикселями
+        }
         flyDx = dx;
         GlStateManager.pushMatrix();
         GlStateManager.translate(dx, 0, 0);
@@ -352,11 +363,33 @@ public final class HelmetHud {
         return t < 0.5F ? 4 * t * t * t : 1 - (float) Math.pow(-2 * t + 2, 3) / 2;
     }
 
-    /** Ширина колонки: не уже концепта, и в каждой ячейке брони помещается «100%». */
+    /** Ширина колонки: не уже концепта, и в каждой ячейке брони помещается «100%»; Minecraft — четыре ячейки. */
     static int width(FontRenderer fr) {
+        if (HudStyle.minecraft()) {
+            return MC_W;
+        }
         int cell = 21 + fr.getStringWidth("100%") + 3;
         int strip = 6 + fr.getStringWidth(I18n.format("matterrebirth.panel.title")) + 8 + coresWidth();
         return Math.max(MIN_W, Math.max(4 * cell, strip));
+    }
+
+    /** Высота блока брони: у Minecraft — ячейки панели быстрого доступа. */
+    static int armorH() {
+        return HudStyle.minecraft() ? HudStyle.CELLS_H : ARMOR_H;
+    }
+
+    /** Высота строки «Нейросвязь»: у Minecraft — табло, заголовок и строки групп, где есть клоны (как у табло игры). */
+    static int stripH() {
+        if (!HudStyle.minecraft()) {
+            return STRIP_H;
+        }
+        int rows = 0;
+        for (int v : NeuroPanel.counts()) {
+            if (v > 0) {
+                rows++;
+            }
+        }
+        return BOARD_TITLE + BOARD_ROW * rows;
     }
 
     private static int coresWidth() {
@@ -370,23 +403,23 @@ public final class HelmetHud {
         switch (c.panelPosition) {
             case UNDER_IC2: { // слева под HUD IC2; его высота меняется с предметом в руках — строка плавно едет за ним
                 x = MARGIN;
-                float[] ic2 = Ic2HudBounds.rect();
-                float target = Math.min(ic2 == null ? MARGIN : ic2[1] + ic2[3] + GAP, sh - MARGIN - STRIP_H);
+                float[] ic2 = HudScale.fromGame(Minecraft.getMinecraft(), Ic2HudBounds.rect());
+                float target = Math.min(ic2 == null ? MARGIN : ic2[1] + ic2[3] + GAP, sh - MARGIN - stripH());
                 stripTop = stripTop < 0 ? target : stripTop + (target - stripTop) * (1 - (float) Math.exp(-dt / 70.0));
                 y = Math.round(stripTop);
                 break;
             }
             case BOTTOM_RIGHT:
                 x = sw - MARGIN - w;
-                y = sh - MARGIN - STRIP_H;
+                y = sh - MARGIN - stripH();
                 break;
             case CUSTOM:
                 x = MARGIN + (sw - 2 * MARGIN - w) * Math.max(0, Math.min(100, c.panelX)) / 100F;
-                y = MARGIN + (sh - 2 * MARGIN - STRIP_H) * Math.max(0, Math.min(100, c.panelY)) / 100F;
+                y = MARGIN + (sh - 2 * MARGIN - stripH()) * Math.max(0, Math.min(100, c.panelY)) / 100F;
                 break;
             default: // справа вверху, под значками эффектов (есть эффекты — плавно опускается под них)
                 x = sw - MARGIN - w;
-                float target = Math.max(MARGIN, potionBottom(player) + 3);
+                float target = Math.max(MARGIN, potionBottom(player) / HudScale.k(Minecraft.getMinecraft()) + 3);
                 stripTop = stripTop < 0 ? target : stripTop + (target - stripTop) * (1 - (float) Math.exp(-dt / 70.0));
                 y = Math.round(stripTop);
                 break;
@@ -409,6 +442,10 @@ public final class HelmetHud {
     // --- броня ---
 
     private static void drawArmor(Minecraft mc, float x0, float y0, int w, float a) {
+        if (HudStyle.minecraft()) {
+            drawArmorMc(mc, x0, y0, a);
+            return;
+        }
         FontRenderer fr = mc.fontRenderer;
         NeuroPanel.glass(x0, y0, w, ARMOR_H, a, TINT);
         float cw = w / 4F;
@@ -457,6 +494,52 @@ public final class HelmetHud {
         if (badge1 != null) {
             badge(mc, badge1, x0 + cw + 15.5F, y0 + 19, badge1Col, a);
         }
+    }
+
+    /**
+     * Minecraft: броня в четырёх ячейках, как панель быстрого доступа; заряд — числом на месте количества в стопке (правый
+     * нижний угол ячейки, с тенью), цветом чата по заряду, без полоски прочности (концепт v4, Антон 05.12).
+     */
+    private static void drawArmorMc(Minecraft mc, float x0, float y0, float a) {
+        FontRenderer fr = mc.fontRenderer;
+        int x = Math.round(x0), y = Math.round(y0);
+        HudStyle.cells(x, y, 4, a);
+        for (int i = 0; i < 4; i++) {
+            int ix = x + 3 + HudStyle.CELL * i;
+            if (armor[i].isEmpty()) {
+                emptySlot(mc, i, ix, y + 3, a / 0.35F * 0.9F); // силуэт пустого слота, как в инвентаре
+            } else {
+                item(mc, armor[i], ix, y + 3, 16);
+            }
+        }
+        for (int i = 0; i < 4; i++) {
+            int c = armor[i].isEmpty() ? -1 : charge(armor[i], i == 0);
+            if (c < 0) {
+                continue;
+            }
+            stackCount(mc, fr, c + "%", x + 3 + HudStyle.CELL * i, y + 3, HudStyle.chargeColor(c), a);
+        }
+    }
+
+    /**
+     * Число в ячейке как число стопки игры: шрифт игры (обычный или Юникода — по настройке игрока, как у «64»), с тенью,
+     * прижат к правому нижнему углу значка. Не влезает в ячейку («100%» обычным шрифтом шире на 7 пикселей) — мельче,
+     * около 3/4, с округлением вниз до целых экранных пикселей на точку шрифта (буквы чёткие).
+     */
+    private static void stackCount(Minecraft mc, FontRenderer fr, String t, int x, int y, int rgb, float a) {
+        if (a < 0.1F) {
+            return;
+        }
+        int f = guiFactor(mc);
+        int w = fr.getStringWidth(t);
+        float s = w <= 19 ? 1 : Math.max(1, (int) (0.75F * f)) / (float) f;
+        float tx = x + 17 - w * s, ty = y + 17 - 8 * s; // низ тени — там же, где у «64»
+        GlStateManager.enableTexture2D();
+        GlStateManager.pushMatrix();
+        GlStateManager.translate(Math.round(tx * f) / (float) f, Math.round(ty * f) / (float) f, 0);
+        GlStateManager.scale(s, s, 1);
+        fr.drawString(t, 0, 0, HudDraw.argb(rgb, a), true);
+        GlStateManager.popMatrix();
     }
 
     /** Заряд в процентах как у HUD IC2: полоса предмета, заряд EU или прочность; −1 — показывать нечего. */
@@ -544,6 +627,10 @@ public final class HelmetHud {
 
     /** Строка по частям parts; f — заливка надписи и свечение ядер при удержании клавиши HUD. */
     static void drawStrip(Minecraft mc, float x0, float y0, int w, float a, int parts, float f) {
+        if (HudStyle.minecraft()) {
+            drawStripMc(mc, x0, y0, w, a, parts, f);
+            return;
+        }
         FontRenderer fr = mc.fontRenderer;
         int[] n = NeuroPanel.counts();
         boolean alarm = n[NeuroPanel.SLOT_TROUBLE] > 0;
@@ -558,22 +645,7 @@ public final class HelmetHud {
             NeuroPanel.glass(x0, y0, w, STRIP_H, a, STRIP_TINT);
         }
         if ((parts & LABEL) != 0) {
-            String title = I18n.format("matterrebirth.panel.title");
-            int lx = Math.round(x0 + 6);
-            int ly = stripTitleY(mc, y0);
-            NeuroPanel.text(fr, title, lx, ly, WHITE, a);
-            if (f > 0) { // заливка слева направо: та же надпись цветом нейросвязи, отсечённая по доле f
-                float tw = fr.getStringWidth(title) + 1;
-                int scale = new ScaledResolution(mc).getScaleFactor();
-                int sx = Math.round((lx + flyDx) * scale);
-                int sxe = Math.round((lx + flyDx + tw * Math.min(1, f)) * scale);
-                if (sxe > sx) {
-                    GL11.glEnable(GL11.GL_SCISSOR_TEST);
-                    GL11.glScissor(sx, mc.displayHeight - Math.round((ly + 10) * scale), sxe - sx, 11 * scale);
-                    NeuroPanel.text(fr, title, lx, ly, FILL, a);
-                    GL11.glDisable(GL11.GL_SCISSOR_TEST);
-                }
-            }
+            drawLabel(mc, fr, x0, y0, a, f, WHITE, FILL);
         }
         float small = smallScale(mc);
         float ccy = y0 + STRIP_H / 2F;
@@ -624,6 +696,116 @@ public final class HelmetHud {
         }
     }
 
+    /** Надпись «Нейросвязь»; f — заливка слева направо цветом fillCol (удержание клавиши HUD), отсечённая по доле f. */
+    private static void drawLabel(Minecraft mc, FontRenderer fr, float x0, float y0, float a, float f, int col, int fillCol) {
+        String title = I18n.format("matterrebirth.panel.title");
+        int lx = Math.round(x0 + 6);
+        int ly = stripTitleY(mc, y0);
+        NeuroPanel.text(fr, title, lx, ly, col, a);
+        if (f > 0) {
+            float tw = fr.getStringWidth(title) + 1;
+            int scale = guiFactor(mc); // экранных пикселей на пиксель HUD
+            int sx = Math.round((lx + flyDx) * scale);
+            int sxe = Math.round((lx + flyDx + tw * Math.min(1, f)) * scale);
+            if (sxe > sx) {
+                GL11.glEnable(GL11.GL_SCISSOR_TEST);
+                GL11.glScissor(sx, mc.displayHeight - Math.round((ly + 10) * scale), sxe - sx, 11 * scale);
+                NeuroPanel.text(fr, title, lx, ly, fillCol, a);
+                GL11.glDisable(GL11.GL_SCISSOR_TEST);
+            }
+        }
+    }
+
+    /**
+     * Minecraft: табло, как у игры (концепт v4): заголовок «Нейросвязь» на полосе 0x60 по центру, строки только у групп,
+     * где есть клоны, на подложке 0x50, название цветом чата, число справа красным, текст без тени; «Нет связи» —
+     * шифрованными буквами, как §k. Удержание (вариант А): полоса заголовка заливается белым слева направо, надпись желтеет.
+     * Уведомление подсвечивает строку своей группы.
+     */
+    private static void drawStripMc(Minecraft mc, float fx, float fy, int w, float a, int parts, float f) {
+        FontRenderer fr = mc.fontRenderer;
+        int[] n = NeuroPanel.counts();
+        int x = Math.round(fx), y = Math.round(fy);
+        float k = Math.min(1, f);
+        if ((parts & GLASS) != 0) {
+            GlStateManager.disableTexture2D();
+            HudStyle.px(x, y, w, 9, HudDraw.argb(0x000000, 0x60 / 255F * a));
+            HudStyle.px(x, y + 9, w, 1, HudDraw.argb(0x000000, 0x50 / 255F * a));
+            if (k > 0) {
+                HudStyle.px(x, y, Math.round(w * k), 9, HudDraw.argb(0xFFFFFF, 0.3F * a));
+            }
+        }
+        if ((parts & LABEL) != 0) {
+            String title = I18n.format("matterrebirth.panel.title");
+            int tx = Math.round(x + w / 2F - width(fr, title, 1) / 2);
+            int ty = boardTextY(mc, y);
+            smallText(mc, fr, title, tx, ty, 0xFFFFFF, 1, a, false);
+            if (k > 0) {
+                clipX(mc, x, x + w * k, ty, () -> smallText(mc, fr, title, tx, ty, HudStyle.TOAST_YELLOW, 1, a, false));
+            }
+        }
+        int yy = y + BOARD_TITLE;
+        for (int g : HudStyle.BOARD_ORDER) {
+            if (n[g] == 0) {
+                continue;
+            }
+            if ((parts & GLASS) != 0) {
+                GlStateManager.disableTexture2D();
+                HudStyle.px(x, yy, w, BOARD_ROW, HudDraw.argb(0x000000, 0x50 / 255F * a));
+            }
+            if ((parts & REST) != 0) {
+                CloneAlerts.drawRowFx(g, x, yy, w, BOARD_ROW, a);
+                String name = I18n.format("matterrebirth.fs.group." + g);
+                if (g == NeuroPanel.SLOT_NO_LINK) {
+                    name = obfuscated(name);
+                }
+                int ty = boardTextY(mc, yy);
+                smallText(mc, fr, name, x + 2, ty, HudStyle.GROUP_CHAT[g], 1, a, false);
+                String v = String.valueOf(n[g]);
+                smallText(mc, fr, v, x + w - 1 - width(fr, v, 1), ty, HudStyle.CHAT_RED, 1, a, false);
+            }
+            yy += BOARD_ROW;
+        }
+    }
+
+    /** y строки текста табло с верхом y: середина букв — на середине строки 9 (у шрифта Юникода буквы ниже). */
+    static int boardTextY(Minecraft mc, float y) {
+        return Math.round(y + BOARD_ROW / 2F - textMid(mc, 1));
+    }
+
+    private static final java.util.Random OBF = new java.util.Random();
+    private static final String OBF_CYR = "абвгдежзиклмнопрстуфхцчшщыэюя";
+    private static final String OBF_LAT = "abcdefghijklmnopqrstuvwxyz";
+
+    /**
+     * Шифрованный текст, как §k игры: каждая буква в каждом кадре — случайная. Свой, потому что §k игры не трогает кириллицу
+     * (ищет букву в таблице ASCII). Пробелы остаются.
+     */
+    static String obfuscated(String t) {
+        StringBuilder b = new StringBuilder(t.length());
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            boolean cyr = Character.UnicodeBlock.of(c) == Character.UnicodeBlock.CYRILLIC;
+            String from = cyr ? OBF_CYR : OBF_LAT;
+            b.append(Character.isLetter(c) ? from.charAt(OBF.nextInt(from.length())) : c);
+        }
+        return b.toString();
+    }
+
+    /** Рисовать только между x0 и x1 (пиксели HUD) в строке текста с верхом ty: заливка надписи при удержании. */
+    private static void clipX(Minecraft mc, float x0, float x1, float ty, Runnable draw) {
+        int scale = guiFactor(mc); // экранных пикселей на пиксель HUD
+        int sx = Math.round((x0 + flyDx) * scale);
+        int sxe = Math.round((x1 + flyDx) * scale);
+        if (sxe <= sx) {
+            return;
+        }
+        GL11.glEnable(GL11.GL_SCISSOR_TEST);
+        GL11.glScissor(sx, mc.displayHeight - Math.round((ty + 10) * scale), sxe - sx, 12 * scale);
+        draw.run();
+        GL11.glDisable(GL11.GL_SCISSOR_TEST);
+    }
+
     /** Середина места i в строке шириной w от x0 (между тревожными и нейтральными — разделитель). */
     static float slotX(float x0, int w, int i) {
         float x = x0 + w - 3.5F - CORE_STEP * NeuroPanel.SLOTS - SEP_GAP;
@@ -654,6 +836,9 @@ public final class HelmetHud {
 
     /** Карточка предмета; возвращает её высоту. */
     private static float drawItem(Minecraft mc, EntityPlayerSP player, float x0, float y0, int w, float a) {
+        if (HudStyle.minecraft()) {
+            return drawItemMc(mc, player, x0, y0, w, a);
+        }
         FontRenderer fr = mc.fontRenderer;
         float s = smallScale(mc);
         float ls = 8 * s + 2.5F;
@@ -688,6 +873,50 @@ public final class HelmetHud {
     }
 
     /**
+     * Minecraft (концепт v4): предмет — в ячейке панели быстрого доступа, с полоской прочности и числом стопки, как рисует
+     * игра; рядом название (цветом редкости, как в подсказке) и строка описания серым; вторая рука — так же ниже. Справа
+     * от колонки текст — слева от ячейки, по правому краю.
+     */
+    private static float drawItemMc(Minecraft mc, EntityPlayerSP player, float x0, float y0, int w, float a) {
+        boolean right = MRConfig.CLIENT.hudSide == MRConfig.HudSide.RIGHT;
+        int x = Math.round(x0), y = Math.round(y0);
+        int h = 0;
+        if (!main.isEmpty()) {
+            List<String> lines = info(player, main, 2);
+            itemRowMc(mc, main, tooltipName(player, main), String.join(" · ", lines), x, y, w, right, a);
+            h = HudStyle.CELLS_H;
+        }
+        if (!off.isEmpty()) {
+            int yy = y + (h > 0 ? h + 2 : 0);
+            List<String> lines = info(player, off, 1);
+            lines.add(0, I18n.format("matterrebirth.hud.offhand_short"));
+            itemRowMc(mc, off, tooltipName(player, off), String.join(" · ", lines), x, yy, w, right, a);
+            h = yy - y + HudStyle.CELLS_H;
+        }
+        return Math.max(1, h);
+    }
+
+    private static void itemRowMc(Minecraft mc, ItemStack st, String name, String line, int x, int y, int w, boolean right, float a) {
+        FontRenderer fr = mc.fontRenderer;
+        float s = smallScale(mc);
+        int cx = right ? x + w - HudStyle.CELL - 2 : x;
+        HudStyle.cells(cx, y, 1, a);
+        item(mc, st, cx + 3, y + 3, 16);
+        GlStateManager.enableTexture2D();
+        mc.getRenderItem().renderItemOverlayIntoGUI(fr, st, cx + 3, y + 3, null); // прочность и число стопки — как у игры
+        begin2d();
+        name = trim(fr, name, MC_TEXT_W);
+        line = trim(fr, line, MC_TEXT_W / s);
+        float nw = width(fr, name, 1);
+        float lw = width(fr, line, s);
+        int tx = right ? cx - 3 : cx + HudStyle.CELL + 5;
+        smallText(mc, fr, name, right ? tx - nw : tx, y + 2, 0xFFFFFF, 1, a, true);
+        if (!line.isEmpty()) {
+            smallText(mc, fr, line, right ? tx - lw : tx, y + 12, HudStyle.CHAT_GREY, s, a, true);
+        }
+    }
+
+    /**
      * Строки описания как у HUD IC2: у предметов IC2 — их строки для HUD, у остальных — обычная подсказка без названия.
      * Подробность — по F3+H (Антон 01.12: продвинутый режим IC2 совмещён с полным).
      */
@@ -713,6 +942,19 @@ public final class HelmetHud {
             out.add(I18n.format("matterrebirth.panel.more", more));
         }
         return out;
+    }
+
+    /** Название, как в первой строке подсказки игры (цветом редкости предмета). */
+    private static String tooltipName(EntityPlayerSP player, ItemStack s) {
+        try {
+            List<String> tip = s.getTooltip(player, ITooltipFlag.TooltipFlags.NORMAL);
+            if (!tip.isEmpty() && !tip.get(0).isEmpty()) {
+                return tip.get(0);
+            }
+        } catch (RuntimeException e) { // чужая подсказка упала — обычное название
+            MatterRebirth.LOG.debug("HUD: tooltip of {} failed", s.getItem().getRegistryName(), e);
+        }
+        return s.getDisplayName();
     }
 
     private static String trim(FontRenderer fr, String s, float width) {
@@ -792,10 +1034,9 @@ public final class HelmetHud {
         GlStateManager.pushMatrix();
         GlStateManager.translate(Math.round(x * f) / (float) f, Math.round(y * f) / (float) f, 0);
         GlStateManager.scale(s, s, 1);
-        int end = fr.drawString(t, 0, 0, HudDraw.argb(rgb, a), shadow);
-        if (!shadow) { // с тенью конец строки дальше на пиксель тени
-            WIDTHS.put(t, end);
-        }
+        boolean sh = shadow;
+        int end = fr.drawString(t, 0, 0, HudDraw.argb(rgb, a), sh);
+        WIDTHS.put(t, sh ? end - 1 : end); // с тенью конец строки дальше на пиксель тени
         GlStateManager.popMatrix();
         HudPerf.end(HudPerf.TEXT);
     }
@@ -803,8 +1044,13 @@ public final class HelmetHud {
     private static int gfW = -1, gfH, gfScale, gfFactor;
     private static boolean gfUnicode;
 
-    /** Масштаб интерфейса, как у ScaledResolution, без нового объекта на каждую строку (их сотни в кадр). */
+    /** Экранных пикселей на пиксель рисунка: пока рисуется HUD или уведомления — масштаб HUD (HudScale), иначе — игры. */
     static int guiFactor(Minecraft mc) {
+        return HudScale.active() ? HudScale.hud(mc) : gameFactor(mc);
+    }
+
+    /** Масштаб интерфейса игры, как у ScaledResolution, без нового объекта на каждую строку (их сотни в кадр). */
+    static int gameFactor(Minecraft mc) {
         boolean uni = mc.isUnicode();
         if (mc.displayWidth != gfW || mc.displayHeight != gfH || mc.gameSettings.guiScale != gfScale || uni != gfUnicode) {
             gfW = mc.displayWidth;

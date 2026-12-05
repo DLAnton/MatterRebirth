@@ -116,6 +116,7 @@ public final class HudDraw {
         if (w <= 0 || h <= 0) {
             return;
         }
+        r = HudStyle.radius(r, w, h);
         float[] p = path(x, y, w, h, r);
         shapeBegin(GL11.GL_TRIANGLE_FAN);
         shapeVertex(x + w / 2, y + h / 2, top == bottom ? top : lerp(top, bottom, 0.5F));
@@ -131,6 +132,7 @@ public final class HudDraw {
         if (w <= 0 || h <= 0 || width <= 0) {
             return;
         }
+        r = HudStyle.radius(r, w, h);
         float[] out = path(x, y, w, h, r);
         float[] in = path(x + width, y + width, Math.max(0, w - 2 * width), Math.max(0, h - 2 * width), Math.max(0, r - width));
         shapeBegin(GL11.GL_TRIANGLE_STRIP);

@@ -29,6 +29,7 @@ import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
 import org.lwjgl.opengl.GL11;
 
+import javax.annotation.Nullable;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -79,6 +80,11 @@ public final class CloneAlerts {
     private static final float PAD_RIGHT = 13.5F;
     private static final float BAR_Y = 22.5F;
     private static final float SLIDE = 10;
+    /** Minecraft: тост достижения игры — не уже 160, высота 32, значок 16 в (8, 8), заголовок с (30, 7), описание с (30, 18). */
+    private static final int TOAST_W = 160;
+    private static final int TOAST_H = 32;
+    private static final int TOAST_TEXT_X = 30;
+    private static final int TOAST_PAD = 8;
     /** Панель предметов с полосками здоровья и опыта: от центра влево, вправо и высота снизу. */
     private static final int HOTBAR_LEFT = 91 + 29;
     private static final int HOTBAR_RIGHT = 91 + 24;
@@ -203,7 +209,7 @@ public final class CloneAlerts {
         float ease = 1 - (float) Math.exp(-dt / 50.0);
         for (int i = 0; i < SHOWN.size(); i++) {
             Alert a = SHOWN.get(i);
-            float target = i * (H + GAP);
+            float target = i * step();
             a.y += (target - a.y) * ease; // ушла верхняя — остальные плавно подтягиваются
             if (Math.abs(target - a.y) < 0.05F) {
                 a.y = target;
@@ -231,7 +237,7 @@ public final class CloneAlerts {
             a.delay = a.flash ? FLASH_MS : 0;
             a.seconds = Math.max(2, Math.min(15, MRConfig.CLIENT.alertSeconds)) * 1000L;
             a.end = a.delay + MOVE_MS + a.seconds + MOVE_MS;
-            a.y = SHOWN.size() * (H + GAP);
+            a.y = SHOWN.size() * step();
             SHOWN.add(a);
         }
     }
@@ -275,6 +281,20 @@ public final class CloneAlerts {
      * Вспышка и пульс места slot строки «Нейросвязь» (вызывает HelmetHud.drawStrip после ядра и до счётчика, чтобы счётчик
      * был поверх свечения). a — прозрачность строки.
      */
+    /** Строка табло (Minecraft), которую подсвечивает drawRowFx: x, y, ширина, высота. */
+    @Nullable
+    private static float[] row;
+
+    /** Minecraft: вспышка и пульс места slot — подсветкой строки табло (x, y, w, h). */
+    static void drawRowFx(int slot, float x, float y, float w, float h, float a) {
+        row = new float[]{x, y, w, h};
+        try {
+            drawSlotFx(slot, x + w / 2, y + h / 2, a);
+        } finally {
+            row = null;
+        }
+    }
+
     static void drawSlotFx(int slot, float cx, float cy, float a) {
         if (SHOWN.isEmpty() || a <= 0) {
             return;
@@ -295,6 +315,23 @@ public final class CloneAlerts {
             any |= al.flash && t <= FLASH_FX_MS || o > 0;
         }
         if (!any) {
+            return;
+        }
+        if (HudStyle.minecraft()) { // как подсветка слота под мышью: строка табло светлеет с пульсом, без свечения
+            float level = on * (0.25F + 0.6F * pulse);
+            for (Alert al : SHOWN) {
+                long t = clock - al.start;
+                if (al.slot == slot && al.flash && t <= FLASH_FX_MS) {
+                    fxFrames++;
+                    level = Math.max(level, Math.max(0, 1 - Math.abs(t - 200) / 400F));
+                }
+            }
+            if (level > 0.02F) {
+                GlStateManager.disableTexture2D();
+                int c = HudDraw.argb(0xFFFFFF, Math.max(0.11F, 0.35F * level) * a);
+                float[] r = row != null ? row : new float[]{Math.round(cx) - 6, Math.round(cy) - 6, 12, 12};
+                HudDraw.fillRounded(r[0], r[1], r[2], r[3], 0, c, c);
+            }
             return;
         }
         int col = slot == NeuroPanel.SLOT_NO_LINK ? GREY : RED;
@@ -365,8 +402,17 @@ public final class CloneAlerts {
         Minecraft mc = Minecraft.getMinecraft();
         FontRenderer fr = mc.fontRenderer;
         ScaledResolution res = event.getResolution();
-        int sw = res.getScaledWidth();
-        int sh = res.getScaledHeight();
+        HudScale.begin(mc); // свой масштаб HUD (шаг 5): дальше всё в пикселях HUD
+        try {
+            drawCards(mc, fr, res);
+        } finally {
+            HudScale.end();
+        }
+    }
+
+    private static void drawCards(Minecraft mc, FontRenderer fr, ScaledResolution res) {
+        int sw = HudScale.width(mc);
+        int sh = HudScale.height(mc);
         MRConfig.AlertPosition pos = MRConfig.CLIENT.alertPosition != null ? MRConfig.CLIENT.alertPosition
                 : MRConfig.AlertPosition.TOP_CENTER;
         boolean bottom = pos == MRConfig.AlertPosition.BOTTOM_RIGHT;
@@ -374,9 +420,9 @@ public final class CloneAlerts {
         float stackH = 0;
         for (Alert a : SHOWN) {
             stackW = Math.max(stackW, width(mc, fr, a));
-            stackH = Math.max(stackH, a.y + H);
+            stackH = Math.max(stackH, a.y + h());
         }
-        layout(mc, pos, sw, sh, stackW, stackH);
+        layout(mc, pos, sw, sh, res, stackW, stackH);
         float left = left(pos, anchorX, stackW);
         stackRect = new float[]{left, bottom ? anchorY - stackH : anchorY, stackW, stackH};
 
@@ -401,10 +447,24 @@ public final class CloneAlerts {
             }
             // сверху выезжает сверху и уходит вверх; снизу — наоборот, первая карточка всегда у края
             float slide = -SLIDE * (1 - pin) - SLIDE * pout;
-            float y = bottom ? anchorY - H - a.y - slide : anchorY + a.y + slide;
+            float y = bottom ? anchorY - h() - a.y - slide : anchorY + a.y + slide;
             float w = width(mc, fr, a);
             float x = pos == MRConfig.AlertPosition.TOP_CENTER ? Math.round(anchorX - w / 2)
                     : pos == MRConfig.AlertPosition.TOP_LEFT ? left : left + stackW - w;
+            if (HudStyle.minecraft()) { // тост игры не гаснет, а выезжает целиком из-за края и уезжает обратно
+                float out = 1 - pin + pout;
+                y = bottom ? anchorY - h() - a.y : anchorY + a.y;
+                if (pos == MRConfig.AlertPosition.TOP_CENTER) {
+                    y -= (y + h() + 2) * out;
+                } else if (pos == MRConfig.AlertPosition.TOP_LEFT) {
+                    x -= (x + w + 2) * out;
+                } else {
+                    x += (sw - x + 2) * out;
+                }
+                x = Math.round(x);
+                y = Math.round(y);
+                alpha = 1;
+            }
             long run = t - a.delay - MOVE_MS;
             float spent = run <= 0 ? 0 : Math.min(1, run / (float) a.seconds);
             draw(mc, fr, a, x, y, w, alpha, spent);
@@ -419,7 +479,20 @@ public final class CloneAlerts {
         }
     }
 
+    /** Высота карточки и шаг стопки: у Minecraft тосты стоят вплотную, как у игры. */
+    static int h() {
+        return HudStyle.minecraft() ? TOAST_H : H;
+    }
+
+    private static float step() {
+        return HudStyle.minecraft() ? TOAST_H : H + GAP;
+    }
+
     private static float width(Minecraft mc, FontRenderer fr, Alert a) {
+        if (HudStyle.minecraft()) {
+            float tw = Math.max(HelmetHud.width(fr, a.title, 1), HelmetHud.width(fr, a.detail, 1));
+            return Math.max(TOAST_W, (float) Math.ceil(TOAST_TEXT_X + tw + TOAST_PAD));
+        }
         float s = HelmetHud.smallScale(mc);
         return (float) Math.ceil(TEXT_X + Math.max(fr.getStringWidth(a.title), fr.getStringWidth(a.detail) * s) + PAD_RIGHT);
     }
@@ -440,14 +513,16 @@ public final class CloneAlerts {
      * Место стопки: от края по настройке; колонку HUD — обойти сбоку; полосы боссов, значки эффектов и отдельную строку
      * «Нейросвязь» вверху — опуститься под них; панель предметов и строку внизу — подняться над ними. Плавно едет к месту.
      */
-    private static void layout(Minecraft mc, MRConfig.AlertPosition pos, int sw, int sh, float w, float h) {
+    private static void layout(Minecraft mc, MRConfig.AlertPosition pos, int sw, int sh, ScaledResolution res, float w, float h) {
+        int gsw = res.getScaledWidth(); // помехи игры и других модов — в единицах игры, переводим в пиксели HUD
+        int gsh = res.getScaledHeight();
         boolean bottom = pos == MRConfig.AlertPosition.BOTTOM_RIGHT;
         float m = HelmetHud.MARGIN;
         float ax = pos == MRConfig.AlertPosition.TOP_LEFT ? m : pos == MRConfig.AlertPosition.TOP_CENTER ? sw / 2F : sw - m;
         float x = left(pos, ax, w);
         float top = bottom ? sh - m - h : m;
         float[] col = HelmetHud.columnRect;
-        float[] ic2 = Ic2HudBounds.rect();
+        float[] ic2 = HudScale.fromGame(mc, Ic2HudBounds.rect());
         if (ic2 != null) { // раздельный режим: HUD IC2 в углу (и строка «Нейросвязь» под ним) — такая же колонка
             col = union(col, ic2);
             if (MRConfig.CLIENT.panelPosition == MRConfig.PanelPosition.UNDER_IC2) {
@@ -465,12 +540,12 @@ public final class CloneAlerts {
         }
         List<float[]> obstacles = new ArrayList<>();
         if (bottom) {
-            obstacles.add(new float[]{sw / 2F - HOTBAR_LEFT, sh - HOTBAR_HUD, HOTBAR_LEFT + HOTBAR_RIGHT, HOTBAR_HUD});
+            obstacles.add(HudScale.fromGame(mc, new float[]{gsw / 2F - HOTBAR_LEFT, gsh - HOTBAR_HUD, HOTBAR_LEFT + HOTBAR_RIGHT, HOTBAR_HUD}));
         } else {
             if (bossBottom > 0) { // полосы боссов шириной 182 по центру
-                obstacles.add(new float[]{sw / 2F - 91, 0, 182, bossBottom});
+                obstacles.add(HudScale.fromGame(mc, new float[]{gsw / 2F - 91, 0, 182, bossBottom}));
             }
-            float[] potions = potionRect(mc, sw);
+            float[] potions = HudScale.fromGame(mc, potionRect(mc, gsw));
             if (potions != null) {
                 obstacles.add(potions);
             }
@@ -478,7 +553,7 @@ public final class CloneAlerts {
         if (HelmetHud.stripRect != null) {
             obstacles.add(HelmetHud.stripRect);
         }
-        float[] tip = tooltipRect();
+        float[] tip = HudScale.fromGame(mc, tooltipRect());
         if (tip != null) {
             obstacles.add(tip);
         }
@@ -551,21 +626,41 @@ public final class CloneAlerts {
         return new float[]{sw - 25 * n - 1, 0, 25 * n + 1, bottom};
     }
 
-    private static void draw(Minecraft mc, FontRenderer fr, Alert a, float x, float y, float w, float alpha, float spent) {
-        GlStateManager.disableTexture2D();
-        // ореол цвета беды и мягкая тень под карточкой
+    /**
+     * Minecraft: тост достижения игры (концепт v4, Антон 05.12: все уведомления — как «Клон выращен»): плашка тоста, ядро
+     * 16 в (8, 8), заголовок цветом события с (30, 7), описание белым с (30, 18), оба без тени и обычным шрифтом, как у
+     * игры; погибший — ядро тёмно-красное.
+     */
+    private static void drawToast(Minecraft mc, FontRenderer fr, Alert a, float fx, float fy, float w, float alpha) {
+        int x = Math.round(fx), y = Math.round(fy);
+        HudStyle.plate(x, y, w, TOAST_H, 2, alpha, HudStyle.PLATE_FRAME);
+        drawCore(mc, x + 8, y + 8, 16, alpha, a.slot == NeuroPanel.SLOT_DEAD);
+        HelmetHud.smallText(mc, fr, a.title, x + TOAST_TEXT_X, y + 7, a.mcColor, 1, alpha, false);
+        HelmetHud.smallText(mc, fr, a.detail, x + TOAST_TEXT_X, y + 18, 0xFFFFFF, 1, alpha, false);
+    }
+
+    /** Glass: ореол цвета беды, мягкая тень, тёмное тонированное стекло, блик сверху плавно гаснет, светлый край. */
+    private static void drawGlass(float x, float y, float w, int color, float alpha) {
         for (int i = 0; i < GLOW.length; i++) {
             int d = i + 1;
-            HudDraw.ring(x - d, y - d, w + 2 * d, H + 2 * d, R + d, 1, HudDraw.argb(a.color, GLOW[i] * alpha));
+            HudDraw.ring(x - d, y - d, w + 2 * d, H + 2 * d, R + d, 1, HudDraw.argb(color, GLOW[i] * alpha));
         }
         for (int d = 1; d <= 3; d++) {
             HudDraw.fillRounded(x - d + 1, y + 1 + d, w + 2 * d - 2, H, R + d, HudDraw.argb(0, 0.07F * alpha),
                     HudDraw.argb(0, 0.07F * alpha));
         }
-        // тёмное тонированное стекло, блик сверху плавно гаснет, светлый край
         HudDraw.fillRounded(x, y, w, H, R, HudDraw.argb(TINT, 0.82F * alpha), HudDraw.argb(TINT, 0.82F * alpha));
         HudDraw.fillRounded(x, y, w, H, R, HudDraw.argb(0xFFFFFF, 0.07F * alpha), HudDraw.argb(0xFFFFFF, 0));
         HudDraw.ring(x, y, w, H, R, 0.5F, HudDraw.argb(0xFFFFFF, 0.31F * alpha));
+    }
+
+    private static void draw(Minecraft mc, FontRenderer fr, Alert a, float x, float y, float w, float alpha, float spent) {
+        GlStateManager.disableTexture2D();
+        if (HudStyle.minecraft()) {
+            drawToast(mc, fr, a, x, y, w, alpha);
+            return;
+        }
+        drawGlass(x, y, w, a.color, alpha);
         // круг цвета беды под ядром
         float r = CIRCLE / 2;
         HudDraw.fillRounded(x + CIRCLE_X, y + CIRCLE_Y, CIRCLE, CIRCLE, r, HudDraw.argb(a.color, 0.22F * alpha), HudDraw.argb(a.color, 0.22F * alpha));
@@ -584,20 +679,28 @@ public final class CloneAlerts {
 
     /** Ядро в тревожном переливе: кадр по часам клиента, по кадру на тик, как у текстур игры. */
     private static void drawCore(Minecraft mc, float x, float y, float alpha) {
+        drawCore(mc, x, y, CORE_SIZE, alpha, false);
+    }
+
+    /** Ядро размера size; dead — тёмно-красное, как ядро погибшего в строке «Нейросвязь». */
+    private static void drawCore(Minecraft mc, float x, float y, float size, float alpha, boolean dead) {
         // один кадр по часам клиента, как ядра HUD (наложение двух кадров давало мерцание полупрозрачного ядра)
         int frame = (int) NeuroPanel.coreTime() % FRAMES;
         GlStateManager.enableTexture2D();
         mc.getTextureManager().bindTexture(CORE);
-        GlStateManager.color(1, 1, 1, alpha);
-        quad(x, y, frame);
+        if (dead) {
+            GlStateManager.color(0.62F, 0.2F, 0.27F, alpha);
+        } else {
+            GlStateManager.color(1, 1, 1, alpha);
+        }
+        quad(x, y, size, frame);
         GlStateManager.color(1, 1, 1, 1);
         GlStateManager.disableTexture2D();
     }
 
-    private static void quad(float x, float y, int frame) {
+    private static void quad(float x, float y, float s, int frame) {
         float v0 = (float) frame / FRAMES;
         float v1 = (float) (frame + 1) / FRAMES;
-        float s = CORE_SIZE;
         Tessellator t = Tessellator.getInstance();
         BufferBuilder b = t.getBuffer();
         b.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_TEX);
@@ -613,6 +716,8 @@ public final class CloneAlerts {
         final String title;
         final String detail;
         final int color;
+        /** Minecraft: цвет заголовка тоста — цвет чата события. */
+        final int mcColor;
         /** Место группы в строке «Нейросвязь» — по виду беды из пакета. */
         final int slot;
         long start;
@@ -629,21 +734,25 @@ public final class CloneAlerts {
                 case CloneWatch.HEALTH:
                     kind = "health";
                     color = RED;
+                    mcColor = HudStyle.CHAT_RED;
                     slot = NeuroPanel.SLOT_TROUBLE;
                     break;
                 case CloneWatch.ROLLBACK:
                     kind = "rollback";
                     color = VIOLET;
+                    mcColor = 0xFF55FF;
                     slot = NeuroPanel.SLOT_TROUBLE;
                     break;
                 case CloneWatch.DEAD:
                     kind = "dead";
                     color = RED;
+                    mcColor = HudStyle.DEAD_RED;
                     slot = NeuroPanel.SLOT_DEAD;
                     break;
                 default:
                     kind = "link";
                     color = GREY;
+                    mcColor = HudStyle.CHAT_GREY;
                     slot = NeuroPanel.SLOT_NO_LINK;
                     break;
             }

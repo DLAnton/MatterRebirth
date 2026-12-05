@@ -88,6 +88,8 @@ public final class HudTest {
     private static MRConfig.PanelPosition wasPanel;
     private static MRConfig.AlertPosition wasAlertPos;
     private static int wasAlertSeconds;
+    private static MRConfig.HudPreset wasPreset = MRConfig.HudPreset.GLASS;
+    private static int wasHudScale;
 
     private HudTest() {
     }
@@ -179,6 +181,10 @@ public final class HudTest {
         wasPanel = MRConfig.CLIENT.panelPosition;
         wasAlertPos = MRConfig.CLIENT.alertPosition;
         wasAlertSeconds = MRConfig.CLIENT.alertSeconds;
+        wasPreset = MRConfig.CLIENT.hudPreset;
+        MRConfig.CLIENT.hudPreset = MRConfig.HudPreset.GLASS; // проверки и снимки — в Glass, Minecraft — отдельными снимками
+        wasHudScale = MRConfig.CLIENT.hudScale;
+        MRConfig.CLIENT.hudScale = 0; // «Авто»; свой масштаб HUD — отдельной сценой
         MRConfig.CLIENT.unifiedHud = true;
         MRConfig.CLIENT.hudSide = MRConfig.HudSide.LEFT;
         MRConfig.CLIENT.panelPosition = MRConfig.PanelPosition.TOP_RIGHT;
@@ -304,6 +310,14 @@ public final class HudTest {
     }
 
     /** Замер: ms миллисекунд без действий, потом строка «perf steady …» за это время (проход оптимизации). */
+    /** Шаг 5: тот же кадр в пресете Minecraft — снимок для сравнения с Glass, затем обратно в Glass. */
+    private static void minecraftShot(List<Step> s, String name, String area) {
+        s.add(act("preset Minecraft", () -> MRConfig.CLIENT.hudPreset = MRConfig.HudPreset.MINECRAFT));
+        s.add(pause(120));
+        s.add(shot(name, area));
+        s.add(act("preset Glass", () -> MRConfig.CLIENT.hudPreset = MRConfig.HudPreset.GLASS));
+    }
+
     private static void steady(List<Step> s, String name, long ms) {
         s.add(act("perf window reset", HudPerf::discard));
         s.add(pause(ms));
@@ -318,16 +332,18 @@ public final class HudTest {
             try {
                 BufferedImage img = ScreenShotHelper.createScreenshot(mc.displayWidth, mc.displayHeight, mc.getFramebuffer());
                 int f = new ScaledResolution(mc).getScaleFactor();
+                int hf = HudScale.hud(mc); // колонку HUD вырезаем по его масштабу
                 int w = img.getWidth(), h = img.getHeight();
-                int cw = Math.min(w, (HelmetHud.width(mc.fontRenderer) + 2 * HelmetHud.MARGIN + 30) * f);
-                int ch = Math.min(h, Math.max(h / 2, 150 * f));
+                int cw = Math.min(w, (HelmetHud.width(mc.fontRenderer) + 2 * HelmetHud.MARGIN + 30) * hf);
+                int ch = Math.min(h, Math.max(h / 2, 150 * hf));
                 if ("left".equals(area)) {
                     img = img.getSubimage(0, 0, cw, ch);
                 } else if ("right".equals(area)) {
                     img = img.getSubimage(w - cw, 0, cw, ch);
                 }
                 ImageIO.write(img, "png", new File(dir, file));
-                log("shot " + file + ": " + HelmetHud.debugState() + ", mode " + mode() + ", GUI scale " + f + ", " + CloneAlerts.debugState());
+                log("shot " + file + ": " + HelmetHud.debugState() + ", mode " + mode() + ", GUI scale " + f
+                        + (hf != f ? ", HUD scale " + hf : "") + ", " + CloneAlerts.debugState());
                 // время кадра с прошлого снимка, мс среднее/худшее (процессор; gpu — видеокарта), ×кадров
                 log("perf " + name + ": " + HudPerf.window(name));
             } catch (Exception e) {
@@ -374,8 +390,9 @@ public final class HudTest {
 
     /** Строка «Нейросвязь» слева (отступ 7) и на 3 ниже HUD IC2; items — ниже строк предметов в руках (низ больше фона 69). */
     private static boolean stripUnderIc2(boolean items) {
-        float[] st = HelmetHud.stripRect, ic2 = Ic2HudBounds.rect();
-        return st != null && ic2 != null && near(st[0], HelmetHud.MARGIN) && near(st[1], ic2[1] + ic2[3] + 3)
+        float[] st = HelmetHud.stripRect, ic2 = Ic2HudBounds.rect(); // строка — в пикселях HUD, HUD IC2 — в единицах игры
+        float k = HudScale.k(Minecraft.getMinecraft());
+        return st != null && ic2 != null && near(st[0], HelmetHud.MARGIN) && near(st[1], (ic2[1] + ic2[3]) / k + 3)
                 && (items ? ic2[3] > 69 : near(ic2[3], 69));
     }
 
@@ -427,6 +444,7 @@ public final class HudTest {
         s.add(counts(0, 1, 1, 0, 1, 2, 1));
         s.add(pause(400));
         s.add(shot("basic_trouble", "left"));
+        minecraftShot(s, "mc_basic_trouble", "left");
         s.add(counts(1, 4, 2, 1, 2, 12, 11));
         s.add(pause(400));
         s.add(shot("basic_33_clones", "left"));
@@ -444,6 +462,7 @@ public final class HudTest {
         s.add(until("alert card in", CloneAlerts::lastIn, 1500));
         s.add(pause(150));
         s.add(shot("alert_card", "full"));
+        minecraftShot(s, "mc_alert_card", "full");
         s.add(check("alert top level with the HUD column, clear of it", () -> {
             float[] r = CloneAlerts.stackRect, col = HelmetHud.columnRect;
             return r != null && col != null && topAt(r, HelmetHud.MARGIN) && r[0] >= col[0] + col[2];
@@ -454,6 +473,7 @@ public final class HudTest {
         s.add(check("3 shown, 1 queued", () -> CloneAlerts.shown() == 3 && CloneAlerts.queued() == 1));
         s.add(pause(900));
         s.add(shot("alert_stack3", "full"));
+        minecraftShot(s, "mc_alert_stack3", "full");
         s.add(check("stack of 3 clear of the Hwyla tooltip", HudTest::clearOfTooltip));
         s.add(alertPlace(MRConfig.AlertPosition.TOP_LEFT));
         s.add(alert("top left", CloneWatch.DEAD));
@@ -470,6 +490,7 @@ public final class HudTest {
         s.add(until("alert card in", CloneAlerts::lastIn, 1500));
         s.add(pause(100));
         s.add(shot("alert_top_right", "full"));
+        minecraftShot(s, "mc_alert_top_right", "full");
         s.add(check("top right: at the right edge", () -> {
             float[] r = CloneAlerts.stackRect;
             int sw = new ScaledResolution(Minecraft.getMinecraft()).getScaledWidth();
@@ -498,10 +519,12 @@ public final class HudTest {
         s.add(pause(600));
         s.add(check("full: item card in", () -> at(HelmetHud.ITEM_BLOCK, 1)));
         s.add(shot("full", "left"));
+        minecraftShot(s, "mc_full", "left");
         steady(s, "full HUD", 1500);
         s.add(act("main hand empty", () -> server(p -> hands(p, false, true))));
         s.add(pause(800));
         s.add(shot("full_offhand_only", "left"));
+        minecraftShot(s, "mc_full_offhand_only", "left");
         s.add(act("both hands empty", () -> server(p -> hands(p, false, false))));
         s.add(until("item card leaving", () -> !HelmetHud.ITEM_BLOCK.target, 2000));
         s.add(pause(360));
@@ -516,6 +539,7 @@ public final class HudTest {
         s.add(pause(700));
         s.add(check("hold 0.7 s: label filling, cores lighting up", () -> HelmetHud.fill > 0.1F && HelmetHud.fill < 0.95F));
         s.add(shot("hold_fill", "left"));
+        minecraftShot(s, "mc_hold_fill", "left");
         s.add(until("fullscreen open", NeuroScreen::isOpen, 2500));
         s.add(check("hold 1 s in full: fullscreen open, mode kept", () -> NeuroScreen.isOpen() && mode() == HudModes.FULL));
         s.add(esc());
@@ -573,10 +597,51 @@ public final class HudTest {
         s.add(act("GUI scale back", () -> Minecraft.getMinecraft().gameSettings.guiScale = wasGui));
         s.add(pause(300));
 
+        // шаг 5: свой масштаб HUD — игра на своём, HUD и уведомления на 1 и 3 пикселя экрана на пиксель HUD
+        for (int hs : new int[]{1, 3}) {
+            s.add(act("HUD scale " + hs, () -> {
+                c.hudScale = hs;
+                Minecraft m = Minecraft.getMinecraft();
+                log("HUD scale setting " + hs + ": HUD " + HudScale.hud(m) + " px, game " + HelmetHud.gameFactor(m)
+                        + " px, HUD screen " + HudScale.width(m) + "x" + HudScale.height(m));
+            }));
+            s.add(pause(400));
+            s.add(check("HUD scale " + hs + ": own factor, column at the margin", () -> {
+                Minecraft m = Minecraft.getMinecraft();
+                float[] col = HelmetHud.columnRect;
+                return (hs == 1 ? HudScale.hud(m) == 1 : HudScale.hud(m) >= 2) && col != null
+                        && near(col[0], HelmetHud.MARGIN) && near(col[1], HelmetHud.MARGIN);
+            }));
+            s.add(alert("scaled", CloneWatch.HEALTH));
+            s.add(until("alert card in", CloneAlerts::lastIn, 1500));
+            s.add(pause(150));
+            s.add(shot("hud_scale" + hs, "full"));
+            s.add(check("HUD scale " + hs + ": alert beside the column, same top", () -> {
+                float[] r = CloneAlerts.stackRect, col = HelmetHud.columnRect;
+                return r != null && col != null && topAt(r, HelmetHud.MARGIN) && r[0] >= col[0] + col[2];
+            }));
+            s.add(until("alert gone", () -> CloneAlerts.shown() == 0, 4500));
+        }
+        // разворот из строки своего масштаба: стекло, ядра и надпись — от её размера к шапке
+        s.add(press("hold", 1200));
+        s.add(until("fullscreen open", NeuroScreen::isOpen, 2500));
+        s.add(act("unfold frozen at 150 ms", () -> NeuroScreen.debugU = 150));
+        s.add(pause(250));
+        s.add(shot("hud_scale3_unfold", "full"));
+        s.add(act("unfold runs on", () -> NeuroScreen.debugU = -1));
+        s.add(until("unfolded", NeuroScreen::unfolded, 4000));
+        s.add(esc());
+        s.add(until("folded back and closed", () -> !NeuroScreen.isOpen(), 3000));
+        s.add(pause(500));
+        s.add(check("HUD scale 3: strip back after closing", () -> at(HelmetHud.STRIP_BLOCK, 1)));
+        s.add(act("HUD scale auto", () -> c.hudScale = 0));
+        s.add(pause(300));
+
         // правая сторона
         s.add(act("column on the right", () -> c.hudSide = MRConfig.HudSide.RIGHT));
         s.add(pause(400));
         s.add(shot("full_right", "right"));
+        minecraftShot(s, "mc_full_right", "right");
         s.add(act("column on the left", () -> c.hudSide = MRConfig.HudSide.LEFT));
 
         // раздельный режим: HUD IC2 + наша строка
@@ -606,6 +671,12 @@ public final class HudTest {
         s.add(act("items back", () -> server(p -> hands(p, true, true))));
         s.add(pause(700));
         s.add(check("separate: strip back under the item lines", () -> stripUnderIc2(true)));
+        s.add(act("HUD scale 3", () -> c.hudScale = 3));
+        s.add(pause(500));
+        s.add(check("separate, HUD scale 3: strip still under the IC2 HUD", () -> stripUnderIc2(true)));
+        s.add(shot("separate_hud_scale3", "full"));
+        s.add(act("HUD scale auto", () -> c.hudScale = 0));
+        s.add(pause(500));
         s.add(act("strip top right", () -> c.panelPosition = MRConfig.PanelPosition.TOP_RIGHT));
         s.add(pause(300));
         s.add(shot("separate_top_right", "full"));
@@ -678,6 +749,7 @@ public final class HudTest {
         s.add(check("fullscreen: 33 clones, list and summary panel", () -> NeuroScreen.isOpen() && NeuroScreen.lastCards == 33
                 && NeuroScreen.lastPanel == NeuroScreen.lastColumns > 1));
         s.add(shot("fullscreen", "full"));
+        minecraftShot(s, "mc_fullscreen", "full");
         s.add(check("header hint: width as drawn is known (right edge 7 from the frame)", () -> {
             FontRenderer fr = Minecraft.getMinecraft().fontRenderer;
             String hint = I18n.format("matterrebirth.fs.hint");
@@ -698,6 +770,7 @@ public final class HudTest {
         s.add(pause(300));
         s.add(check("collapsed: only 'Growing' shut", () -> shutOnly(NeuroPanel.SLOT_GROW)));
         s.add(shot("fullscreen_growing_shut", "full"));
+        minecraftShot(s, "mc_fullscreen_growing_shut", "full");
         s.add(act("expand 'Growing'", () -> NeuroScreen.clickGroup(NeuroPanel.SLOT_GROW, 0)));
         s.add(act("right click 'Trouble'", () -> NeuroScreen.clickGroup(NeuroPanel.SLOT_TROUBLE, 1)));
         s.add(pause(300));
@@ -773,6 +846,7 @@ public final class HudTest {
         s.add(check("summary: energy, UU-matter and closest to ready drawn", () -> "summary".equals(NeuroScreen.lastPanelKind)
                 && NeuroScreen.lastSections.startsWith(I18n.format("matterrebirth.fs.energy") + "|" + I18n.format("matterrebirth.fs.uu") + "|best")));
         s.add(shot("fullscreen_summary", "full"));
+        minecraftShot(s, "mc_fullscreen_summary", "full");
         // готовый клон теряет здоровье (как в раскадровке): щелчок мышью по карточке «Беда»
         s.add(click("click a 'Trouble' card", () -> screen().cardPoint(NeuroPanel.SLOT_TROUBLE)));
         s.add(details("ready, losing health", 0));
@@ -789,6 +863,7 @@ public final class HudTest {
                 && sections("growth", "uu", "energy", "replicator")));
         s.add(check("growing: no trouble, all stripes bright", () -> cause("none")));
         s.add(shot("fullscreen_details_growing", "full"));
+        minecraftShot(s, "mc_fullscreen_details_growing", "full");
         // стоит: нужно UU — пояснение из подсказки окна машины
         s.add(act("select 'Need UU' (growing)", () -> screen().selectStatus(TileReplicator.Status.NEED_UU)));
         s.add(details("need UU", 2));
@@ -811,6 +886,7 @@ public final class HudTest {
             return big.equals(I18n.format("matterrebirth.fs.d.overload_hint")) && (small.contains("2 048") || small.contains("2,048"));
         }));
         s.add(shot("fullscreen_details_overload", "full"));
+        minecraftShot(s, "mc_fullscreen_details_overload", "full");
         // погиб и нет связи
         s.add(act("select the dead clone", () -> screen().selectGroup(NeuroPanel.SLOT_DEAD)));
         s.add(details("dead", 4));
@@ -818,6 +894,7 @@ public final class HudTest {
         s.add(check("dead: Clone section with the reason", () -> sections("clone", "uu", "energy", "replicator")));
         s.add(check("dead: only Clone stripe bright", () -> cause("clone")));
         s.add(shot("fullscreen_details_dead", "full"));
+        minecraftShot(s, "mc_fullscreen_details_dead", "full");
         s.add(act("select 'No link'", () -> screen().selectGroup(NeuroPanel.SLOT_NO_LINK)));
         s.add(pause(500));
         s.add(check("no link: only the explanation", () -> sections("replicator")));
@@ -847,6 +924,7 @@ public final class HudTest {
         s.add(pause(600));
         s.add(check("one column: details over the list", () -> "overlay".equals(NeuroScreen.lastPanelKind) && NeuroScreen.lastColumns == 1));
         s.add(shot("fullscreen_one_column_details", "full"));
+        minecraftShot(s, "mc_fullscreen_one_column_details", "full");
         s.add(act("click the list under the details (must do nothing)", () -> {
             int[] before = screen().selectedKey();
             float sw = new ScaledResolution(Minecraft.getMinecraft()).getScaledWidth();
@@ -903,6 +981,7 @@ public final class HudTest {
         s.add(pause(1300));
         s.add(check("thread on: all sections grown", () -> "on".equals(NeuroScreen.lastThread) && sections("clone", "uu", "energy", "replicator")));
         s.add(shot("thread_on", "full"));
+        minecraftShot(s, "mc_thread_on", "full");
         steady(s, "thread on, details open", 1500);
         // другая карточка: старая ветка втягивается, по дорожке бежит волна нового цвета
         s.add(click("click a 'Growing' card", () -> screen().cardPoint(NeuroPanel.SLOT_GROW)));
@@ -1319,6 +1398,8 @@ public final class HudTest {
         MRConfig.CLIENT.panelPosition = wasPanel;
         MRConfig.CLIENT.alertPosition = wasAlertPos;
         MRConfig.CLIENT.alertSeconds = wasAlertSeconds;
+        MRConfig.CLIENT.hudPreset = wasPreset;
+        MRConfig.CLIENT.hudScale = wasHudScale;
         CloneAlerts.clear();
         if (mc.player != null) {
             ItemStack[] armor = wasArmor;
