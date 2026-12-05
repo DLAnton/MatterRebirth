@@ -9,6 +9,7 @@ import dlx.matterrebirth.init.MRContent;
 import dlx.matterrebirth.inventory.ReplicatorAutomation;
 import dlx.matterrebirth.inventory.ReplicatorInventory;
 import dlx.matterrebirth.item.ItemBloodSample;
+import dlx.matterrebirth.mind.OwnerNames;
 import dlx.matterrebirth.uu.BloodPatterns;
 import ic2.api.item.ElectricItem;
 import ic2.api.recipe.IPatternStorage;
@@ -46,6 +47,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -474,6 +476,10 @@ public class TileReplicator extends TileEntity implements ITickable {
             // после перезахода билет уже восстановлен Forge (ReplicatorChunks.ticketsLoaded), тогда ничего не делается
             ReplicatorChunks.ensure(world, pos, ownerId);
             migrateSlots();
+            refreshNames();
+        }
+        if (Math.floorMod(world.getTotalWorldTime() + pos.hashCode(), NAME_TICKS) == 0) {
+            refreshNames(); // игрок сменил ник и зашёл — машина узнает новый в течение NAME_TICKS
         }
         // TODO(релиз): ОТЛАДКА — убрать цикл перед выпуском (Антон 07.11). Сеть даёт вход раз в тик, поэтому в ускоренных
         // повторах рост и удержание идут из запаса и кристалла: запас тает в N раз быстрее
@@ -1418,6 +1424,8 @@ public class TileReplicator extends TileEntity implements ITickable {
 
     /** Вход усредняется за секунду. */
     private static final int INPUT_TICKS = 20;
+    /** Как часто машина сверяет сохранённые ники с текущими по UUID (refreshNames), тиков. */
+    private static final int NAME_TICKS = 100;
     private int inputTicks;
     /** Средний вход из сети за последнюю секунду, EU/t (на рост, в запас и в кристалл). */
     private double inputEu;
@@ -1971,10 +1979,38 @@ public class TileReplicator extends TileEntity implements ITickable {
         return pattern;
     }
 
-    /** Ник из выбранного шаблона или null, если шаблон не выбран. */
+    /** Текущий ник владельца выбранного шаблона (по UUID, OwnerNames) или null, если шаблон не выбран. */
     @Nullable
     public String getPatternName() {
-        return pattern.isEmpty() ? null : ItemBloodSample.getOwnerName(pattern);
+        return pattern.isEmpty() ? null : ItemBloodSample.getOwnerDisplayName(pattern);
+    }
+
+    /**
+     * Сервер: обновить сохранённые ники (владельца шаблона и сборщика машины) по UUID — игрок сменил ник, и машина
+     * запоминает новый: так он сохранится в мире и дойдёт до клиентов, которые сами владельца не видят (не в сети).
+     */
+    private void refreshNames() {
+        boolean changed = false;
+        if (!pattern.isEmpty()) {
+            String stored = ItemBloodSample.getOwnerName(pattern);
+            String now = OwnerNames.server(ItemBloodSample.getOwnerId(pattern), stored);
+            if (now != null && !now.equals(stored)) {
+                ItemBloodSample.setOwnerName(pattern, now);
+                debug("owner name: pattern " + stored + " -> " + now);
+                changed = true;
+            }
+        }
+        if (ownerId != null) {
+            String now = OwnerNames.server(ownerId, ownerName);
+            if (now != null && !now.equals(ownerName)) {
+                debug("owner name: builder " + ownerName + " -> " + now);
+                ownerName = now;
+                changed = true;
+            }
+        }
+        if (changed) {
+            sync();
+        }
     }
 
     /**
@@ -2107,7 +2143,9 @@ public class TileReplicator extends TileEntity implements ITickable {
         }
         int next = idx < 0 ? (dir > 0 ? 0 : list.size() - 1) : Math.floorMod(idx + dir, list.size());
         ItemStack chosen = ItemBloodSample.cleanCopy(list.get(next));
-        if (!ItemStack.areItemStacksEqual(chosen, pattern)) {
+        // тот же владелец и скин — тот же шаблон (сохранённый ник в хранилище мог устареть: машина обновила свой, refreshNames)
+        if (!Objects.equals(ItemBloodSample.getOwnerId(chosen), current)
+                || !Objects.equals(ItemBloodSample.getSkin(chosen), ItemBloodSample.getSkin(pattern))) {
             pattern = chosen;
             debug("pattern changed (" + list.size() + " patterns available)");
             finishDecay(); // смена шаблона во время распада: остаток UU сразу
@@ -2401,9 +2439,10 @@ public class TileReplicator extends TileEntity implements ITickable {
         return ownerId;
     }
 
+    /** Текущий ник сборщика машины (по UUID, OwnerNames). */
     @Nullable
     public String getOwnerName() {
-        return ownerName;
+        return OwnerNames.display(ownerId, ownerName);
     }
 
     /** Окно открыто и действует: машина на месте, игрок рядом и вправе ею распоряжаться (mayControl). */
@@ -2472,6 +2511,13 @@ public class TileReplicator extends TileEntity implements ITickable {
         if (tag.hasUniqueId("OwnerId")) {
             ownerId = tag.getUniqueId("OwnerId");
             ownerName = tag.getString("OwnerName");
+        }
+        if (world != null && world.isRemote) {
+            // ники, обновлённые сервером по UUID: подсказка образца покажет их и тогда, когда владельца нет в сети
+            OwnerNames.learn(ownerId, ownerName);
+            if (!pattern.isEmpty()) {
+                OwnerNames.learn(ItemBloodSample.getOwnerId(pattern), ItemBloodSample.getOwnerName(pattern));
+            }
         }
     }
 

@@ -82,6 +82,14 @@ public class ProxyClient extends Proxy {
         dlx.matterrebirth.client.ReplicatorDeploy.tick(te);
     }
 
+    @Override
+    @javax.annotation.Nullable
+    public String onlineName(java.util.UUID id) {
+        net.minecraft.client.network.NetHandlerPlayClient conn = Minecraft.getMinecraft().getConnection();
+        net.minecraft.client.network.NetworkPlayerInfo info = conn != null ? conn.getPlayerInfo(id) : null;
+        return info != null ? info.getGameProfile().getName() : null;
+    }
+
     /**
      * Пузырьки в камере (идея Антона 08.11, как у песка душ под водой). Свои, а не частицы Minecraft: частицы рисуются
      * поверх стекла (с шейдерами — после полупрозрачного слоя), а эти рисует отрисовщик машины до стекла и UU, и они видны

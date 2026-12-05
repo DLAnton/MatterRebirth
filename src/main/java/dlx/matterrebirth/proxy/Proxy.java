@@ -54,4 +54,10 @@ public class Proxy {
     /** 5и: пар из швов при развёртывании машины (только клиент). */
     public void tickDeploy(dlx.matterrebirth.tile.TileReplicator te) {
     }
+
+    /** Ник игрока из списка игроков клиента (Tab), если он в сети; на сервере null. */
+    @javax.annotation.Nullable
+    public String onlineName(java.util.UUID id) {
+        return null;
+    }
 }

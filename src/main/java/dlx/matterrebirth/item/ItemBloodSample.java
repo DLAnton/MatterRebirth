@@ -1,6 +1,7 @@
 package dlx.matterrebirth.item;
 
 import com.mojang.authlib.properties.Property;
+import dlx.matterrebirth.mind.OwnerNames;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.client.util.ITooltipFlag;
 import net.minecraft.creativetab.CreativeTabs;
@@ -17,8 +18,9 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Образец крови: шприц с полной пробиркой. Хранит владельца (UUID и имя на момент забора) и его скин, если сервер его знает.
- * Клон воскрешает только владельца образца.
+ * Образец крови: шприц с полной пробиркой. Хранит владельца (UUID и ник — на момент забора, машина обновляет его
+ * у своего шаблона) и его скин, если сервер его знает. Клон воскрешает только владельца образца (по UUID); показывается
+ * текущий ник владельца (OwnerNames).
  */
 public class ItemBloodSample extends ItemBase {
 
@@ -69,10 +71,25 @@ public class ItemBloodSample extends ItemBase {
         return owner != null && owner.hasUniqueId("Id") ? owner.getUniqueId("Id") : null;
     }
 
+    /** Ник, сохранённый в образце (на момент забора или последнего обновления машиной). Для показа — getOwnerDisplayName. */
     @Nullable
     public static String getOwnerName(ItemStack stack) {
         NBTTagCompound owner = stack.getSubCompound(TAG_OWNER);
         return owner != null && owner.hasKey(TAG_NAME) ? owner.getString(TAG_NAME) : null;
+    }
+
+    /** Текущий ник владельца для показа (по UUID: сменил ник — виден новый), иначе сохранённый. */
+    @Nullable
+    public static String getOwnerDisplayName(ItemStack stack) {
+        return OwnerNames.display(getOwnerId(stack), getOwnerName(stack));
+    }
+
+    /** Машина обновляет сохранённый ник своего шаблона, когда сервер узнал новый (OwnerNames.server). */
+    public static void setOwnerName(ItemStack stack, String name) {
+        NBTTagCompound owner = stack.getSubCompound(TAG_OWNER);
+        if (owner != null) {
+            owner.setString(TAG_NAME, name);
+        }
     }
 
     /**
@@ -87,14 +104,14 @@ public class ItemBloodSample extends ItemBase {
     @Override
     public String getItemStackDisplayName(ItemStack stack) {
         String name = super.getItemStackDisplayName(stack);
-        String owner = getOwnerName(stack);
+        String owner = getOwnerDisplayName(stack);
         return owner != null ? name + " (" + owner + ")" : name;
     }
 
     @Override
     @SideOnly(Side.CLIENT)
     public void addInformation(ItemStack stack, @Nullable World world, List<String> tooltip, ITooltipFlag flag) {
-        String owner = getOwnerName(stack);
+        String owner = getOwnerDisplayName(stack);
         tooltip.add("§e" + I18n.format("item.matterrebirth.blood_sample.owner",
                 owner != null ? owner : I18n.format("item.matterrebirth.blood_sample.no_owner")));
         super.addInformation(stack, world, tooltip, flag);

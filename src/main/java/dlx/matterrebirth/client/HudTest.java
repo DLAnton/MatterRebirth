@@ -4,8 +4,10 @@ import dlx.matterrebirth.MatterRebirth;
 import dlx.matterrebirth.hud.HudModes;
 import dlx.matterrebirth.init.MRConfig;
 import dlx.matterrebirth.init.MRContent;
+import dlx.matterrebirth.item.ItemBloodSample;
 import dlx.matterrebirth.item.NeuroLink;
 import dlx.matterrebirth.mind.CloneWatch;
+import dlx.matterrebirth.mind.OwnerNames;
 import dlx.matterrebirth.network.CloneAlertMessage;
 import dlx.matterrebirth.network.CloneListMessage;
 import dlx.matterrebirth.network.NeuroInfoMessage;
@@ -335,6 +337,7 @@ public final class HudTest {
     /** Снимок: area — часть экрана (left/right — колонка HUD у своего края, full — весь экран). */
     private static Step shot(String name, String area) {
         Step st = act("shot " + name, () -> {
+            long t0 = System.nanoTime();
             Minecraft mc = Minecraft.getMinecraft();
             String file = String.format("%02d_%s.png", ++shotNo, name);
             try {
@@ -357,6 +360,7 @@ public final class HudTest {
             } catch (Exception e) {
                 fail("shot " + file + ": " + e);
             }
+            shotMs += (System.nanoTime() - t0) / 1_000_000L; // игра стоит, пока пишется снимок: замеры времени это вычитают
         });
         st.wholeScreen = "full".equals(area);
         return st;
@@ -885,9 +889,12 @@ public final class HudTest {
                 screen().wheel(-1);
             }
         }));
-        // смена масштаба пересобирает конвейер шейдерпака (Actinium) — время сворачивания замеряем после этого рывка
-        s.add(pause(2500));
+        // смена масштаба пересобирает конвейер шейдерпака (Actinium) и чанки — время сворачивания замеряем, когда кадры
+        // успокоились (прогон 05.12 23:46: через 2,5 с чанки ещё строились, сворачивание 679 мс)
+        s.add(act("frame calm counter reset", () -> calmFrames = 0));
+        s.add(until("frames steady after the scale change (" + CALM_FRAMES + " frames under 50 ms)", () -> calmFrames >= CALM_FRAMES, 15000));
         // шаг 4г: Esc — сворачивание в обратном порядке
+        s.add(act("screenshot time noted", () -> shotMsAtEsc = shotMs));
         s.add(esc());
         s.add(check("Esc: folding back, screen still open", () -> NeuroScreen.isOpen() && !NeuroScreen.unfolded()));
         s.add(pause(120));
@@ -895,9 +902,13 @@ public final class HudTest {
         s.add(pause(150));
         s.add(shot("fold_row", "full"));
         s.add(until("folded back and closed", () -> !NeuroScreen.isOpen(), 3000));
+        // два снимка посреди сворачивания пишутся синхронно (прогон 05.12 23:54: 685 мс, из них ~235 — снимки; без снимков
+        // сворачивание 450–468 мс) — их время вычитается
         s.add(check("Esc: folding took at most 0.6 s (unfold about 2.4 s)", () -> {
-            MatterRebirth.LOG.info("[MR-hud] fold took {} ms", NeuroScreen.lastCloseMs);
-            return NeuroScreen.lastCloseMs > 0 && NeuroScreen.lastCloseMs <= 600;
+            long shots = shotMs - shotMsAtEsc;
+            long fold = NeuroScreen.lastCloseMs - shots;
+            MatterRebirth.LOG.info("[MR-hud] fold took {} ms ({} ms with the screenshots taken during it)", fold, NeuroScreen.lastCloseMs);
+            return NeuroScreen.lastCloseMs > 0 && fold <= 600;
         }));
         s.add(pause(700));
         s.add(check("Esc: closed, HUD back", () -> !NeuroScreen.isOpen() && mode() == HudModes.FULL && at(HelmetHud.ARMOR_BLOCK, 1)
@@ -1323,6 +1334,18 @@ public final class HudTest {
     private static volatile BlockPos machinePos;
     private static volatile int machineDim;
     private static volatile int[] tileNow;
+    /** Кадров подряд короче 50 мс (ожидание, пока игра успокоится после смены масштаба). */
+    private static int calmFrames;
+    /** Сколько мс ушло на запись снимков (замер сворачивания вычитает снимки, сделанные посреди него). */
+    private static long shotMs;
+    private static long shotMsAtEsc;
+    private static long lastFrameNs;
+    private static final int CALM_FRAMES = 60;
+    /** Ники на сервере: сохранённый в шаблоне машины, поиск по UUID для игрока и для незнакомого UUID. */
+    private static volatile String[] namesNow;
+    /** Старый ник в шаблоне тестовой машины: машина должна заменить его текущим (PLAN стр. 84). */
+    private static final String OLD_NICK = "OldNick";
+    private static final UUID GHOST = UUID.nameUUIDFromBytes("matterrebirth:test-ghost".getBytes(java.nio.charset.StandardCharsets.UTF_8));
 
     @Nullable
     private static TileReplicator testMachine(net.minecraft.world.World w) {
@@ -1389,7 +1412,9 @@ public final class HudTest {
             return;
         }
         TileReplicator m = (TileReplicator) t;
-        m.debugPattern(((dlx.matterrebirth.item.ItemBloodSample) MRContent.bloodSample).create(p));
+        ItemStack blood = ((ItemBloodSample) MRContent.bloodSample).create(p);
+        ItemBloodSample.setOwnerName(blood, OLD_NICK); // кровь «взята до смены ника»: машина обновит ник по UUID
+        m.debugPattern(blood);
         m.debugTest("restart");
         machineDim = p.dimension;
         machinePos = lower;
@@ -1481,6 +1506,7 @@ public final class HudTest {
             CloneListMessage.Entry e = machineEntry();
             return e != null && e.status == TileReplicator.Status.GROWING.ordinal();
         }, 15000));
+        ownerNames(s);
         s.add(check("Hwyla and pick block: 'Clone Replicator' shown, pick gives the construction block", () -> {
             Minecraft mc = Minecraft.getMinecraft();
             BlockPos p = machinePos;
@@ -1503,6 +1529,12 @@ public final class HudTest {
         s.add(shot("real_machine_hud", "full"));
         // растёт: сведения = числа машины, время до готовности убывает; снять выбор — первый Esc, второй закрывает
         openOnMachine(s, "growing");
+        s.add(check("real machine: details show the current nick as donor and operator", () -> {
+            NeuroInfoMessage.Details d = NeuroScreen.debugDetails();
+            String me = Minecraft.getMinecraft().player.getName();
+            log("owner nick: details donor " + d.blood + ", operator " + d.builder + ", player " + me);
+            return me.equals(d.blood) && me.equals(d.builder);
+        }));
         int[] was = new int[1];
         s.add(act("ready time noted", () -> was[0] = NeuroScreen.debugDetails().secondsReady));
         s.add(pause(3000));
@@ -1593,6 +1625,58 @@ public final class HudTest {
         }));
         s.add(pause(1500));
         s.add(check("machine gone from the list", () -> machineEntry() == null));
+    }
+
+    /**
+     * Текущий ник по UUID (PLAN стр. 84, Антон 05.12): шаблон машины собран с кровью «OldNick» (тот же UUID) — машина
+     * сама заменяет сохранённый ник текущим и шлёт клиентам; образец со старым ником в подсказке показывает текущий;
+     * незнакомый UUID — сохранённый ник; ник, присланный сервером, клиент показывает, когда владельца нет в сети.
+     */
+    private static void ownerNames(List<Step> s) {
+        s.add(act("names on the server", () -> server(p -> {
+            TileReplicator t = testMachine(p.world);
+            namesNow = new String[]{t != null ? ItemBloodSample.getOwnerName(t.getPattern()) : null,
+                    OwnerNames.server(p.getUniqueID(), OLD_NICK), OwnerNames.server(GHOST, "Ghost")};
+        })));
+        s.add(pause(300));
+        s.add(check("owner nick, server: machine replaced OldNick with the current nick; lookup by UUID, unknown UUID keeps its nick", () -> {
+            String me = Minecraft.getMinecraft().player.getName();
+            String[] n = namesNow;
+            log("owner nick: server pattern " + (n == null ? "?" : n[0] + ", lookup " + n[1] + ", unknown " + n[2]) + ", player " + me);
+            return n != null && me.equals(n[0]) && me.equals(n[1]) && "Ghost".equals(n[2]);
+        }));
+        s.add(check("owner nick, client: machine came with the current nick, window shows it", () -> {
+            Minecraft mc = Minecraft.getMinecraft();
+            BlockPos p = machinePos;
+            net.minecraft.tileentity.TileEntity t = p != null ? mc.world.getTileEntity(p) : null;
+            if (!(t instanceof TileReplicator)) {
+                return false;
+            }
+            TileReplicator m = (TileReplicator) t;
+            log("owner nick: client pattern stored " + ItemBloodSample.getOwnerName(m.getPattern()) + ", shown " + m.getPatternName()
+                    + ", operator " + m.getOwnerName());
+            String me = mc.player.getName();
+            return me.equals(ItemBloodSample.getOwnerName(m.getPattern())) && me.equals(m.getPatternName()) && me.equals(m.getOwnerName());
+        }));
+        s.add(check("owner nick, item: sample taken as OldNick shows the current nick in its name and tooltip", () -> {
+            Minecraft mc = Minecraft.getMinecraft();
+            ItemStack old = ((ItemBloodSample) MRContent.bloodSample).create(mc.player);
+            ItemBloodSample.setOwnerName(old, OLD_NICK);
+            String name = old.getDisplayName();
+            List<String> tip = old.getTooltip(mc.player, net.minecraft.client.util.ITooltipFlag.TooltipFlags.NORMAL);
+            String all = String.join(" | ", tip);
+            log("owner nick: sample name '" + name + "', tooltip " + all);
+            String me = mc.player.getName();
+            return name.contains(me) && !name.contains(OLD_NICK) && all.contains(me) && !all.contains(OLD_NICK);
+        }));
+        s.add(check("owner nick, client: owner not online — nick sent by the server, else the stored one", () -> {
+            UUID away = UUID.randomUUID(); // каждый прогон новый: клиент его ещё не знает
+            String before = OwnerNames.display(away, "Ghost");
+            OwnerNames.learn(away, "NewGhost");
+            String after = OwnerNames.display(away, "Ghost");
+            log("owner nick: unknown UUID " + before + ", after the server sent a nick " + after);
+            return "Ghost".equals(before) && "NewGhost".equals(after);
+        }));
     }
 
     /** Шаги 1–2: клавиша HUD с другими шлемами, у которых есть HUD IC2 (нано, солнечные Advanced Solar Panels…), — если есть. */
@@ -1913,6 +1997,9 @@ public final class HudTest {
     public static void onRenderTick(TickEvent.RenderTickEvent event) {
         if (event.phase == TickEvent.Phase.START) {
             HudPerf.frame();
+            long t = System.nanoTime();
+            calmFrames = lastFrameNs > 0 && t - lastFrameNs < 50_000_000L ? calmFrames + 1 : 0;
+            lastFrameNs = t;
         } else if (tracked != null && steps != null) {
             TRACK.add((float) tracked.getAsDouble());
         }
