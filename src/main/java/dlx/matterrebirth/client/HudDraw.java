@@ -22,21 +22,108 @@ public final class HudDraw {
     private HudDraw() {
     }
 
+    // --- пачка: фигуры подряд одним вызовом отрисовки (проход оптимизации после 6д-3, шаг 4г) ---
+
+    private static final net.minecraft.client.renderer.WorldVertexBufferUploader UPLOADER = new net.minecraft.client.renderer.WorldVertexBufferUploader();
+    private static BufferBuilder batch;
+    private static boolean batching;
+    /** Вершины текущей фигуры в режиме пачки: x, y, цвет. */
+    private static float[] sx = new float[256];
+    private static float[] sy = new float[256];
+    private static int[] sc = new int[256];
+    private static int sn;
+    private static int smode;
+
+    /**
+     * Начать пачку: fillRounded, ring, arc и line до batchEnd копятся и рисуются одним вызовом (на списке из 33 карточек
+     * это сотни вызовов в кадр). Порядок наложения внутри пачки сохраняется; текстуры, текст и прочие фигуры между
+     * ними рисовать нельзя — они легли бы под пачку (glow, radial, polyline сами сбрасывают пачку перед собой).
+     */
+    public static void batchBegin() {
+        if (batching) {
+            return;
+        }
+        if (batch == null) {
+            batch = new BufferBuilder(1 << 18); // 1 МБ: 33 карточки — около 600 КБ вершин
+        }
+        batch.begin(GL11.GL_TRIANGLES, DefaultVertexFormats.POSITION_COLOR);
+        batching = true;
+    }
+
+    /** Нарисовать накопленное и закончить пачку (текстуры остаются выключенными). */
+    public static void batchEnd() {
+        if (!batching) {
+            return;
+        }
+        batching = false;
+        batch.finishDrawing();
+        if (batch.getVertexCount() > 0) {
+            GlStateManager.disableTexture2D();
+            UPLOADER.draw(batch); // draw сам очищает буфер
+        } else {
+            batch.reset();
+        }
+    }
+
+    private static void shapeBegin(int mode) {
+        if (batching) {
+            smode = mode;
+            sn = 0;
+        } else {
+            Tessellator.getInstance().getBuffer().begin(mode, DefaultVertexFormats.POSITION_COLOR);
+        }
+    }
+
+    private static void shapeVertex(float x, float y, int argb) {
+        if (!batching) {
+            vertex(Tessellator.getInstance().getBuffer(), x, y, argb);
+            return;
+        }
+        if (sn == sx.length) {
+            sx = java.util.Arrays.copyOf(sx, sn * 2);
+            sy = java.util.Arrays.copyOf(sy, sn * 2);
+            sc = java.util.Arrays.copyOf(sc, sn * 2);
+        }
+        sx[sn] = x;
+        sy[sn] = y;
+        sc[sn] = argb;
+        sn++;
+    }
+
+    private static void shapeEnd() {
+        if (!batching) {
+            Tessellator.getInstance().draw();
+            return;
+        }
+        // веер и полоса — в отдельные треугольники (отсечение граней выключено, обход не важен)
+        for (int i = 0; i + 2 < sn; i++) {
+            if (smode == GL11.GL_TRIANGLE_FAN) {
+                tri(0, i + 1, i + 2);
+            } else {
+                tri(i, i + 1, i + 2);
+            }
+        }
+    }
+
+    private static void tri(int a, int b, int c) {
+        vertex(batch, sx[a], sy[a], sc[a]);
+        vertex(batch, sx[b], sy[b], sc[b]);
+        vertex(batch, sx[c], sy[c], sc[c]);
+    }
+
     /** Скруглённый прямоугольник с вертикальным градиентом от top (сверху) к bottom (снизу). */
     public static void fillRounded(float x, float y, float w, float h, float r, int top, int bottom) {
         if (w <= 0 || h <= 0) {
             return;
         }
         float[] p = path(x, y, w, h, r);
-        Tessellator t = Tessellator.getInstance();
-        BufferBuilder b = t.getBuffer();
-        b.begin(GL11.GL_TRIANGLE_FAN, DefaultVertexFormats.POSITION_COLOR);
-        vertex(b, x + w / 2, y + h / 2, lerp(top, bottom, 0.5F));
+        shapeBegin(GL11.GL_TRIANGLE_FAN);
+        shapeVertex(x + w / 2, y + h / 2, top == bottom ? top : lerp(top, bottom, 0.5F));
         for (int i = 0; i <= p.length; i += 2) {
             int k = i % p.length; // замкнуть веер первой точкой
-            vertex(b, p[k], p[k + 1], lerp(top, bottom, (p[k + 1] - y) / h));
+            shapeVertex(p[k], p[k + 1], top == bottom ? top : lerp(top, bottom, (p[k + 1] - y) / h));
         }
-        t.draw();
+        shapeEnd();
     }
 
     /** Рамка толщиной width по внутреннему краю скруглённого прямоугольника. */
@@ -46,15 +133,13 @@ public final class HudDraw {
         }
         float[] out = path(x, y, w, h, r);
         float[] in = path(x + width, y + width, Math.max(0, w - 2 * width), Math.max(0, h - 2 * width), Math.max(0, r - width));
-        Tessellator t = Tessellator.getInstance();
-        BufferBuilder b = t.getBuffer();
-        b.begin(GL11.GL_TRIANGLE_STRIP, DefaultVertexFormats.POSITION_COLOR);
+        shapeBegin(GL11.GL_TRIANGLE_STRIP);
         for (int i = 0; i <= out.length; i += 2) {
             int k = i % out.length;
-            vertex(b, in[k], in[k + 1], color); // внутренняя первой: треугольники того же обхода, что и веер
-            vertex(b, out[k], out[k + 1], color);
+            shapeVertex(in[k], in[k + 1], color); // внутренняя первой: треугольники того же обхода, что и веер
+            shapeVertex(out[k], out[k + 1], color);
         }
-        t.draw();
+        shapeEnd();
     }
 
     /**
@@ -68,17 +153,15 @@ public final class HudDraw {
         int n = Math.max(2, (int) Math.ceil((to - from) * 64));
         float in = Math.max(0, r - width / 2);
         float out = r + width / 2;
-        Tessellator t = Tessellator.getInstance();
-        BufferBuilder b = t.getBuffer();
-        b.begin(GL11.GL_TRIANGLE_STRIP, DefaultVertexFormats.POSITION_COLOR);
+        shapeBegin(GL11.GL_TRIANGLE_STRIP);
         for (int i = 0; i <= n; i++) {
             double a = 2 * Math.PI * (from + (to - from) * i / n) - Math.PI / 2;
             float c = (float) Math.cos(a);
             float s = (float) Math.sin(a);
-            vertex(b, cx + c * in, cy + s * in, color);
-            vertex(b, cx + c * out, cy + s * out, color);
+            shapeVertex(cx + c * in, cy + s * in, color);
+            shapeVertex(cx + c * out, cy + s * out, color);
         }
-        t.draw();
+        shapeEnd();
     }
 
     /**
@@ -89,6 +172,7 @@ public final class HudDraw {
         if (outer <= 0) {
             return;
         }
+        batchEnd();
         int n = 48;
         Tessellator t = Tessellator.getInstance();
         BufferBuilder b = t.getBuffer();
@@ -122,6 +206,7 @@ public final class HudDraw {
         if (r <= 0 || alpha <= 0.004F) {
             return;
         }
+        batchEnd();
         GlStateManager.disableTexture2D();
         GlStateManager.disableAlpha();
         GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
@@ -162,14 +247,12 @@ public final class HudDraw {
         }
         float nx = -dy / len * width / 2;
         float ny = dx / len * width / 2;
-        Tessellator t = Tessellator.getInstance();
-        BufferBuilder b = t.getBuffer();
-        b.begin(GL11.GL_TRIANGLE_STRIP, DefaultVertexFormats.POSITION_COLOR);
-        vertex(b, x0 + nx, y0 + ny, color);
-        vertex(b, x0 - nx, y0 - ny, color);
-        vertex(b, x1 + nx, y1 + ny, color);
-        vertex(b, x1 - nx, y1 - ny, color);
-        t.draw();
+        shapeBegin(GL11.GL_TRIANGLE_STRIP);
+        shapeVertex(x0 + nx, y0 + ny, color);
+        shapeVertex(x0 - nx, y0 - ny, color);
+        shapeVertex(x1 + nx, y1 + ny, color);
+        shapeVertex(x1 - nx, y1 - ny, color);
+        shapeEnd();
     }
 
     /**
@@ -182,6 +265,7 @@ public final class HudDraw {
             return;
         }
         float h = width / 2;
+        batchEnd();
         Tessellator t = Tessellator.getInstance();
         BufferBuilder b = t.getBuffer();
         b.begin(GL11.GL_TRIANGLE_STRIP, DefaultVertexFormats.POSITION_COLOR);
@@ -220,17 +304,30 @@ public final class HudDraw {
         r = Math.max(0, Math.min(r, Math.min(w, h) / 2));
         float[] cx = {x + w - r, x + r, x + r, x + w - r};
         float[] cy = {y + r, y + r, y + h - r, y + h - r};
-        float[] start = {0, 270, 180, 90}; // градусы; на экране y вниз, поэтому убывание угла — против часовой
         float[] p = new float[4 * (SEG + 1) * 2];
         int n = 0;
         for (int c = 0; c < 4; c++) {
             for (int s = 0; s <= SEG; s++) {
-                double a = Math.toRadians(start[c] - 90.0 * s / SEG);
-                p[n++] = (float) (cx[c] + Math.cos(a) * r);
-                p[n++] = (float) (cy[c] + Math.sin(a) * r);
+                p[n++] = cx[c] + COS[c][s] * r;
+                p[n++] = cy[c] + SIN[c][s] * r;
             }
         }
         return p;
+    }
+
+    /** Углы скругления заранее: четверти от 0, 270, 180, 90° (на экране y вниз — убывание угла против часовой). */
+    private static final float[][] COS = new float[4][SEG + 1];
+    private static final float[][] SIN = new float[4][SEG + 1];
+
+    static {
+        int[] start = {0, 270, 180, 90};
+        for (int c = 0; c < 4; c++) {
+            for (int s = 0; s <= SEG; s++) {
+                double a = Math.toRadians(start[c] - 90.0 * s / SEG);
+                COS[c][s] = (float) Math.cos(a);
+                SIN[c][s] = (float) Math.sin(a);
+            }
+        }
     }
 
     private static void vertex(BufferBuilder b, float x, float y, int argb) {

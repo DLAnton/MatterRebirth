@@ -227,7 +227,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         drawScreen(te, partialTicks, deploy);
         float birth = te.getBirthFlash(partialTicks); // вспышка рождения: свет в камере, ореол колец ярче
         int ringRgb = glowColor(light, Shimmer.color(te.getWorld())); // 5л: этим же цветом — голограмма
-        if (MRConfig.CLIENT.ringGlow && light != BlockReplicator.Light.OFF) {
+        if (MRConfig.PERFORMANCE.ringGlow && light != BlockReplicator.Light.OFF) {
             drawGlow(ringRgb, deploy >= 0 ? ReplicatorDeploy.ringFlash(deploy) : 1 + 2 * birth);
         }
         if (!shadowPass()) { // голограмма и вспышка — свет, тени у них нет
@@ -246,7 +246,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
         if (dbg) {
             RenderDebug.time("solid", System.nanoTime() - t0);
-            RenderDebug.state(te, "rings", (MRConfig.CLIENT.ringGlow ? "glow " : "glow off in config, ") + light
+            RenderDebug.state(te, "rings", (MRConfig.PERFORMANCE.ringGlow ? "glow " : "glow off in config, ") + light
                     + (te.getLookRollback() ? " rollback shimmer" : ""));
             RenderDebug.state(te, "detail", (far ? "far (beyond " + detail + " blocks): plain cut, no beams"
                     : MRConfig.PERFORMANCE.ledPrint ? "full" : "led print off: plain cut")
@@ -271,8 +271,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         MRConfig.Performance pf = MRConfig.PERFORMANCE;
         RenderDebug.state(null, "config", "performance: cloneShadows " + pf.cloneShadows + ", laserProjectors " + pf.laserProjectors
                 + ", ledPrint " + pf.ledPrint + ", hologram " + pf.hologram + ", detailDistance " + pf.detailDistance + ", deployAnimation "
-                + pf.deployAnimation + "; client: ringGlow "
-                + MRConfig.CLIENT.ringGlow + ", debugClearGlass " + MRConfig.CLIENT.debugClearGlass);
+                + pf.deployAnimation + ", ringGlow " + pf.ringGlow + "; debug: debugClearGlass " + MRConfig.DEBUG.debugClearGlass);
         String lang = mc.getLanguageManager().getCurrentLanguage().getLanguageCode();
         if (lang.equals(langChecked)) {
             return;

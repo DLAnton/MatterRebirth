@@ -166,8 +166,10 @@ public final class NeuroPanel {
 
     static void text(FontRenderer fr, String s, float x, float y, int rgb, float a) {
         if (a >= 0.1F && !s.isEmpty()) { // у шрифта прозрачность ниже 4/255 считается непрозрачной
+            HudPerf.begin(HudPerf.TEXT);
             GlStateManager.enableTexture2D();
             fr.drawStringWithShadow(s, x, y, HudDraw.argb(rgb, a));
+            HudPerf.end(HudPerf.TEXT);
         }
     }
 

@@ -134,7 +134,7 @@ public class BlockReplicator extends Block implements IWrenchable {
         } else {
             return;
         }
-        int limit = MRConfig.GENERAL.maxReplicatorsPerPlayer;
+        int limit = MRConfig.BALANCE.maxReplicatorsPerPlayer;
         ReplicatorRegistry registry = ReplicatorRegistry.get(world);
         if (limit > 0) {
             if (!(placer instanceof EntityPlayer) || placer instanceof FakePlayer) {

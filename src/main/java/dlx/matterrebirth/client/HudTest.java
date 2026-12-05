@@ -42,7 +42,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
- * TODO(релиз): ОТЛАДКА — убрать перед выпуском (вместе с HudKey.simulate, NeuroPanel.debugCounts и debugClones, HelmetHud.debugState, NeuroScreen.last*).
+ * TODO(релиз): ОТЛАДКА — убрать перед выпуском (вместе с HudPerf и его вызовами в HelmetHud, CloneAlerts, NeuroScreen, WorldBlur, с HudKey.simulate, NeuroPanel.debugCounts и debugClones, HelmetHud.debugState, NeuroScreen.last*).
  * Автотест HUD шлема 6д-3 (Антон 02.12: «сделай тестирование автоматизированным… тестирование могло бы и скриншоты
  * делать… нужных, интересующих этапов»). /mrhud в одиночной игре сам надевает на игрока набор (квантовый нейрошлем с ночным
  * зрением, квантовые нагрудник с ранцем в режиме зависания, поножи, ботинки с разным зарядом, шахтёрский лазер и
@@ -189,6 +189,7 @@ public final class HudTest {
         steps = plan();
         index = 0;
         stepStart = runStart = Minecraft.getSystemTime();
+        HudPerf.startRun();
         ScaledResolution res = new ScaledResolution(mc);
         log("started: " + steps.size() + " steps, window " + mc.displayWidth + "x" + mc.displayHeight + ", GUI scale "
                 + res.getScaleFactor() + " (setting " + wasGui + "), column width " + HelmetHud.width(mc.fontRenderer)
@@ -302,6 +303,13 @@ public final class HudTest {
         log("FAIL " + what + " [" + HelmetHud.debugState() + ", mode " + mode() + ", " + CloneAlerts.debugState() + "]");
     }
 
+    /** Замер: ms миллисекунд без действий, потом строка «perf steady …» за это время (проход оптимизации). */
+    private static void steady(List<Step> s, String name, long ms) {
+        s.add(act("perf window reset", HudPerf::discard));
+        s.add(pause(ms));
+        s.add(act("perf " + name, () -> log("perf steady " + name + ": " + HudPerf.window("steady " + name))));
+    }
+
     /** Снимок: area — часть экрана (left/right — колонка HUD у своего края, full — весь экран). */
     private static Step shot(String name, String area) {
         Step st = act("shot " + name, () -> {
@@ -320,6 +328,8 @@ public final class HudTest {
                 }
                 ImageIO.write(img, "png", new File(dir, file));
                 log("shot " + file + ": " + HelmetHud.debugState() + ", mode " + mode() + ", GUI scale " + f + ", " + CloneAlerts.debugState());
+                // время кадра с прошлого снимка, мс среднее/худшее (процессор; gpu — видеокарта), ×кадров
+                log("perf " + name + ": " + HudPerf.window(name));
             } catch (Exception e) {
                 fail("shot " + file + ": " + e);
             }
@@ -413,6 +423,7 @@ public final class HudTest {
         s.add(pause(700));
         s.add(check("basic: armor and strip in, no item", () -> at(HelmetHud.ARMOR_BLOCK, 1) && at(HelmetHud.STRIP_BLOCK, 1) && at(HelmetHud.ITEM_BLOCK, 0)));
         s.add(shot("basic", "left"));
+        steady(s, "basic HUD", 1500);
         s.add(counts(0, 1, 1, 0, 1, 2, 1));
         s.add(pause(400));
         s.add(shot("basic_trouble", "left"));
@@ -487,6 +498,7 @@ public final class HudTest {
         s.add(pause(600));
         s.add(check("full: item card in", () -> at(HelmetHud.ITEM_BLOCK, 1)));
         s.add(shot("full", "left"));
+        steady(s, "full HUD", 1500);
         s.add(act("main hand empty", () -> server(p -> hands(p, false, true))));
         s.add(pause(800));
         s.add(shot("full_offhand_only", "left"));
@@ -660,11 +672,20 @@ public final class HudTest {
                 && NeuroScreen.lastULen > 1500 && NeuroScreen.lastULen < 3000));
         s.add(act("unfold runs on", () -> NeuroScreen.debugU = -1));
         s.add(until("unfolded", NeuroScreen::unfolded, 4000));
+        steady(s, "fullscreen GUI 2, 33 clones", 2000);
         s.add(screenGui(wasGui));
         s.add(pause(300));
         s.add(check("fullscreen: 33 clones, list and summary panel", () -> NeuroScreen.isOpen() && NeuroScreen.lastCards == 33
                 && NeuroScreen.lastPanel == NeuroScreen.lastColumns > 1));
         s.add(shot("fullscreen", "full"));
+        s.add(check("header hint: width as drawn is known (right edge 7 from the frame)", () -> {
+            FontRenderer fr = Minecraft.getMinecraft().fontRenderer;
+            String hint = I18n.format("matterrebirth.fs.hint");
+            float drawn = HelmetHud.width(fr, hint, 1);
+            MatterRebirth.LOG.info("[MR-hud] header hint width: getStringWidth {}, drawn {}, unicode {}", fr.getStringWidth(hint), drawn,
+                    Minecraft.getMinecraft().isUnicode());
+            return HelmetHud.measured(hint);
+        }));
         for (int g : new int[]{2, 3, 4}) {
             s.add(screenGui(g));
             s.add(pause(400));
@@ -720,11 +741,15 @@ public final class HudTest {
         // шаг 4г: Esc — сворачивание в обратном порядке
         s.add(esc());
         s.add(check("Esc: folding back, screen still open", () -> NeuroScreen.isOpen() && !NeuroScreen.unfolded()));
-        s.add(pause(450));
+        s.add(pause(120));
         s.add(shot("fold_cards", "full"));
-        s.add(pause(550));
+        s.add(pause(150));
         s.add(shot("fold_row", "full"));
         s.add(until("folded back and closed", () -> !NeuroScreen.isOpen(), 3000));
+        s.add(check("Esc: folding took at most 0.6 s (unfold about 2.4 s)", () -> {
+            MatterRebirth.LOG.info("[MR-hud] fold took {} ms", NeuroScreen.lastCloseMs);
+            return NeuroScreen.lastCloseMs > 0 && NeuroScreen.lastCloseMs <= 600;
+        }));
         s.add(pause(700));
         s.add(check("Esc: closed, HUD back", () -> !NeuroScreen.isOpen() && mode() == HudModes.FULL && at(HelmetHud.ARMOR_BLOCK, 1)
                 && at(HelmetHud.STRIP_BLOCK, 1)));
@@ -754,6 +779,7 @@ public final class HudTest {
         s.add(pause(1400)); // нить дошла, разделы проросли (4в)
         s.add(check("losing health: details with Clone, UU-matter, Energy, Replicator", () -> "details".equals(NeuroScreen.lastPanelKind)
                 && sections("clone", "uu", "energy", "replicator")));
+        s.add(check("losing health without UU: only UU-matter stripe bright", () -> cause("uu")));
         s.add(shot("fullscreen_details_losing", "full"));
         // растущий
         s.add(act("select a growing clone", () -> screen().selectGroup(NeuroPanel.SLOT_GROW)));
@@ -761,12 +787,14 @@ public final class HudTest {
         s.add(pause(1400)); // нить дошла, разделы проросли (4в)
         s.add(check("growing: details with Growth first", () -> "details".equals(NeuroScreen.lastPanelKind)
                 && sections("growth", "uu", "energy", "replicator")));
+        s.add(check("growing: no trouble, all stripes bright", () -> cause("none")));
         s.add(shot("fullscreen_details_growing", "full"));
         // стоит: нужно UU — пояснение из подсказки окна машины
         s.add(act("select 'Need UU' (growing)", () -> screen().selectStatus(TileReplicator.Status.NEED_UU)));
         s.add(details("need UU", 2));
         s.add(pause(1400)); // нить дошла, разделы проросли (4в)
         s.add(check("need UU: Growth with the reason", () -> sections("growth", "uu", "energy", "replicator")));
+        s.add(check("need UU: only UU-matter stripe bright", () -> cause("uu")));
         s.add(shot("fullscreen_details_need_uu", "full"));
         // перегрузка: шаг роста против половины запаса и совет — в «Энергии»
         s.add(act("select 'Overload'", () -> screen().selectStatus(TileReplicator.Status.OVERLOAD)));
@@ -774,12 +802,21 @@ public final class HudTest {
         s.add(pause(1400)); // нить дошла, разделы проросли (4в)
         s.add(check("overload: details drawn (sections that fit)", () -> "details".equals(NeuroScreen.lastPanelKind)
                 && NeuroScreen.lastSections.startsWith(I18n.format("matterrebirth.fs.growth"))));
+        s.add(check("overload: only Energy stripe bright", () -> cause("energy")));
+        // «подайте на вход» — только если такой вход бывает: 16 ускорителей (сотни тысяч EU/t) — без него, 2048 — с ним
+        s.add(check("overload hint: input advice only when feasible", () -> {
+            String big = NeuroScreen.overloadHint(Math.round(TileReplicator.growEu(16)));
+            String small = NeuroScreen.overloadHint(2048);
+            log("fullscreen: overload hint 16 overclockers '" + big + "', 2048 EU/t '" + small + "'");
+            return big.equals(I18n.format("matterrebirth.fs.d.overload_hint")) && (small.contains("2 048") || small.contains("2,048"));
+        }));
         s.add(shot("fullscreen_details_overload", "full"));
         // погиб и нет связи
         s.add(act("select the dead clone", () -> screen().selectGroup(NeuroPanel.SLOT_DEAD)));
         s.add(details("dead", 4));
         s.add(pause(500));
         s.add(check("dead: Clone section with the reason", () -> sections("clone", "uu", "energy", "replicator")));
+        s.add(check("dead: only Clone stripe bright", () -> cause("clone")));
         s.add(shot("fullscreen_details_dead", "full"));
         s.add(act("select 'No link'", () -> screen().selectGroup(NeuroPanel.SLOT_NO_LINK)));
         s.add(pause(500));
@@ -866,6 +903,7 @@ public final class HudTest {
         s.add(pause(1300));
         s.add(check("thread on: all sections grown", () -> "on".equals(NeuroScreen.lastThread) && sections("clone", "uu", "energy", "replicator")));
         s.add(shot("thread_on", "full"));
+        steady(s, "thread on, details open", 1500);
         // другая карточка: старая ветка втягивается, по дорожке бежит волна нового цвета
         s.add(click("click a 'Growing' card", () -> screen().cardPoint(NeuroPanel.SLOT_GROW)));
         s.add(details("growing", 1));
@@ -957,6 +995,11 @@ public final class HudTest {
     }
 
     /** Разделы панели в последнем кадре — ровно эти (ключи fs.*). */
+    private static boolean cause(String want) {
+        log("fullscreen: cause " + NeuroScreen.lastCause);
+        return want.equals(NeuroScreen.lastCause);
+    }
+
     private static boolean sections(String... keys) {
         StringBuilder b = new StringBuilder();
         for (String k : keys) {
@@ -1220,6 +1263,13 @@ public final class HudTest {
     }
 
     @SubscribeEvent
+    public static void onRenderTick(TickEvent.RenderTickEvent event) {
+        if (event.phase == TickEvent.Phase.START) {
+            HudPerf.frame();
+        }
+    }
+
+    @SubscribeEvent
     public static void onTick(TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.START || steps == null) {
             return;
@@ -1282,6 +1332,7 @@ public final class HudTest {
                 p.setItemStackToSlot(EntityEquipmentSlot.OFFHAND, off);
             });
         }
+        log("perf total: " + HudPerf.total());
         log("finished: " + why + "; " + checks + " checks, " + failed + " failed, " + shotNo + " screenshots; equipment and settings restored");
         say("finished: " + why + "; " + checks + " checks, " + failed + " failed, " + shotNo + " screenshots");
     }

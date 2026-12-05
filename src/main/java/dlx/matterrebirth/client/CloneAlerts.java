@@ -349,6 +349,15 @@ public final class CloneAlerts {
         if (event.getType() != RenderGameOverlayEvent.ElementType.ALL) {
             return;
         }
+        HudPerf.begin(HudPerf.ALERTS);
+        try {
+            drawCards(event);
+        } finally {
+            HudPerf.end(HudPerf.ALERTS);
+        }
+    }
+
+    private static void drawCards(RenderGameOverlayEvent.Post event) {
         if (SHOWN.isEmpty()) {
             stackRect = null;
             return;

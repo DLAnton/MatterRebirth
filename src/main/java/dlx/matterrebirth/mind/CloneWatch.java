@@ -179,7 +179,7 @@ public final class CloneWatch {
             boolean linked = NeuroLink.linksMind(head);
             if (linked ? LINKED.add(id) : LINKED.remove(id)) {
                 // по журналу видно, почему пришла сводка: шлем сняли и надели (проверка Антона 17.11)
-                if (MRConfig.GENERAL.debugLog) {
+                if (MRConfig.DEBUG.debugLog) {
                     MatterRebirth.LOG.info("[MR-debug] neuro link of {}: {}", player.getName(), linked ? "on" : "off");
                 }
             }
@@ -255,7 +255,7 @@ public final class CloneWatch {
         }
         PANEL_SENT.put(id, list);
         MRNetwork.CHANNEL.sendTo(new CloneListMessage(list), player);
-        if (MRConfig.GENERAL.debugLog) {
+        if (MRConfig.DEBUG.debugLog) {
             // проценты роста меняются часто — в журнал только состав и состояния
             StringBuilder b = new StringBuilder().append(list.size()).append(" clone(s)");
             for (CloneListMessage.Entry e : list) {
@@ -411,7 +411,7 @@ public final class CloneWatch {
     }
 
     private static void debugPanel(EntityPlayerMP player, String text) {
-        if (MRConfig.GENERAL.debugLog) {
+        if (MRConfig.DEBUG.debugLog) {
             MatterRebirth.LOG.info("[MR-debug] neuro panel of {}: {}", player.getName(), text);
         }
     }
@@ -571,7 +571,7 @@ public final class CloneWatch {
         }
 
         private static void debug(TileReplicator machine, String what) {
-            if (MRConfig.GENERAL.debugLog) {
+            if (MRConfig.DEBUG.debugLog) {
                 BlockPos pos = machine.getPos();
                 MatterRebirth.LOG.info("[MR-debug {} {} {}] {}", pos.getX(), pos.getY(), pos.getZ(), what);
             }

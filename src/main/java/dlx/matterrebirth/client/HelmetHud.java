@@ -32,7 +32,9 @@ import org.lwjgl.opengl.GL11;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 6д-3, общий HUD шлема (Антон 30.11 и 01.12; концепт stage6d3/hud_unified_*.png, mini_fixed.png): наш облик вместо HUD
@@ -177,6 +179,15 @@ public final class HelmetHud {
         if (event.getType() != RenderGameOverlayEvent.ElementType.ALL) {
             return;
         }
+        HudPerf.begin(HudPerf.HUD);
+        try {
+            drawHud(event);
+        } finally {
+            HudPerf.end(HudPerf.HUD);
+        }
+    }
+
+    private static void drawHud(RenderGameOverlayEvent.Post event) {
         Minecraft mc = Minecraft.getMinecraft();
         EntityPlayerSP player = mc.player;
         if (player == null || mc.world == null) {
@@ -549,7 +560,7 @@ public final class HelmetHud {
         if ((parts & LABEL) != 0) {
             String title = I18n.format("matterrebirth.panel.title");
             int lx = Math.round(x0 + 6);
-            int ly = Math.round(y0 + 4);
+            int ly = stripTitleY(mc, y0);
             NeuroPanel.text(fr, title, lx, ly, WHITE, a);
             if (f > 0) { // заливка слева направо: та же надпись цветом нейросвязи, отсечённая по доле f
                 float tw = fr.getStringWidth(title) + 1;
@@ -626,8 +637,9 @@ public final class HelmetHud {
 
     /** Счётчик места: плашка в правом нижнем углу ядра, как число у стопки предметов, поверх кольца и свечения. */
     private static void counter(Minecraft mc, FontRenderer fr, String t, float right, float bottom, int col, boolean empty, float s, float a) {
-        float tw = fr.getStringWidth(t) * s;
-        float th = 7 * s;
+        float tw = width(fr, t, s);
+        float top = capTop(mc, s);
+        float th = 7 * s - top; // высота цифр
         float bw = tw + 2.5F;
         float bh = th + 1.5F;
         float bx = right - bw;
@@ -635,7 +647,7 @@ public final class HelmetHud {
         GlStateManager.disableTexture2D();
         HudDraw.fillRounded(bx, by, bw, bh, Math.min(bh / 2, 2.5F), HudDraw.argb(0x0E0C16, 0.92F * a), HudDraw.argb(0x0E0C16, 0.92F * a));
         HudDraw.ring(bx, by, bw, bh, Math.min(bh / 2, 2.5F), 0.5F, HudDraw.argb(col, (empty ? 60 : 200) / 255F * a));
-        smallText(mc, fr, t, bx + 1.25F, by + 0.75F, empty ? DIM : WHITE, s, a, false);
+        smallText(mc, fr, t, bx + 1.25F, by + 0.75F - top, empty ? DIM : WHITE, s, a, false);
     }
 
     // --- предмет в руках ---
@@ -717,8 +729,56 @@ public final class HelmetHud {
      * буквы не расплывались, и не мельче одного; при масштабе интерфейса 2 он равен обычному.
      */
     static float smallScale(Minecraft mc) {
-        int f = new ScaledResolution(mc).getScaleFactor();
+        int f = guiFactor(mc);
         return Math.max(1, Math.round(0.75F * f)) / (float) f;
+    }
+
+    /**
+     * Середина строки ниже её y при масштабе s — между серединами заглавных и строчных букв: по ней выравниваются значки,
+     * ядра и черты рядом с текстом. Шрифт Юникода (его включает и русский язык) рисует буквы ниже обычного: заглавные с 2
+     * до 7, строчные с 3 до 7; обычный — заглавные с 0 до 7, строчные с 2 до 7 (замер снимков /mrhud 05.12).
+     */
+    static float textMid(Minecraft mc, float s) {
+        return (mc.isUnicode() ? 4.75F : 4) * s;
+    }
+
+    /** Верх заглавных букв ниже y строки при масштабе s (низ у обоих шрифтов — 7·s), см. textMid. */
+    static float capTop(Minecraft mc, float s) {
+        return (mc.isUnicode() ? 2 : 0) * s;
+    }
+
+    /** y надписи «Нейросвязь» в строке с верхом y0: середина строки — на середине стекла, как у ядер. */
+    static int stripTitleY(Minecraft mc, float y0) {
+        return Math.round(y0 + STRIP_H / 2F - textMid(mc, 1));
+    }
+
+    /** y, привязанный к экранным пикселям (как в smallText): буквы не расплываются. */
+    static float snap(Minecraft mc, float y) {
+        int f = guiFactor(mc);
+        return Math.round(y * f) / (float) f;
+    }
+
+    /**
+     * Ширины строк, какими их на самом деле нарисовал шрифт. getStringWidth у шрифта Юникода (русский язык) считает
+     * буквы чуть уже, чем рисует: длинная подсказка в шапке доставала до рамки (Антон 05.12). Справа выравниваем по
+     * замеру: строка один раз нарисована — ширина известна; до этого — по getStringWidth.
+     */
+    private static final Map<String, Integer> WIDTHS = new LinkedHashMap<String, Integer>(256, 0.75F, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Integer> eldest) {
+            return size() > 2048; // давно не рисованные; строка, что рисуется каждый кадр, не теряется (замена целиком давала скачки)
+        }
+    };
+
+    /** Ширина строки t в масштабе s, как её рисует smallText. */
+    static float width(FontRenderer fr, String t, float s) {
+        Integer w = WIDTHS.get(t);
+        return (w != null ? w : fr.getStringWidth(t)) * s;
+    }
+
+    /** Для автотеста: строка уже нарисована и её ширина замерена. */
+    static boolean measured(String t) {
+        return WIDTHS.containsKey(t);
     }
 
     /** Текст в масштабе s, привязанный к экранным пикселям. */
@@ -726,13 +786,37 @@ public final class HelmetHud {
         if (a < 0.1F || t.isEmpty()) {
             return;
         }
-        int f = new ScaledResolution(mc).getScaleFactor();
+        int f = guiFactor(mc);
+        HudPerf.begin(HudPerf.TEXT);
         GlStateManager.enableTexture2D();
         GlStateManager.pushMatrix();
         GlStateManager.translate(Math.round(x * f) / (float) f, Math.round(y * f) / (float) f, 0);
         GlStateManager.scale(s, s, 1);
-        fr.drawString(t, 0, 0, HudDraw.argb(rgb, a), shadow);
+        int end = fr.drawString(t, 0, 0, HudDraw.argb(rgb, a), shadow);
+        if (!shadow) { // с тенью конец строки дальше на пиксель тени
+            WIDTHS.put(t, end);
+        }
         GlStateManager.popMatrix();
+        HudPerf.end(HudPerf.TEXT);
+    }
+
+    private static int gfW = -1, gfH, gfScale, gfFactor;
+    private static boolean gfUnicode;
+
+    /** Масштаб интерфейса, как у ScaledResolution, без нового объекта на каждую строку (их сотни в кадр). */
+    static int guiFactor(Minecraft mc) {
+        boolean uni = mc.isUnicode();
+        if (mc.displayWidth != gfW || mc.displayHeight != gfH || mc.gameSettings.guiScale != gfScale || uni != gfUnicode) {
+            gfW = mc.displayWidth;
+            gfH = mc.displayHeight;
+            gfScale = mc.gameSettings.guiScale;
+            if (uni != gfUnicode) {
+                WIDTHS.clear(); // другой шрифт — другие ширины
+            }
+            gfUnicode = uni;
+            gfFactor = new ScaledResolution(mc).getScaleFactor();
+        }
+        return gfFactor;
     }
 
     private static void begin2d() {

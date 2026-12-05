@@ -26,7 +26,7 @@ final class RenderDebug {
     }
 
     static boolean on() {
-        return MRConfig.GENERAL.debugLog;
+        return MRConfig.DEBUG.debugLog;
     }
 
     /** Строка по ключу key (у каждой машины свой): только если текст сменился. */

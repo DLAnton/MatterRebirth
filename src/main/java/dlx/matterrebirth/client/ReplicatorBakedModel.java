@@ -41,7 +41,7 @@ public class ReplicatorBakedModel extends BakedModelWrapper<IBakedModel> {
         BlockRenderLayer layer = MinecraftForgeClient.getRenderLayer();
         boolean uu = state != null && state.getPropertyKeys().contains(BlockReplicator.UU) && state.getValue(BlockReplicator.UU);
         boolean translucent = layer == BlockRenderLayer.TRANSLUCENT;
-        boolean clear = MRConfig.CLIENT.debugClearGlass; // TODO(релиз): отладка, убрать
+        boolean clear = MRConfig.DEBUG.debugClearGlass; // TODO(релиз): отладка, убрать
         boolean deploy = state != null && state.getPropertyKeys().contains(BlockReplicator.DEPLOY) && state.getValue(BlockReplicator.DEPLOY);
         if (state != null && !deploy && state.getPropertyKeys().contains(BlockReplicator.DEPLOY)) {
             TileReplicator.openModelBuilds++; // 5и: чанк с обычной моделью собран (смена фазы развёртывания)

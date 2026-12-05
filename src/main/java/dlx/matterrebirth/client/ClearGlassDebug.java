@@ -20,21 +20,21 @@ import net.minecraftforge.fml.relauncher.SideOnly;
 public final class ClearGlassDebug {
 
     /** Значение настройки, с которым собраны чанки. */
-    private static boolean shown = MRConfig.CLIENT.debugClearGlass;
+    private static boolean shown = MRConfig.DEBUG.debugClearGlass;
 
     private ClearGlassDebug() {
     }
 
     @SubscribeEvent
     public static void onClientTick(TickEvent.ClientTickEvent event) {
-        if (event.phase != TickEvent.Phase.END || MRConfig.CLIENT.debugClearGlass == shown) {
+        if (event.phase != TickEvent.Phase.END || MRConfig.DEBUG.debugClearGlass == shown) {
             return;
         }
         Minecraft mc = Minecraft.getMinecraft();
         if (mc.world == null || mc.renderGlobal == null) {
             return; // в меню: мир при входе и так соберётся с новым значением
         }
-        shown = MRConfig.CLIENT.debugClearGlass;
+        shown = MRConfig.DEBUG.debugClearGlass;
         mc.renderGlobal.loadRenderers();
     }
 }

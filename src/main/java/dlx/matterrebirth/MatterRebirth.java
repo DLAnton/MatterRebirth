@@ -19,7 +19,7 @@ import org.apache.logging.log4j.Logger;
  * Итоговый концепт утверждён 05.11.2026.
  */
 @Mod(modid = MatterRebirth.MOD_ID, name = MatterRebirth.MOD_NAME, version = MatterRebirth.VERSION,
-        dependencies = MatterRebirth.DEPENDENCIES)
+        dependencies = MatterRebirth.DEPENDENCIES, guiFactory = "dlx.matterrebirth.client.ConfigGuiFactory")
 public class MatterRebirth {
 
     public static final String MOD_ID = "matterrebirth";
@@ -41,6 +41,7 @@ public class MatterRebirth {
     @Mod.EventHandler
     public void preInit(FMLPreInitializationEvent event) {
         cofhLoaded = Loader.isModLoaded("cofhcore");
+        dlx.matterrebirth.init.MRConfig.dropStale();
         proxy.preInit(event);
     }
 

@@ -39,6 +39,15 @@ final class WorldBlur {
         if (k <= 0.004F || !available()) {
             return;
         }
+        HudPerf.begin(HudPerf.BLUR);
+        try {
+            blur(mc, k);
+        } finally {
+            HudPerf.end(HudPerf.BLUR);
+        }
+    }
+
+    private static void blur(Minecraft mc, float k) {
         Framebuffer main = mc.getFramebuffer();
         // размытие — про мир, не про интерфейс: от размера окна (в раскадровке около 14 пикселей при ширине 2560)
         int steps = main.framebufferWidth >= 1600 ? 3 : 2;

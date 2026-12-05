@@ -34,6 +34,6 @@ public final class BloodPatterns {
 
     /** Цена шаблона в UU (она же цена копии образца в репликаторе IC2). */
     public static double uuValue() {
-        return MRConfig.GENERAL.bloodSampleUu * UNITS_PER_MB;
+        return MRConfig.BALANCE.bloodSampleUu * UNITS_PER_MB;
     }
 }

@@ -558,8 +558,10 @@ public class GuiReplicator extends GuiContainer {
                         Math.round(TileReplicator.growEu(container.getGrowEu(), container.getTile().overclockers())));
             case OVERLOAD:
                 long grow = Math.round(TileReplicator.growEu(container.getGrowEu(), container.getTile().overclockers()));
-                return I18n.format("gui.matterrebirth.replicator.overload_tip", grow, container.getCapacity() / 2,
-                        container.getHoldEu(), grow);
+                // «подайте на вход» — только если такой вход бывает (до 8192 EU/t, как в «Нейросвязи»; Антон 05.12)
+                return grow <= 8192
+                        ? I18n.format("gui.matterrebirth.replicator.overload_tip", grow, container.getCapacity() / 2, container.getHoldEu(), grow)
+                        : I18n.format("gui.matterrebirth.replicator.overload_tip_no_input", grow, container.getCapacity() / 2, container.getHoldEu());
             case ROLLBACK:
                 return I18n.format("gui.matterrebirth.replicator.rollback_tip");
             case PAUSED:

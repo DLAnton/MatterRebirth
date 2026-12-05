@@ -2,6 +2,8 @@ package dlx.matterrebirth.init;
 
 import dlx.matterrebirth.MatterRebirth;
 import net.minecraftforge.common.config.Config;
+import net.minecraftforge.common.config.ConfigCategory;
+import net.minecraftforge.common.config.Configuration;
 import net.minecraftforge.common.config.ConfigManager;
 import net.minecraftforge.fml.client.event.ConfigChangedEvent;
 import net.minecraftforge.fml.common.Mod;
@@ -24,6 +26,7 @@ public class MRConfig {
     @Config.LangKey("matterrebirth.config.balance")
     public static final Balance BALANCE = new Balance();
 
+    // в игре — «HUD» (Антон 05.12: раздел только про HUD шлема); имя «client» в файле прежнее, чтобы значения не терялись
     @Config.Name("client")
     @Config.LangKey("matterrebirth.config.client")
     public static final Client CLIENT = new Client();
@@ -32,6 +35,10 @@ public class MRConfig {
     @Config.Name("performance")
     @Config.LangKey("matterrebirth.config.performance")
     public static final Performance PERFORMANCE = new Performance();
+
+    @Config.Name("debug")
+    @Config.LangKey("matterrebirth.config.debug")
+    public static final Debug DEBUG = new Debug();
 
     public static class Performance {
 
@@ -72,15 +79,16 @@ public class MRConfig {
         @Config.LangKey("matterrebirth.config.performance.deployAnimation")
         @Config.Comment("When the clone replicator is assembled, it unfolds for 6 seconds: slats fold into the casing and uncover the glass, contacts and lamps light up. Off: the machine appears assembled at once.")
         public boolean deployAnimation = true;
+
+        // ореол колец рисует отрисовщик машины; с шейдерами может выглядеть иначе — тогда выключить (Антон 08.11);
+        // из «Внешнего вида» в «Производительность» (Антон 05.12)
+        @Config.Name("ringGlow")
+        @Config.LangKey("matterrebirth.config.performance.ringGlow")
+        @Config.Comment("Soft colored glow around the clone replicator's floor and emitter rings. Turn it off if it looks wrong with a shader pack; the rings keep their color.")
+        public boolean ringGlow = true;
     }
 
     public static class Client {
-
-        // ореол колец рисует отрисовщик машины; с шейдерами может выглядеть иначе — тогда выключить (Антон 08.11)
-        @Config.Name("ringGlow")
-        @Config.LangKey("matterrebirth.config.client.ringGlow")
-        @Config.Comment("Soft colored glow around the clone replicator's floor and emitter rings. Turn it off if it looks wrong with a shader pack; the rings keep their color.")
-        public boolean ringGlow = true;
 
         // 6д-3 общий HUD шлема (Антон 30.11): выкл. — IC2 рисует свой HUD, наша строка «Нейросвязь» отдельно
         @Config.Name("unifiedHud")
@@ -140,12 +148,6 @@ public class MRConfig {
         @Config.Comment("How long to hold the HUD key (in the quantum neural helmet) to open the full-screen Neural Link, seconds. A press shorter than 0.3 s switches the HUD mode as before.")
         @Config.RangeDouble(min = 0.5, max = 2)
         public double fullscreenHold = 1.0;
-
-        // TODO(релиз): ОТЛАДКА — убрать перед выпуском (просьба Антона 21.11: на время проверок клона). Стекло и UU камеры не рисуются
-        @Config.Name("debugClearGlass")
-        @Config.LangKey("matterrebirth.config.client.debugClearGlass")
-        @Config.Comment("DEBUG, will be removed before release: the clone replicator chamber is drawn without glass and UU-matter, so the clone is seen clearly.")
-        public boolean debugClearGlass = false;
     }
 
     public enum HudSide { LEFT, RIGHT }
@@ -156,35 +158,33 @@ public class MRConfig {
 
     public static class General {
 
-        @Config.Name("maxReplicatorsPerPlayer")
-        @Config.LangKey("matterrebirth.config.general.maxReplicatorsPerPlayer")
-        @Config.Comment("Maximum clone replicators per player (each keeps its chunk loaded). 0 = no limit.")
-        @Config.RangeInt(min = 0, max = 1000)
-        public int maxReplicatorsPerPlayer = 0;
-
         @Config.Name("soulboundEnchantments")
         @Config.LangKey("matterrebirth.config.general.soulboundEnchantments")
         @Config.Comment("Enchantment ids that keep an item with the player on clone transfer.")
         public String[] soulboundEnchantments = {"cofhcore:soulbound"};
+    }
 
-        @Config.Name("bloodSampleUu")
-        @Config.LangKey("matterrebirth.config.general.bloodSampleUu")
-        @Config.Comment("UU-matter value of a blood sample pattern, in mB. The IC2 Scanner needs it, and the IC2 Replicator charges it for a copy of the sample.")
-        @Config.RangeInt(min = 1, max = 1000)
-        public int bloodSampleUu = 10;
+    /** Отладка — отдельной группой (Антон 05.12). */
+    public static class Debug {
+
+        // отладочный лог для проверок (Антон 14.11): машина пишет в лог игры, что с ней происходит; Claude читает лог
+        @Config.Name("debugLog")
+        @Config.LangKey("matterrebirth.config.debug.debugLog")
+        @Config.Comment("Write what clone replicators do to the game log: state changes, stages, rollback, returned UU-matter, decay, buttons, alarms. Lines start with [MR-debug]. The client also writes [MR-render] lines: what is drawn for the clone, projectors (modes, jerks, beams through the body), the small screen, window layout, draw time. Off for normal play.")
+        public boolean debugLog = false;
 
         // TODO(релиз): ОТЛАДКА — убрать перед выпуском (просьба Антона 07.11). Ускоряет репликатор для проверок отката и т.п.
         @Config.Name("debugReplicatorSpeed")
-        @Config.LangKey("matterrebirth.config.general.debugReplicatorSpeed")
+        @Config.LangKey("matterrebirth.config.debug.debugReplicatorSpeed")
         @Config.Comment("DEBUG, will be removed before release: replicator runs this many of its own ticks per game tick (growth, keeping, rollback). 1 = normal.")
         @Config.RangeInt(min = 1, max = 100)
         public int debugReplicatorSpeed = 1;
 
-        // отладочный лог для проверок (Антон 14.11): машина пишет в лог игры, что с ней происходит; Claude читает лог
-        @Config.Name("debugLog")
-        @Config.LangKey("matterrebirth.config.general.debugLog")
-        @Config.Comment("Write what clone replicators do to the game log: state changes, stages, rollback, returned UU-matter, decay, buttons, alarms. Lines start with [MR-debug]. The client also writes [MR-render] lines: what is drawn for the clone, projectors (modes, jerks, beams through the body), the small screen, window layout, draw time. Off for normal play.")
-        public boolean debugLog = false;
+        // TODO(релиз): ОТЛАДКА — убрать перед выпуском (просьба Антона 21.11: на время проверок клона). Стекло и UU камеры не рисуются
+        @Config.Name("debugClearGlass")
+        @Config.LangKey("matterrebirth.config.debug.debugClearGlass")
+        @Config.Comment("DEBUG, will be removed before release: the clone replicator chamber is drawn without glass and UU-matter, so the clone is seen clearly.")
+        public boolean debugClearGlass = false;
     }
 
     /**
@@ -193,6 +193,13 @@ public class MRConfig {
      * 20 / 15 / 15 / 15 / 25 / 10 % (нервы, сосуды, органы, скелет, мышцы, кожа).
      */
     public static class Balance {
+
+        // в «Балансе», а не в «Общих» (Антон 05.12); проверяется при сборке машины, уже собранные не трогает
+        @Config.Name("maxReplicatorsPerPlayer")
+        @Config.LangKey("matterrebirth.config.balance.maxReplicatorsPerPlayer")
+        @Config.Comment("Maximum clone replicators per player (each keeps its chunk loaded). 0 = no limit. Checked when a replicator is assembled; machines already built stay.")
+        @Config.RangeInt(min = 0, max = 1000)
+        public int maxReplicatorsPerPlayer = 0;
 
         @Config.Name("cloneUu")
         @Config.LangKey("matterrebirth.config.balance.cloneUu")
@@ -235,6 +242,81 @@ public class MRConfig {
         @Config.RangeInt(min = 1, max = 1000)
         @Config.RequiresWorldRestart
         public int lifeUuPerDay = 24;
+
+        // в «Балансе», а не в «Общих» (Антон 05.12); действует сразу, без перезахода
+        @Config.Name("bloodSampleUu")
+        @Config.LangKey("matterrebirth.config.balance.bloodSampleUu")
+        @Config.Comment("UU-matter value of a blood sample pattern, in mB. The IC2 Scanner needs it, and the IC2 Replicator charges it for a copy of the sample.")
+        @Config.RangeInt(min = 1, max = 1000)
+        public int bloodSampleUu = 10;
+    }
+
+    /**
+     * Убрать из файла настроек строки, которых в моде больше нет (05.12, Антон: в «Внешнем виде» висели laserProjectors и
+     * debugCloneShadows без перевода — их давно перенесли в «Производительность», а старые строки Forge сам не удаляет
+     * и показывает в окне настроек, хотя они ничего не меняют). Только в своём файле и только неизвестные имена.
+     */
+    public static void dropStale() {
+        try {
+            java.lang.reflect.Field f = ConfigManager.class.getDeclaredField("CONFIGS");
+            f.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            java.util.Map<String, Configuration> all = (java.util.Map<String, Configuration>) f.get(null);
+            Configuration cfg = null;
+            for (Configuration c : all.values()) {
+                if (c.getConfigFile() != null && (MatterRebirth.MOD_ID + ".cfg").equals(c.getConfigFile().getName())) {
+                    cfg = c;
+                }
+            }
+            if (cfg == null) {
+                return;
+            }
+            // перенесённые настройки: значение игрока — на новое место (05.12: отладка — в свою группу)
+            String[][] moved = {{"general", "debugLog", "debug"}, {"general", "debugReplicatorSpeed", "debug"},
+                    {"client", "debugClearGlass", "debug"}, {"general", "bloodSampleUu", "balance"},
+                    {"client", "ringGlow", "performance"},
+                    {"general", "maxReplicatorsPerPlayer", "balance"}};
+            java.util.List<String> kept = new java.util.ArrayList<>();
+            for (String[] m : moved) {
+                String from = "general." + m[0];
+                String to = "general." + m[2];
+                if (cfg.hasCategory(from) && cfg.getCategory(from).containsKey(m[1]) && cfg.hasCategory(to)
+                        && cfg.getCategory(to).containsKey(m[1])) {
+                    cfg.getCategory(to).get(m[1]).set(cfg.getCategory(from).get(m[1]).getString());
+                    kept.add(m[1] + " = " + cfg.getCategory(from).get(m[1]).getString());
+                }
+            }
+            java.util.List<String> gone = new java.util.ArrayList<>();
+            for (java.lang.reflect.Field group : MRConfig.class.getFields()) {
+                Config.Name gn = group.getAnnotation(Config.Name.class);
+                if (gn == null) {
+                    continue;
+                }
+                String cat = "general." + gn.value(); // @Config кладёт группы внутрь категории general
+                if (!cfg.hasCategory(cat)) {
+                    continue;
+                }
+                java.util.Set<String> known = new java.util.HashSet<>();
+                for (java.lang.reflect.Field opt : group.getType().getFields()) {
+                    Config.Name on = opt.getAnnotation(Config.Name.class);
+                    known.add(on != null ? on.value() : opt.getName());
+                }
+                ConfigCategory c = cfg.getCategory(cat);
+                for (String key : new java.util.ArrayList<>(c.keySet())) {
+                    if (!known.contains(key)) {
+                        c.remove(key);
+                        gone.add(gn.value() + "." + key);
+                    }
+                }
+            }
+            if (!gone.isEmpty()) {
+                cfg.save();
+                MatterRebirth.LOG.info("Config: removed entries the mod no longer has: {}; moved with their values: {}", gone, kept);
+                ConfigManager.sync(MatterRebirth.MOD_ID, Config.Type.INSTANCE); // перенесённые значения — в поля
+            }
+        } catch (Throwable e) {
+            MatterRebirth.LOG.warn("Config: could not check for stale entries ({})", e.toString());
+        }
     }
 
     @Mod.EventBusSubscriber(modid = MatterRebirth.MOD_ID)

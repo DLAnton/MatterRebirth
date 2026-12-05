@@ -166,13 +166,13 @@ public final class TestRun {
         homeX = mc.player.posX;
         homeY = mc.player.posY;
         homeZ = mc.player.posZ;
-        wasLog = MRConfig.GENERAL.debugLog;
-        wasSpeed = MRConfig.GENERAL.debugReplicatorSpeed;
+        wasLog = MRConfig.DEBUG.debugLog;
+        wasSpeed = MRConfig.DEBUG.debugReplicatorSpeed;
         wasLed = MRConfig.PERFORMANCE.ledPrint;
         wasLasers = MRConfig.PERFORMANCE.laserProjectors;
         wasShadows = MRConfig.PERFORMANCE.cloneShadows;
-        MRConfig.GENERAL.debugLog = true;
-        MRConfig.GENERAL.debugReplicatorSpeed = speed;
+        MRConfig.DEBUG.debugLog = true;
+        MRConfig.DEBUG.debugReplicatorSpeed = speed;
         steps = plan();
         index = 0;
         holding = false;
@@ -452,9 +452,9 @@ public final class TestRun {
         MRConfig.PERFORMANCE.ledPrint = wasLed;
         MRConfig.PERFORMANCE.laserProjectors = wasLasers;
         MRConfig.PERFORMANCE.cloneShadows = wasShadows;
-        MRConfig.GENERAL.debugReplicatorSpeed = wasSpeed;
+        MRConfig.DEBUG.debugReplicatorSpeed = wasSpeed;
         RenderDebug.always(machine(), "mrtest finished: " + why + "; config restored");
-        MRConfig.GENERAL.debugLog = wasLog;
+        MRConfig.DEBUG.debugLog = wasLog;
         say("finished: " + why);
     }
 }

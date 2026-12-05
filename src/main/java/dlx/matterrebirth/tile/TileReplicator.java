@@ -483,7 +483,7 @@ public class TileReplicator extends TileEntity implements ITickable {
         if (starveShown > 0) {
             starveShown--;
         }
-        int speed = Math.max(1, MRConfig.GENERAL.debugReplicatorSpeed);
+        int speed = Math.max(1, MRConfig.DEBUG.debugReplicatorSpeed);
         for (int i = 0; i < speed; i++) {
             topUpFromReserve();
             fillFromContainer(); // до роста: только что залитая капсула оплачивает стадию в этом же тике
@@ -965,7 +965,7 @@ public class TileReplicator extends TileEntity implements ITickable {
     private int debugLines;
 
     private void debug(String what) {
-        if (!MRConfig.GENERAL.debugLog || world == null) {
+        if (!MRConfig.DEBUG.debugLog || world == null) {
             return;
         }
         long time = world.getTotalWorldTime();
@@ -995,7 +995,7 @@ public class TileReplicator extends TileEntity implements ITickable {
 
     /** Раз в тик (сервер): если сменилось состояние, видимое состояние, стадия, флаги или облик — строка в лог. */
     private void debugState() {
-        if (!MRConfig.GENERAL.debugLog) {
+        if (!MRConfig.DEBUG.debugLog) {
             return;
         }
         Status shown = shownStatus();
@@ -1093,10 +1093,10 @@ public class TileReplicator extends TileEntity implements ITickable {
         }
         markSaveDirty();
         sync();
-        boolean was = MRConfig.GENERAL.debugLog;
-        MRConfig.GENERAL.debugLog = true;
+        boolean was = MRConfig.DEBUG.debugLog;
+        MRConfig.DEBUG.debugLog = true;
         debug("mrtest " + what + ": status " + status + (paused ? ", paused" : "") + " | " + debugDetails());
-        MRConfig.GENERAL.debugLog = was;
+        MRConfig.DEBUG.debugLog = was;
     }
 
     // --- рост ---
@@ -1463,7 +1463,7 @@ public class TileReplicator extends TileEntity implements ITickable {
         for (int i = stage + 1; i < STAGES; i++) {
             ticks += stageTicks[i];
         }
-        double speed = Math.pow(0.7, -overclockers()) * Math.max(1, MRConfig.GENERAL.debugReplicatorSpeed);
+        double speed = Math.pow(0.7, -overclockers()) * Math.max(1, MRConfig.DEBUG.debugReplicatorSpeed);
         return (int) Math.min(Integer.MAX_VALUE, Math.ceil(ticks / speed / 20 - EPS));
     }
 
@@ -1481,7 +1481,7 @@ public class TileReplicator extends TileEntity implements ITickable {
         if (s != Status.NEED_UU && s != Status.NO_POWER) {
             return -1;
         }
-        double speed = Math.max(1, MRConfig.GENERAL.debugReplicatorSpeed);
+        double speed = Math.max(1, MRConfig.DEBUG.debugReplicatorSpeed);
         return (int) Math.ceil(health / HEALTH_PER_TICK / speed / 20 - EPS);
     }
 
