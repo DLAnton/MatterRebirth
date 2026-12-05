@@ -1,6 +1,6 @@
 # Matter Rebirth
 
-<p align="center"><img src="docs/images/logo.png" width="128" alt="Matter Rebirth logo"></p>
+<p align="center"><img src="docs/images/logo.gif" width="128" alt="Matter Rebirth logo"></p>
 
 > ### *Not today.*
 > Even on Hardcore, death is not the end: you get a second chance. Or more than one.
@@ -13,7 +13,7 @@ Draw a drop of your own blood, turn it into a UU-Matter pattern and let the **Cl
 that is you in every detail. It waits behind the glass, asleep. The day the lava wins or the creeper is faster,
 you open your eyes inside it, a little dizzy, and step out to take your things back.
 
-![The Clone Replicator prints a clone: nerves, veins, organs, bones, muscle, and the clone is ready](docs/images/growth_stages.png)
+<p align="center"><img src="docs/images/growth.gif" width="300" alt="The Clone Replicator unfolds and prints a clone: nerves, veins, organs, bones, muscle and skin"></p>
 
 * **A body grown layer by layer.** Laser projectors trace the clone from the brain outwards: nerves, blood vessels,
   a beating heart, organs, bones, muscle and finally your own skin.
