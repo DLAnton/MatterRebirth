@@ -103,8 +103,8 @@ public final class MindTransfer {
             machine.takeClone(player.getName());
             event.setCanceled(true);
             DeathDrops.apply(player, death);
-            Awakening.apply(player, death.fullXp);
-            JUST_MOVED.put(player.getUniqueID(), death.fullXp);
+            Awakening.apply(player, death.quantum);
+            JUST_MOVED.put(player.getUniqueID(), death.quantum);
             String dim = world.provider.getDimensionType().getName();
             player.sendMessage(new TextComponentTranslation("message.matterrebirth.mind_transferred",
                     dim, pos.getX(), pos.getY(), pos.getZ()));

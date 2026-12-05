@@ -2801,7 +2801,7 @@ public class NeuroScreen extends GuiScreen {
             Row r = row(I18n.format("matterrebirth.fs.d.health"), "0/" + TileReplicator.MAX_HEALTH, RED);
             r.heart = true;
             rows.add(r);
-            rows.addAll(hints(I18n.format("gui.matterrebirth.replicator.dead_tip")));
+            rows.addAll(hints(I18n.format("gui.matterrebirth.replicator.dead_tip", GuiReplicator.refundLine())));
             out.add(new Object[]{I18n.format("matterrebirth.fs.clone"), rows, "clone"});
         } else if (ready) {
             Row r = row(I18n.format("matterrebirth.fs.d.health"), Math.max(0, c.hearts) + "/" + TileReplicator.MAX_HEALTH);
@@ -2937,7 +2937,7 @@ public class NeuroScreen extends GuiScreen {
             case OVERLOAD:
                 return I18n.format("matterrebirth.fs.d.why_overload", d.holdEu); // числа и совет — в разделе «Энергия»
             case ROLLBACK:
-                return I18n.format("gui.matterrebirth.replicator.rollback_tip");
+                return I18n.format("gui.matterrebirth.replicator.rollback_tip", GuiReplicator.refundLine());
             case PAUSED:
                 return d.useKind == TileReplicator.EU_USE_HOLD ? I18n.format("gui.matterrebirth.replicator.paused_tip", d.holdEu)
                         : I18n.format("gui.matterrebirth.replicator.paused_idle_tip");

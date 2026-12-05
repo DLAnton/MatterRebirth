@@ -543,7 +543,7 @@ public class GuiReplicator extends GuiContainer {
         }
         switch (container.getStatus()) {
             case DEAD:
-                return I18n.format("gui.matterrebirth.replicator.dead_tip");
+                return I18n.format("gui.matterrebirth.replicator.dead_tip", refundLine());
             case NEED_UU:
                 return I18n.format("gui.matterrebirth.replicator.need_uu_tip", container.getUuShort());
             case LOW_POWER:
@@ -563,7 +563,7 @@ public class GuiReplicator extends GuiContainer {
                         ? I18n.format("gui.matterrebirth.replicator.overload_tip", grow, container.getCapacity() / 2, container.getHoldEu(), grow)
                         : I18n.format("gui.matterrebirth.replicator.overload_tip_no_input", grow, container.getCapacity() / 2, container.getHoldEu());
             case ROLLBACK:
-                return I18n.format("gui.matterrebirth.replicator.rollback_tip");
+                return I18n.format("gui.matterrebirth.replicator.rollback_tip", refundLine());
             case PAUSED:
                 // с выращенным пауза стоит удержания, без него (шаблон ждёт «Начать рост») — ничего (Антон 07.11)
                 return container.hasGrowth()
@@ -1103,5 +1103,11 @@ public class GuiReplicator extends GuiContainer {
             case 5: return "IV";
             default: return "";
         }
+    }
+
+    /** Строка подсказки: сколько UU выращенного возвращается в бак (число сервера, настройка refundPercent). */
+    static String refundLine() {
+        int p = dlx.matterrebirth.network.BalanceMessage.refundPercent;
+        return p > 0 ? I18n.format("gui.matterrebirth.replicator.refund", p) : I18n.format("gui.matterrebirth.replicator.refund_none");
     }
 }

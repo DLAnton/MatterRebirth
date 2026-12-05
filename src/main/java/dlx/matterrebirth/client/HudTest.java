@@ -445,6 +445,8 @@ public final class HudTest {
         s.add(shot("off", "left"));
         s.add(check("settings: sections General, Balance, HUD, Performance, Debug; only Soul Print in General; every line named, with a tooltip (ru, en)",
                 HudTest::settingsInOrder));
+        s.add(check("balance: concept numbers in the settings with narrow ranges; the machine took them (refund, life without power)",
+                HudTest::balanceRanges));
 
         // выкл → базовый; режим меняется при отпускании, над панелью предметов — строка о режиме
         s.add(press("short", 220));
@@ -977,7 +979,7 @@ public final class HudTest {
         // погиб и нет связи
         s.add(act("select the dead clone", () -> screen().selectGroup(NeuroPanel.SLOT_DEAD)));
         s.add(details("dead", 4));
-        s.add(pause(500));
+        s.add(pause(1400)); // нить дошла, разделы проросли (прогон 06.12 00:33: через 0,5 с снимок ловил смену с «Перегрузки»)
         s.add(check("dead: Clone section with the reason", () -> sections("clone", "uu", "energy", "replicator")));
         s.add(check("dead: only Clone stripe bright", () -> cause("clone")));
         s.add(shot("fullscreen_details_dead", "full"));
@@ -1206,6 +1208,47 @@ public final class HudTest {
                 + " (ru " + ru.size() + " keys, en " + en.size() + ")");
         return "general,balance,client,performance,debug".equals(order.toString()) && general && missing.isEmpty() && !ru.isEmpty()
                 && !en.isEmpty();
+    }
+
+    /**
+     * Числа концепта в «Балансе» (PLAN стр. 89, Антон 06.12): новые строки с узкими пределами — крайние значения остаются
+     * игрой («Press X to win»), и машина взяла числа по умолчанию (возврат 25 %, жизнь без питания 20 мин).
+     */
+    private static boolean balanceRanges() {
+        java.util.Map<String, int[]> want = new java.util.LinkedHashMap<>(); // имя → {по умолчанию, от, до}
+        want.put("cloneUu", new int[]{2000, 500, 16000});
+        want.put("cloneGrowMinutes", new int[]{20, 5, 120});
+        want.put("growEu", new int[]{512, 128, 2048});
+        want.put("holdEu", new int[]{16, 4, 512});
+        want.put("lifeEu", new int[]{32, 8, 2048});
+        want.put("lifeUuPerDay", new int[]{24, 6, 1000});
+        want.put("refundPercent", new int[]{25, 0, 50});
+        want.put("cloneLifeMinutes", new int[]{20, 5, 60});
+        want.put("xpKeptSynchronizer", new int[]{50, 0, 100});
+        want.put("xpKeptQuantum", new int[]{100, 0, 100});
+        want.put("awakeningEffects", new int[]{100, 50, 200});
+        List<String> wrong = new ArrayList<>();
+        for (net.minecraftforge.fml.client.config.IConfigElement cat : net.minecraftforge.common.config.ConfigElement.from(MRConfig.class).getChildElements()) {
+            if (!"balance".equals(cat.getName())) {
+                continue;
+            }
+            for (net.minecraftforge.fml.client.config.IConfigElement e : cat.getChildElements()) {
+                int[] w = want.remove(e.getName());
+                if (w != null && (Integer.parseInt(String.valueOf(e.getDefault())) != w[0]
+                        || Integer.parseInt(String.valueOf(e.getMinValue())) != w[1] || Integer.parseInt(String.valueOf(e.getMaxValue())) != w[2])) {
+                    wrong.add(e.getName() + " " + e.getDefault() + " " + e.getMinValue() + ".." + e.getMaxValue());
+                }
+            }
+        }
+        double refund = TileReplicator.getRefundShare();
+        int life = TileReplicator.getLifeSecondsWithoutPower();
+        int sentRefund = dlx.matterrebirth.network.BalanceMessage.refundPercent;
+        int sentLife = dlx.matterrebirth.network.BalanceMessage.cloneLifeMinutes;
+        log("balance: wrong " + wrong + ", missing " + want.keySet() + ", machine refund " + refund + ", life without power " + life
+                + " s; sent at login: refund " + sentRefund + " %, life " + sentLife + " min; tip line '" + GuiReplicator.refundLine() + "'");
+        return wrong.isEmpty() && want.isEmpty() && Math.abs(refund - MRConfig.BALANCE.refundPercent / 100.0) < 1e-9
+                && life == MRConfig.BALANCE.cloneLifeMinutes * 60 && sentRefund == Math.round(refund * 100) && sentLife * 60 == life
+                && GuiReplicator.refundLine().contains(String.valueOf(sentRefund));
     }
 
     private static java.util.Set<String> langKeys(String locale) {

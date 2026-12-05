@@ -1,5 +1,6 @@
 package dlx.matterrebirth.mind;
 
+import dlx.matterrebirth.init.MRConfig;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.init.MobEffects;
 import net.minecraft.nbt.NBTTagCompound;
@@ -49,15 +50,16 @@ final class Awakening {
         player.setArrowCountInEntity(0); // стрелы, торчащие из тела
         player.setAir(300);
 
-        int div = quantum ? 2 : 1;
-        add(player, MobEffects.BLINDNESS, 3 * SECOND / div, 0);
-        add(player, MobEffects.NAUSEA, 8 * SECOND / div, 0);
-        add(player, MobEffects.WEAKNESS, 60 * SECOND / div, 1);
-        add(player, MobEffects.SLOWNESS, 60 * SECOND / div, 0);
-        add(player, MobEffects.MINING_FATIGUE, 60 * SECOND / div, 1);
+        // длительность — доля от обычной (настройка awakeningEffects, 50–200 %, Антон 06.12); квантовый шлем вдвое короче
+        double k = Math.max(50, Math.min(200, MRConfig.BALANCE.awakeningEffects)) / 100.0 / (quantum ? 2 : 1);
+        add(player, MobEffects.BLINDNESS, 3 * SECOND * k, 0);
+        add(player, MobEffects.NAUSEA, 8 * SECOND * k, 0);
+        add(player, MobEffects.WEAKNESS, 60 * SECOND * k, 1);
+        add(player, MobEffects.SLOWNESS, 60 * SECOND * k, 0);
+        add(player, MobEffects.MINING_FATIGUE, 60 * SECOND * k, 1);
     }
 
-    private static void add(EntityPlayerMP player, Potion potion, int ticks, int amplifier) {
-        player.addPotionEffect(new PotionEffect(potion, ticks, amplifier));
+    private static void add(EntityPlayerMP player, Potion potion, double ticks, int amplifier) {
+        player.addPotionEffect(new PotionEffect(potion, (int) Math.round(ticks), amplifier));
     }
 }

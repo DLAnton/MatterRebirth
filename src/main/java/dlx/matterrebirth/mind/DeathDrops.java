@@ -27,7 +27,8 @@ import java.util.Random;
  * и сетка крафта. Предметы с «Печатью души» из настройки остаются на своих местах, с «Проклятием утраты» пропадают
  * (проклятие сильнее печати, как в игре). Правило keepInventory — ничего не выпадает, опыт весь.
  * <p>
- * Опыт: с квантовым нейрошлемом остаётся весь, с синхронизатором половина. Из потерянного на месте смерти выпадают
+ * Опыт: с квантовым нейрошлемом остаётся весь, с синхронизатором половина (по умолчанию; настройки xpKeptQuantum и
+ * xpKeptSynchronizer). Из потерянного на месте смерти выпадают
  * шарики по правилу игры (7 очков за уровень, не больше 100), остальное пропадает.
  * <p>
  * Событие «вещи умершего» (PlayerDropsEvent) не вызывается: CoFH на нём забирает предметы с «Печатью души», чтобы
@@ -45,15 +46,16 @@ final class DeathDrops {
         final double y;
         final double z;
         final boolean keepAll;
-        final boolean fullXp;
+        /** Квантовый нейрошлем (иначе синхронизатор): от него зависит, сколько опыта остаётся. */
+        final boolean quantum;
 
-        Death(EntityPlayerMP player, boolean fullXp) {
+        Death(EntityPlayerMP player, boolean quantum) {
             this.world = player.getServerWorld();
             this.x = player.posX;
             this.y = player.posY + player.getEyeHeight() - 0.3; // как у выброшенных игроком вещей
             this.z = player.posZ;
             this.keepAll = world.getGameRules().getBoolean("keepInventory") || player.isSpectator(); // как в игре
-            this.fullXp = fullXp;
+            this.quantum = quantum;
         }
     }
 
@@ -113,7 +115,9 @@ final class DeathDrops {
 
         int level = player.experienceLevel;
         int total = points(level, player.experience);
-        int keep = death.fullXp ? total : total / 2;
+        // по умолчанию синхронизатор оставляет половину, квантовый шлем весь (настройки xpKept*, Антон 06.12)
+        int percent = Math.max(0, Math.min(100, death.quantum ? MRConfig.BALANCE.xpKeptQuantum : MRConfig.BALANCE.xpKeptSynchronizer));
+        int keep = (int) ((long) total * percent / 100); // вниз, как прежде total / 2
         int orbs = Math.min(total - keep, Math.min(Math.max(0, Math.min(level, 100)) * 7, 100)); // как в игре: 7 за уровень, ≤ 100
         int orbTotal = orbs;
         if (keep != total) {

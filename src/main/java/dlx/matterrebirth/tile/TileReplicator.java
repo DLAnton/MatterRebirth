@@ -65,7 +65,7 @@ import java.util.UUID;
  * Поддержание готового клона (этап 4в, решения Антона 08.11): жизнь стоит 1 mB UU в игровой день и 16 EU/t; без UU
  * или без энергии клон теряет здоровье, с питанием восстанавливает (подробности у tickUpkeep).
  * Материя вместо плоти (5г, Антон 09.11): погибший клон распадается, откат и корзина снимают выращенное — в бак
- * возвращается 1/4 UU выращенного (REFUND_SHARE); гнилой плоти нет.
+ * возвращается 1/4 UU выращенного (refundShare); гнилой плоти нет.
  */
 public class TileReplicator extends TileEntity implements ITickable {
 
@@ -141,8 +141,11 @@ public class TileReplicator extends TileEntity implements ITickable {
 
     /** Здоровье клона, как у игрока: 20 единиц (10 сердец). */
     public static final int MAX_HEALTH = 20;
-    /** Изменение здоровья за тик: 1 единица в минуту — с полного до гибели без питания 20 минут, один игровой день. */
-    public static final double HEALTH_PER_TICK = 1.0 / 1200;
+    /**
+     * Изменение здоровья за тик: по умолчанию 1 единица в минуту — с полного до гибели без питания 20 минут, один игровой
+     * день (настройка cloneLifeMinutes, Антон 06.12).
+     */
+    private static double healthPerTick = 1.0 / 1200;
     /** Жизнь: mB UU в игровой день; по умолчанию 24 — игровой час (1000 тиков) стоит 1 mB (Антон 09.11), полный бак — 666 дней. */
     private static int lifeUuPerDay = 24;
     private static double lifeUuPerTick = lifeUuPerDay / 24000.0;
@@ -152,13 +155,16 @@ public class TileReplicator extends TileEntity implements ITickable {
     /** Прочитать баланс из конфига (запуск мира: FMLServerAboutToStartEvent). Числа вне диапазона подрезаются. */
     public static void loadBalance() {
         MRConfig.Balance b = MRConfig.BALANCE;
-        stageUu = split(clamp(b.cloneUu, 20, 16000));
-        stageTicks = split(clamp(b.cloneGrowMinutes, 1, 120) * 1200);
-        growEuBase = clamp(b.growEu, 1, 2048);
-        holdEu = clamp(b.holdEu, 1, 512);
-        lifeEu = clamp(b.lifeEu, 1, 2048);
-        lifeUuPerDay = clamp(b.lifeUuPerDay, 1, 1000);
+        // пределы как в MRConfig (узкие, Антон 06.12): Forge не подрезает числа, вписанные в файл вручную
+        stageUu = split(clamp(b.cloneUu, 500, 16000));
+        stageTicks = split(clamp(b.cloneGrowMinutes, 5, 120) * 1200);
+        growEuBase = clamp(b.growEu, 128, 2048);
+        holdEu = clamp(b.holdEu, 4, 512);
+        lifeEu = clamp(b.lifeEu, 8, 2048);
+        lifeUuPerDay = clamp(b.lifeUuPerDay, 6, 1000);
         lifeUuPerTick = lifeUuPerDay / 24000.0;
+        refundShare = clamp(b.refundPercent, 0, 50) / 100.0;
+        healthPerTick = (double) MAX_HEALTH / (clamp(b.cloneLifeMinutes, 5, 60) * 1200);
     }
 
     private static int clamp(int v, int min, int max) {
@@ -215,12 +221,43 @@ public class TileReplicator extends TileEntity implements ITickable {
         return lifeUuPerDay;
     }
 
+    /** UU на клона, mB (сумма стадий; числа сервера). */
+    public static int getCloneUu() {
+        int sum = 0;
+        for (int v : stageUu) {
+            sum += v;
+        }
+        return sum;
+    }
+
+    /** Время роста клона без ускорителей, тики (сумма стадий; числа сервера). */
+    public static int getCloneGrowTicks() {
+        int sum = 0;
+        for (int v : stageTicks) {
+            sum += v;
+        }
+        return sum;
+    }
+
+    /** Доля UU выращенного, которую гибель, откат и корзина возвращают в бак (числа сервера). */
+    public static double getRefundShare() {
+        return refundShare;
+    }
+
+    /** Сколько секунд готовый клон с полным здоровьем живёт без питания (числа сервера). */
+    public static int getLifeSecondsWithoutPower() {
+        return (int) Math.round(MAX_HEALTH / healthPerTick / 20);
+    }
+
     /** Сколько mB у живого клона трубам не отдаётся. */
     public static int pipeKeepMb() {
         return PIPE_KEEP_DAYS * lifeUuPerDay;
     }
-    /** Доля UU выращенного, которую гибель, откат и корзина возвращают в бак (Антон 09.11: вместо гнилой плоти). */
-    public static final double REFUND_SHARE = 0.25;
+    /**
+     * Доля UU выращенного, которую гибель, откат и корзина возвращают в бак (Антон 09.11: вместо гнилой плоти; по умолчанию
+     * 1/4, настройка refundPercent, Антон 06.12).
+     */
+    private static double refundShare = 0.25;
     /** Распад погибшего клона сверху вниз, тики (около минуты, Антон 09.11). */
     public static final int DECAY_TICKS = 1200;
     /** Тревожный сигнал, пока здоровье падает: раз в 3 секунды. */
@@ -1279,7 +1316,7 @@ public class TileReplicator extends TileEntity implements ITickable {
             starveShown = ROLLBACK_SHOW;
             starveStatus = status;
         }
-        health = fed ? Math.min(MAX_HEALTH, health + HEALTH_PER_TICK) : Math.max(0, health - HEALTH_PER_TICK);
+        health = fed ? Math.min(MAX_HEALTH, health + healthPerTick) : Math.max(0, health - healthPerTick);
         if (health <= EPS) {
             die();
             return;
@@ -1307,7 +1344,7 @@ public class TileReplicator extends TileEntity implements ITickable {
         lifeUu = 0;
         healthFalling = false;
         decay = DECAY_TICKS;
-        decayUu = grown * REFUND_SHARE;
+        decayUu = grown * refundShare;
         paused = true;
         dead = true;
         status = Status.DEAD;
@@ -1506,7 +1543,7 @@ public class TileReplicator extends TileEntity implements ITickable {
             return -1;
         }
         double speed = Math.max(1, MRConfig.DEBUG.debugReplicatorSpeed);
-        return (int) Math.ceil(health / HEALTH_PER_TICK / speed / 20 - EPS);
+        return (int) Math.ceil(health / healthPerTick / speed / 20 - EPS);
     }
 
     /** Сколько EU на рост машина просит у сети сверх места в запасе (ReplicatorSink). 0 — расти сейчас нельзя. */
@@ -1601,7 +1638,7 @@ public class TileReplicator extends TileEntity implements ITickable {
             double lost = Math.min(ROLLBACK_SPEED, progress);
             progress -= lost;
             paid = Math.max(0, paid - lost / stageTotal());
-            returnUu(lost / stageTotal() * cost * REFUND_SHARE);
+            returnUu(lost / stageTotal() * cost * refundShare);
             if (progress > EPS) {
                 markSaveDirty();
                 return;
@@ -2079,11 +2116,11 @@ public class TileReplicator extends TileEntity implements ITickable {
         int unbuilt = 0;
         if (hasGrowth()) {
             for (int i = 0; i < Math.min(stage, STAGES); i++) {
-                back += costs[i] * REFUND_SHARE;
+                back += costs[i] * refundShare;
             }
             if (stage < STAGES) {
                 double built = progress / stageTotal();
-                back += built * stageCost() * REFUND_SHARE;
+                back += built * stageCost() * refundShare;
                 // вверх: за первые доли секунды роста стадия не теряет 1 mB (проверка Антона 07.11: 999 из 1000);
                 // больше заплаченного вернуть нельзя — unbuilt ≤ paid ≤ 1, корзина разовая
                 unbuilt = (int) Math.ceil(Math.max(0, paid - built) * stageCost() - EPS);

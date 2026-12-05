@@ -219,44 +219,77 @@ public class MRConfig {
         @Config.Name("cloneUu")
         @Config.LangKey("matterrebirth.config.balance.cloneUu")
         @Config.Comment("UU-matter for growing one clone, in mB. Split between the stages 20/15/15/15/25/10 % (nerves, vessels, organs, skeleton, muscles, skin). 16000 is a full replicator tank. Applies after re-entering the world.")
-        @Config.RangeInt(min = 20, max = 16000)
+        @Config.RangeInt(min = 500, max = 16000)
         @Config.RequiresWorldRestart
         public int cloneUu = 2000;
 
         @Config.Name("cloneGrowMinutes")
         @Config.LangKey("matterrebirth.config.balance.cloneGrowMinutes")
         @Config.Comment("Time to grow one clone without overclockers, in minutes. Split between the stages in the same proportion as the UU-matter. Applies after re-entering the world.")
-        @Config.RangeInt(min = 1, max = 120)
+        @Config.RangeInt(min = 5, max = 120)
         @Config.RequiresWorldRestart
         public int cloneGrowMinutes = 20;
 
         @Config.Name("growEu")
         @Config.LangKey("matterrebirth.config.balance.growEu")
         @Config.Comment("Energy for growth without overclockers, EU/t. 2048 is the replicator's input limit (HV). Applies after re-entering the world.")
-        @Config.RangeInt(min = 1, max = 2048)
+        @Config.RangeInt(min = 128, max = 2048)
         @Config.RequiresWorldRestart
         public int growEu = 512;
 
         @Config.Name("holdEu")
         @Config.LangKey("matterrebirth.config.balance.holdEu")
         @Config.Comment("Energy that keeps the grown layers from rolling back while growth stops (pause, no UU-matter, low energy), EU/t. Applies after re-entering the world.")
-        @Config.RangeInt(min = 1, max = 512)
+        @Config.RangeInt(min = 4, max = 512)
         @Config.RequiresWorldRestart
         public int holdEu = 16;
 
         @Config.Name("lifeEu")
         @Config.LangKey("matterrebirth.config.balance.lifeEu")
         @Config.Comment("Energy that keeps a grown clone alive, EU/t. Applies after re-entering the world.")
-        @Config.RangeInt(min = 1, max = 2048)
+        @Config.RangeInt(min = 8, max = 2048)
         @Config.RequiresWorldRestart
         public int lifeEu = 32;
 
         @Config.Name("lifeUuPerDay")
         @Config.LangKey("matterrebirth.config.balance.lifeUuPerDay")
         @Config.Comment("UU-matter that keeps a grown clone alive, mB per in-game day. Pipes leave 10 days of it in the tank. Applies after re-entering the world.")
-        @Config.RangeInt(min = 1, max = 1000)
+        @Config.RangeInt(min = 6, max = 1000)
         @Config.RequiresWorldRestart
         public int lifeUuPerDay = 24;
+
+        // числа концепта в настройках (PLAN стр. 89, Антон 06.12: 1–4 да); пределы узкие — крайние значения остаются игрой
+        @Config.Name("refundPercent")
+        @Config.LangKey("matterrebirth.config.balance.refundPercent")
+        @Config.Comment("Share of the grown clone's UU-matter that returns to the tank when the clone dies, rolls back or is thrown away, %. Applies after re-entering the world.")
+        @Config.RangeInt(min = 0, max = 50)
+        @Config.RequiresWorldRestart
+        public int refundPercent = 25;
+
+        @Config.Name("cloneLifeMinutes")
+        @Config.LangKey("matterrebirth.config.balance.cloneLifeMinutes")
+        @Config.Comment("How long a grown clone lives without energy or UU-matter, in minutes: its health falls from full to zero in this time (and recovers at the same rate). Applies after re-entering the world.")
+        @Config.RangeInt(min = 5, max = 60)
+        @Config.RequiresWorldRestart
+        public int cloneLifeMinutes = 20;
+
+        @Config.Name("xpKeptSynchronizer")
+        @Config.LangKey("matterrebirth.config.balance.xpKeptSynchronizer")
+        @Config.Comment("Experience kept on mind transfer with the neuro synchronizer, %. Part of the rest drops as orbs, as on a normal death.")
+        @Config.RangeInt(min = 0, max = 100)
+        public int xpKeptSynchronizer = 50;
+
+        @Config.Name("xpKeptQuantum")
+        @Config.LangKey("matterrebirth.config.balance.xpKeptQuantum")
+        @Config.Comment("Experience kept on mind transfer with the quantum neuro helmet, %.")
+        @Config.RangeInt(min = 0, max = 100)
+        public int xpKeptQuantum = 100;
+
+        @Config.Name("awakeningEffects")
+        @Config.LangKey("matterrebirth.config.balance.awakeningEffects")
+        @Config.Comment("Length of the awakening effects after mind transfer (blindness, nausea, weakness, slowness, mining fatigue), % of the normal. The quantum neuro helmet halves them.")
+        @Config.RangeInt(min = 50, max = 200)
+        public int awakeningEffects = 100;
 
         // в «Балансе», а не в «Общих» (Антон 05.12); действует сразу, без перезахода
         @Config.Name("bloodSampleUu")
