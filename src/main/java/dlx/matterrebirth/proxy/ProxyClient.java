@@ -6,6 +6,7 @@ import dlx.matterrebirth.client.FreshSkeletonTexture;
 import dlx.matterrebirth.client.IC2LangPatch;
 import dlx.matterrebirth.client.NeuroHelmetClient;
 import dlx.matterrebirth.client.NeuroPanel;
+import dlx.matterrebirth.client.NeuroScreen;
 import dlx.matterrebirth.client.RenderReplicator;
 import dlx.matterrebirth.client.ReplicatorBakedModel;
 import dlx.matterrebirth.client.ShimmerSprite;
@@ -14,6 +15,7 @@ import dlx.matterrebirth.client.compat.HwylaCompat;
 import dlx.matterrebirth.init.MRContent;
 import dlx.matterrebirth.network.CloneAlertMessage;
 import dlx.matterrebirth.network.CloneListMessage;
+import dlx.matterrebirth.network.NeuroInfoMessage;
 import dlx.matterrebirth.tile.TileReplicator;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.model.IBakedModel;
@@ -67,6 +69,11 @@ public class ProxyClient extends Proxy {
     @Override
     public void onCloneList(List<CloneListMessage.Entry> clones) {
         Minecraft.getMinecraft().addScheduledTask(() -> NeuroPanel.set(clones));
+    }
+
+    @Override
+    public void onNeuroInfo(NeuroInfoMessage.Summary summary, @javax.annotation.Nullable NeuroInfoMessage.Details details) {
+        Minecraft.getMinecraft().addScheduledTask(() -> NeuroScreen.setInfo(summary, details));
     }
 
     /** 5и: пар из швов при развёртывании машины. */

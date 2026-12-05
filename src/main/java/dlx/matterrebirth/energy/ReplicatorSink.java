@@ -30,6 +30,8 @@ public class ReplicatorSink extends BasicSink {
     private final boolean upper;
     /** Пришло из сети на рост с прошлого тика машины (только нижняя часть). */
     private double tickInput;
+    /** Принято из сети всего с прошлого замера (вход для полноэкранной «Нейросвязи», только нижняя часть). */
+    private double injected;
 
     public ReplicatorSink(TileEntity owner, double capacity, boolean upper) {
         super(owner, capacity, TIER);
@@ -74,6 +76,7 @@ public class ReplicatorSink extends BasicSink {
             if (owner instanceof TileReplicator && ((TileReplicator) owner).isDebugNoInput()) {
                 return amount; // TODO(релиз): отладка /mrtest — питание отключено
             }
+            double offered = amount;
             // Сначала на рост этого тика, потом ровно до полного запаса, потом в кристалл; остаток возвращаем сети
             // (BasicSink IC2 принял бы пакет целиком и перелил бы запас)
             if (owner instanceof TileReplicator) {
@@ -87,10 +90,18 @@ public class ReplicatorSink extends BasicSink {
             if (rest > 0 && owner instanceof TileReplicator) {
                 rest -= ((TileReplicator) owner).chargeReserveFromNet(rest);
             }
+            injected += offered - rest;
             return rest;
         }
         ReplicatorSink main = lowerSink();
         return main != null ? main.injectEnergy(direction, amount, voltage) : amount;
+    }
+
+    /** Сколько принято из сети с прошлого вызова (на рост, в запас и в кристалл), EU. */
+    public double takeInjected() {
+        double v = injected;
+        injected = 0;
+        return v;
     }
 
     /** Забрать пришедшее на рост (машина вызывает раз в тик). */

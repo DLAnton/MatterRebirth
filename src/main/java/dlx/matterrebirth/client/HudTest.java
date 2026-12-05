@@ -7,6 +7,7 @@ import dlx.matterrebirth.item.NeuroLink;
 import dlx.matterrebirth.mind.CloneWatch;
 import dlx.matterrebirth.network.CloneAlertMessage;
 import dlx.matterrebirth.network.CloneListMessage;
+import dlx.matterrebirth.network.NeuroInfoMessage;
 import dlx.matterrebirth.tile.TileReplicator;
 import ic2.api.item.ElectricItem;
 import ic2.api.item.IC2Items;
@@ -16,6 +17,7 @@ import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.renderer.GlStateManager;
+import net.minecraft.client.resources.I18n;
 import net.minecraft.command.CommandBase;
 import net.minecraft.command.ICommandSender;
 import net.minecraft.entity.player.EntityPlayerMP;
@@ -609,6 +611,10 @@ public final class HudTest {
         s.add(act("33 clones", () -> NeuroPanel.debugClones = sampleClones()));
         s.add(press("hold", 1200));
         s.add(until("fullscreen open", NeuroScreen::isOpen, 2500));
+        s.add(act("summary from the 'server' (4б)", () -> {
+            NeuroScreen.testInfo = true;
+            NeuroScreen.putInfo(sampleSummary(screen().bestGrowKey()), null);
+        }));
         s.add(pause(300));
         s.add(check("fullscreen: 33 clones, list and summary panel", () -> NeuroScreen.isOpen() && NeuroScreen.lastCards == 33
                 && NeuroScreen.lastPanel == NeuroScreen.lastColumns > 1));
@@ -650,6 +656,7 @@ public final class HudTest {
         s.add(check("wheel: list scrolled 96 (or to the end)", () -> NeuroScreen.lastMaxScroll > 0
                 && Math.abs(NeuroScreen.lastScroll - Math.min(96, NeuroScreen.lastMaxScroll)) < 0.5F));
         s.add(shot("fullscreen_scrolled", "full"));
+        details4b(s);
         s.add(screenGui(wasGui));
         s.add(act("no clones", () -> NeuroPanel.debugClones = new ArrayList<>()));
         s.add(pause(400));
@@ -661,6 +668,248 @@ public final class HudTest {
         s.add(check("Esc: closed, HUD back", () -> !NeuroScreen.isOpen() && mode() == HudModes.FULL && at(HelmetHud.ARMOR_BLOCK, 1)
                 && at(HelmetHud.STRIP_BLOCK, 1)));
         s.add(act("clones from the server again", () -> NeuroPanel.debugClones = null));
+    }
+
+    /**
+     * Шаг 4б: выбор карточки и «Сведения о клоне». Сервер для подставных клонов ничего не знает, поэтому сводку и сведения
+     * подставляет тест (числа как в раскадровках panel_summary.png и panel_details.png). Щелчки — тем же путём, что мышь.
+     */
+    private static void details4b(List<Step> s) {
+        s.add(screenGui(2)); // при масштабе 2 влезают все разделы; прокрутка панели — шаг 4в
+        s.add(act("wheel back to the top", () -> {
+            NeuroScreen screen = screen();
+            for (int i = 0; i < 20; i++) {
+                screen.wheel(-1);
+            }
+        }));
+        s.add(pause(700));
+        s.add(check("summary: energy, UU-matter and closest to ready drawn", () -> "summary".equals(NeuroScreen.lastPanelKind)
+                && NeuroScreen.lastSections.startsWith(I18n.format("matterrebirth.fs.energy") + "|" + I18n.format("matterrebirth.fs.uu") + "|best")));
+        s.add(shot("fullscreen_summary", "full"));
+        // готовый клон теряет здоровье (как в раскадровке): щелчок мышью по карточке «Беда»
+        s.add(click("click a 'Trouble' card", () -> screen().cardPoint(NeuroPanel.SLOT_TROUBLE)));
+        s.add(details("ready, losing health", 0));
+        s.add(pause(700));
+        s.add(check("losing health: details with Clone, UU-matter, Energy, Replicator", () -> "details".equals(NeuroScreen.lastPanelKind)
+                && sections("clone", "uu", "energy", "replicator")));
+        s.add(shot("fullscreen_details_losing", "full"));
+        // растущий
+        s.add(act("select a growing clone", () -> screen().selectGroup(NeuroPanel.SLOT_GROW)));
+        s.add(details("growing", 1));
+        s.add(pause(700));
+        s.add(check("growing: details with Growth first", () -> "details".equals(NeuroScreen.lastPanelKind)
+                && sections("growth", "uu", "energy", "replicator")));
+        s.add(shot("fullscreen_details_growing", "full"));
+        // стоит: нужно UU — пояснение из подсказки окна машины
+        s.add(act("select 'Need UU' (growing)", () -> screen().selectStatus(TileReplicator.Status.NEED_UU)));
+        s.add(details("need UU", 2));
+        s.add(pause(700));
+        s.add(check("need UU: Growth with the reason", () -> sections("growth", "uu", "energy", "replicator")));
+        s.add(shot("fullscreen_details_need_uu", "full"));
+        // перегрузка: шаг роста против половины запаса и совет — в «Энергии»
+        s.add(act("select 'Overload'", () -> screen().selectStatus(TileReplicator.Status.OVERLOAD)));
+        s.add(details("overload", 3));
+        s.add(pause(700));
+        s.add(check("overload: details drawn (sections that fit)", () -> "details".equals(NeuroScreen.lastPanelKind)
+                && NeuroScreen.lastSections.startsWith(I18n.format("matterrebirth.fs.growth"))));
+        s.add(shot("fullscreen_details_overload", "full"));
+        // погиб и нет связи
+        s.add(act("select the dead clone", () -> screen().selectGroup(NeuroPanel.SLOT_DEAD)));
+        s.add(details("dead", 4));
+        s.add(pause(500));
+        s.add(check("dead: Clone section with the reason", () -> sections("clone", "uu", "energy", "replicator")));
+        s.add(shot("fullscreen_details_dead", "full"));
+        s.add(act("select 'No link'", () -> screen().selectGroup(NeuroPanel.SLOT_NO_LINK)));
+        s.add(pause(500));
+        s.add(check("no link: only the explanation", () -> sections("replicator")));
+        // снять выбор: повторный щелчок, крестик, первый Esc (второй закрывает экран — в конце сцены)
+        s.add(click("click a 'Trouble' card", () -> screen().cardPoint(NeuroPanel.SLOT_TROUBLE)));
+        s.add(pause(200));
+        s.add(check("click selects", () -> screen().hasSelection()));
+        s.add(click("click the same card again", () -> screen().cardPoint(NeuroPanel.SLOT_TROUBLE)));
+        s.add(pause(300));
+        s.add(check("second click: selection cleared, summary back", () -> !screen().hasSelection() && "summary".equals(NeuroScreen.lastPanelKind)));
+        s.add(click("click a 'Trouble' card", () -> screen().cardPoint(NeuroPanel.SLOT_TROUBLE)));
+        s.add(pause(300));
+        s.add(click("click the cross", () -> screen().crossPoint()));
+        s.add(pause(300));
+        s.add(check("cross: selection cleared", () -> !screen().hasSelection() && "summary".equals(NeuroScreen.lastPanelKind)));
+        s.add(click("click a 'Trouble' card", () -> screen().cardPoint(NeuroPanel.SLOT_TROUBLE)));
+        s.add(esc());
+        s.add(pause(300));
+        s.add(check("first Esc: selection cleared, screen still open", () -> NeuroScreen.isOpen() && !screen().hasSelection()));
+        // один столбец: сведения въезжают поверх притемнённого списка, список под ними не щёлкается
+        s.add(act("one column", () -> NeuroScreen.debugMaxColumns = 1));
+        s.add(pause(300));
+        s.add(act("select a 'Trouble' card", () -> screen().selectGroup(NeuroPanel.SLOT_TROUBLE)));
+        s.add(details("ready, losing health", 0));
+        s.add(pause(150));
+        s.add(shot("fullscreen_one_column_sliding", "full"));
+        s.add(pause(600));
+        s.add(check("one column: details over the list", () -> "overlay".equals(NeuroScreen.lastPanelKind) && NeuroScreen.lastColumns == 1));
+        s.add(shot("fullscreen_one_column_details", "full"));
+        s.add(act("click the list under the details (must do nothing)", () -> {
+            int[] before = screen().selectedKey();
+            float sw = new ScaledResolution(Minecraft.getMinecraft()).getScaledWidth();
+            mouse(sw / 2, NeuroScreen.M + NeuroScreen.HEAD_H + 40);
+            if (!java.util.Arrays.equals(before, screen().selectedKey())) {
+                fail("click under the details changed the selection");
+            }
+        }));
+        s.add(click("click the cross", () -> screen().crossPoint()));
+        s.add(pause(700));
+        s.add(check("one column: details slid away, list back", () -> !screen().hasSelection() && "none".equals(NeuroScreen.lastPanelKind)));
+        s.add(act("columns as the window allows", () -> NeuroScreen.debugMaxColumns = 0));
+        s.add(screenGui(3));
+        s.add(act("select a 'Trouble' card", () -> screen().selectGroup(NeuroPanel.SLOT_TROUBLE)));
+        s.add(details("ready, losing health", 0));
+        s.add(pause(500));
+        s.add(check("GUI 3: details header and the sections that fit", () -> "details".equals(NeuroScreen.lastPanelKind)
+                && NeuroScreen.lastSections.startsWith(I18n.format("matterrebirth.fs.clone"))));
+        s.add(shot("fullscreen_details_gui3", "full"));
+        s.add(esc());
+        s.add(act("info from the server again", () -> {
+            NeuroScreen.testInfo = false;
+            NeuroScreen.putInfo(null, null);
+        }));
+    }
+
+    private static NeuroScreen screen() {
+        return (NeuroScreen) Minecraft.getMinecraft().currentScreen;
+    }
+
+    /** Разделы панели в последнем кадре — ровно эти (ключи fs.*). */
+    private static boolean sections(String... keys) {
+        StringBuilder b = new StringBuilder();
+        for (String k : keys) {
+            b.append(b.length() == 0 ? "" : "|").append(I18n.format("matterrebirth.fs." + k));
+        }
+        log("fullscreen: sections " + NeuroScreen.lastSections);
+        return b.toString().equals(NeuroScreen.lastSections);
+    }
+
+    /** Щелчок ЛКМ в точке экрана (пиксели интерфейса) — тем же путём, что мышь. */
+    private static Step click(String name, java.util.function.Supplier<float[]> where) {
+        return act(name, () -> {
+            float[] p = where.get();
+            if (p == null) {
+                fail(name + ": nothing to click");
+                return;
+            }
+            mouse(p[0], p[1]);
+        });
+    }
+
+    private static void mouse(float x, float y) {
+        try {
+            screen().mouseClicked((int) x, (int) y, 0);
+        } catch (java.io.IOException e) {
+            fail("click: " + e);
+        }
+    }
+
+    /** Сервер прислал сведения о выбранной машине: 0 теряет здоровье, 1 растёт, 2 нужно UU, 3 перегрузка, 4 погиб. */
+    private static Step details(String name, int kind) {
+        return act("details from the 'server': " + name, () -> {
+            int[] key = screen().selectedKey();
+            if (key == null) {
+                fail("details " + name + ": nothing selected");
+                return;
+            }
+            NeuroScreen.putInfo(sampleSummary(screen().bestGrowKey()), sampleDetails(key, kind));
+        });
+    }
+
+    /** Сводка как в раскадровке panel_summary.png. */
+    private static NeuroInfoMessage.Summary sampleSummary(int[] best) {
+        NeuroInfoMessage.Summary m = new NeuroInfoMessage.Summary();
+        m.growCount = 12;
+        m.growEach = 512;
+        m.growEu = 12 * 512;
+        m.lifeCount = 11;
+        m.lifeEach = 32;
+        m.lifeEu = 11 * 32;
+        m.holdCount = 6;
+        m.holdEach = 16;
+        m.holdEu = 6 * 16;
+        m.lifeUuDay = 264;
+        m.growUuNeed = 13941;
+        m.noUu = 2;
+        if (best != null) {
+            m.best = true;
+            m.bestDim = best[0];
+            m.bestX = best[1];
+            m.bestY = best[2];
+            m.bestZ = best[3];
+            m.bestSeconds = 160;
+        }
+        return m;
+    }
+
+    private static NeuroInfoMessage.Details sampleDetails(int[] key, int kind) {
+        NeuroInfoMessage.Details d = new NeuroInfoMessage.Details();
+        d.dim = key[0];
+        d.x = key[1];
+        d.y = key[2];
+        d.z = key[3];
+        d.secondsToDeath = -1;
+        d.tankCapacity = 16000;
+        d.lifeUuDay = 24;
+        d.capacity = 1000000;
+        d.holdEu = 16;
+        d.overclockers = 2;
+        d.growEu = (int) Math.round(TileReplicator.growEu(2));
+        d.builder = Minecraft.getMinecraft().player.getName();
+        d.blood = d.builder;
+        switch (kind) {
+            case 0: // готовый, без UU теряет здоровье: 7 ед., 1 ед. в минуту
+                d.healthTenths = 70;
+                d.secondsToDeath = 7 * 60;
+                d.uuDays = 0;
+                d.inputEu = 512;
+                d.useKind = TileReplicator.EU_USE_LIFE;
+                d.useEu = 32;
+                d.stored = 960000;
+                break;
+            case 1: // растёт
+                d.secondsStage = 150;
+                d.secondsReady = 760;
+                d.uuToReady = 9400;
+                d.tank = 12000;
+                d.inputEu = d.growEu;
+                d.useKind = TileReplicator.EU_USE_GROW;
+                d.useEu = d.growEu;
+                d.stored = 1000000;
+                d.anchor = true;
+                d.anchorWorking = true;
+                break;
+            case 2: // нужно UU на стадию
+                d.uuShort = 1950;
+                d.uuToReady = 13950;
+                d.tank = 450;
+                d.inputEu = 16;
+                d.useKind = TileReplicator.EU_USE_HOLD;
+                d.useEu = 16;
+                d.stored = 1000000;
+                break;
+            case 3: // перегрузка: 16 ускорителей, шаг дороже половины запаса
+                d.overclockers = 16;
+                d.growEu = (int) Math.round(TileReplicator.growEu(16));
+                d.uuToReady = 6200;
+                d.tank = 8000;
+                d.inputEu = 2048;
+                d.useKind = TileReplicator.EU_USE_HOLD;
+                d.useEu = 16;
+                d.stored = 520000;
+                break;
+            default: // погиб
+                d.tank = 3000;
+                d.inputEu = 0;
+                d.useKind = TileReplicator.EU_USE_NONE;
+                d.stored = 1000000;
+                break;
+        }
+        return d;
     }
 
     /**
@@ -828,6 +1077,8 @@ public final class HudTest {
         Minecraft mc = Minecraft.getMinecraft();
         NeuroPanel.debugCounts = null;
         NeuroPanel.debugClones = null;
+        NeuroScreen.debugMaxColumns = 0;
+        NeuroScreen.testInfo = false;
         if (NeuroScreen.isOpen()) {
             mc.displayGuiScreen(null);
         }

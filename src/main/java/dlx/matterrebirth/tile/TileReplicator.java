@@ -492,6 +492,10 @@ public class TileReplicator extends TileEntity implements ITickable {
             // пока кристалл не сел (проверка Антона 07.11: заряд не держался полным)
             topUpFromReserve();
         }
+        if (++inputTicks >= INPUT_TICKS) {
+            inputEu = sink.takeInjected() / inputTicks;
+            inputTicks = 0;
+        }
         eject();
         alarm();
         updateLook();
@@ -1392,6 +1396,93 @@ public class TileReplicator extends TileEntity implements ITickable {
      */
     private int payTank() {
         return debugNoUu ? 0 : tank.getFluidAmount();
+    }
+
+    // --- сведения для полноэкранной «Нейросвязи» (6д-3, шаг 4б) ---
+
+    /** Вход усредняется за секунду. */
+    private static final int INPUT_TICKS = 20;
+    private int inputTicks;
+    /** Средний вход из сети за последнюю секунду, EU/t (на рост, в запас и в кристалл). */
+    private double inputEu;
+
+    /** Средний вход из сети за последнюю секунду, EU/t. */
+    public double getInputEu() {
+        return inputEu;
+    }
+
+    /** Что машина тратит сейчас: рост, жизнь готового клона, удержание выращенного или ничего (EU_USE_*). */
+    public int euUseKind() {
+        if (dead || pattern.isEmpty()) {
+            return EU_USE_NONE;
+        }
+        if (stage >= STAGES) {
+            return EU_USE_LIFE;
+        }
+        Status s = getStatus();
+        if (s == Status.GROWING) {
+            return EU_USE_GROW;
+        }
+        return hasGrowth() && s != Status.ROLLBACK ? EU_USE_HOLD : EU_USE_NONE;
+    }
+
+    public static final int EU_USE_NONE = 0, EU_USE_GROW = 1, EU_USE_LIFE = 2, EU_USE_HOLD = 3;
+
+    /** Сколько машина тратит сейчас, EU/t (по euUseKind). */
+    public double euUseNow() {
+        switch (euUseKind()) {
+            case EU_USE_GROW:
+                return growEu(overclockers());
+            case EU_USE_LIFE:
+                return lifeEu;
+            case EU_USE_HOLD:
+                return holdEu;
+            default:
+                return 0;
+        }
+    }
+
+    /** Сколько UU ещё нужно до готового клона: долг текущей стадии и цены следующих, mB. */
+    public int uuToReady() {
+        if (stage >= STAGES || pattern.isEmpty()) {
+            return 0;
+        }
+        int mb = paid < 1 - EPS ? Math.max(0, (int) Math.ceil((1 - paid) * stageCost() - EPS)) : 0;
+        for (int i = stage + 1; i < STAGES; i++) {
+            mb += stageUu[i];
+        }
+        return mb;
+    }
+
+    /** Секунд до готового клона при нынешних ускорителях, если рост не прервётся; 0 — уже готов. */
+    public int secondsToReady() {
+        if (stage >= STAGES) {
+            return 0;
+        }
+        double ticks = Math.max(0, stageTotal() - progress);
+        for (int i = stage + 1; i < STAGES; i++) {
+            ticks += stageTicks[i];
+        }
+        double speed = Math.pow(0.7, -overclockers()) * Math.max(1, MRConfig.GENERAL.debugReplicatorSpeed);
+        return (int) Math.min(Integer.MAX_VALUE, Math.ceil(ticks / speed / 20 - EPS));
+    }
+
+    /** Здоровье клона, единиц с дробью (сведения: убывание и время до гибели). */
+    public double getHealthExact() {
+        return stage >= STAGES ? health : 0;
+    }
+
+    /** Секунд до гибели клона, если здоровье так и будет убывать; −1 — не убывает. */
+    public int secondsToDeath() {
+        if (stage < STAGES || dead) {
+            return -1;
+        }
+        Status s = getStatus();
+        if (s != Status.NEED_UU && s != Status.NO_POWER) {
+            return -1;
+        }
+        double speed = Math.max(1, MRConfig.GENERAL.debugReplicatorSpeed);
+        return (int) Math.ceil(health / HEALTH_PER_TICK / speed / 20 - EPS);
     }
 
     /** Сколько EU на рост машина просит у сети сверх места в запасе (ReplicatorSink). 0 — расти сейчас нельзя. */

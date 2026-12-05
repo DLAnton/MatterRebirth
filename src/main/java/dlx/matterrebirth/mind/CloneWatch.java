@@ -6,6 +6,7 @@ import dlx.matterrebirth.item.NeuroLink;
 import dlx.matterrebirth.network.CloneAlertMessage;
 import dlx.matterrebirth.network.CloneListMessage;
 import dlx.matterrebirth.network.MRNetwork;
+import dlx.matterrebirth.network.NeuroInfoMessage;
 import dlx.matterrebirth.tile.TileReplicator;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.inventory.EntityEquipmentSlot;
@@ -98,6 +99,8 @@ public final class CloneWatch {
             .thenComparingInt(e -> e.z);
 
     private static int ticks;
+    /** Открытые полноэкранные «Нейросвязи» (6д-3, шаг 4б): игрок → выбранная машина (null — без выбора, сводка). */
+    private static final Map<UUID, View> VIEWS = new HashMap<>();
 
     private CloneWatch() {
     }
@@ -109,6 +112,7 @@ public final class CloneWatch {
         LINKED.clear();
         PANEL_SENT.clear();
         PANEL_LOGGED.clear();
+        VIEWS.clear();
         ticks = 0;
     }
 
@@ -119,6 +123,7 @@ public final class CloneWatch {
         LINKED.remove(event.player.getUniqueID());
         PANEL_SENT.remove(event.player.getUniqueID());
         PANEL_LOGGED.remove(event.player.getUniqueID());
+        VIEWS.remove(event.player.getUniqueID());
     }
 
     @SubscribeEvent
@@ -206,12 +211,21 @@ public final class CloneWatch {
             if (!told.isEmpty()) {
                 send(player, told);
             }
-            updatePanel(player, NeuroLink.isNeuroHelmet(head), byOwner.getOrDefault(id, Collections.emptyList()));
+            boolean neuro = NeuroLink.isNeuroHelmet(head);
+            updatePanel(player, neuro, byOwner.getOrDefault(id, Collections.emptyList()));
+            if (VIEWS.containsKey(id)) {
+                if (neuro) {
+                    sendInfo(player, byOwner.getOrDefault(id, Collections.emptyList()));
+                } else {
+                    VIEWS.remove(id); // нейрошлем сняли — клиент сам закрывает экран
+                }
+            }
         }
         KNOWN.keySet().retainAll(online);
         LINKED.retainAll(online);
         PANEL_SENT.keySet().retainAll(online);
         PANEL_LOGGED.keySet().retainAll(online);
+        VIEWS.keySet().retainAll(online);
     }
 
     /** Список клонов панели игроку в нейрошлеме — если изменился; снял нейрошлем — один пустой список. */
@@ -254,6 +268,145 @@ public final class CloneWatch {
             if (!summary.equals(PANEL_LOGGED.put(id, summary))) {
                 debugPanel(player, summary);
             }
+        }
+    }
+
+    // --- полноэкранная «Нейросвязь» (6д-3, шаг 4б): сводка и сведения, только чтение ---
+
+    /** Игрок открыл или закрыл экран, выбрал клон или снял выбор: сведения уходят сразу, дальше — раз в секунду. */
+    public static void setView(EntityPlayerMP player, boolean open, boolean selected, int dim, int x, int y, int z) {
+        UUID id = player.getUniqueID();
+        if (!open) {
+            if (VIEWS.remove(id) != null) {
+                debugPanel(player, "fullscreen closed");
+            }
+            return;
+        }
+        View v = new View(selected, dim, new BlockPos(x, y, z));
+        VIEWS.put(id, v);
+        debugPanel(player, "fullscreen " + (selected ? "selected " + x + " " + y + " " + z + " (dim " + dim + ")" : "summary"));
+        if (!NeuroLink.isNeuroHelmet(player.getItemStackFromSlot(EntityEquipmentSlot.HEAD))) {
+            return;
+        }
+        List<Seen> seen = new ArrayList<>();
+        for (WorldServer world : DimensionManager.getWorlds()) {
+            int d = world.provider.getDimension();
+            String dimName = world.provider.getDimensionType().getName();
+            for (TileEntity te : world.loadedTileEntityList) {
+                if (te instanceof TileReplicator && !te.isInvalid() && id.equals(((TileReplicator) te).getPatternOwner())) {
+                    Watch watch = MACHINES.get(te);
+                    seen.add(new Seen((TileReplicator) te, watch != null ? watch : new Watch(), d, dimName));
+                }
+            }
+        }
+        sendInfo(player, seen);
+    }
+
+    /** Сводка по видимым клонам игрока и сведения о выбранном (если он виден и связь есть). */
+    private static void sendInfo(EntityPlayerMP player, List<Seen> seen) {
+        View view = VIEWS.get(player.getUniqueID());
+        NeuroInfoMessage.Summary sum = new NeuroInfoMessage.Summary();
+        NeuroInfoMessage.Details details = null;
+        double bestGrowth = -1;
+        int growEach = Integer.MIN_VALUE;
+        for (Seen s : seen) {
+            CloneListMessage.Entry e = s.panelEntry(player.dimension);
+            if (e == null || e.status == CloneListMessage.NO_LINK) {
+                continue; // о клоне без связи ничего не известно
+            }
+            TileReplicator m = s.machine;
+            BlockPos pos = m.getPos();
+            int use = (int) Math.round(m.euUseNow());
+            switch (m.euUseKind()) {
+                case TileReplicator.EU_USE_GROW:
+                    sum.growCount++;
+                    sum.growEu += use;
+                    growEach = growEach == Integer.MIN_VALUE || growEach == use ? use : -1;
+                    break;
+                case TileReplicator.EU_USE_LIFE:
+                    sum.lifeCount++;
+                    sum.lifeEu += use;
+                    sum.lifeEach = use;
+                    break;
+                case TileReplicator.EU_USE_HOLD:
+                    sum.holdCount++;
+                    sum.holdEu += use;
+                    sum.holdEach = use;
+                    break;
+                default:
+                    break;
+            }
+            boolean ready = m.getStage() >= TileReplicator.STAGES && !m.isDead();
+            if (ready) {
+                sum.lifeUuDay += TileReplicator.getLifeUuPerDay();
+            } else if (!m.isDead()) {
+                sum.growUuNeed += m.uuToReady();
+            }
+            TileReplicator.Status st = m.getStatus();
+            if (!m.isDead() && (st == TileReplicator.Status.NEED_UU || ready && m.getUuDays() == 0)) {
+                sum.noUu++;
+            }
+            if (st == TileReplicator.Status.GROWING && m.getTotalGrowth() > bestGrowth) {
+                bestGrowth = m.getTotalGrowth();
+                sum.best = true;
+                sum.bestDim = s.dim;
+                sum.bestX = pos.getX();
+                sum.bestY = pos.getY();
+                sum.bestZ = pos.getZ();
+                sum.bestSeconds = m.secondsToReady();
+            }
+            if (view != null && view.selected && view.dim == s.dim && view.pos.equals(pos)) {
+                details = details(s);
+            }
+        }
+        sum.growEach = growEach == Integer.MIN_VALUE ? -1 : growEach;
+        MRNetwork.CHANNEL.sendTo(new NeuroInfoMessage(sum, details), player);
+    }
+
+    private static NeuroInfoMessage.Details details(Seen s) {
+        TileReplicator m = s.machine;
+        BlockPos pos = m.getPos();
+        NeuroInfoMessage.Details d = new NeuroInfoMessage.Details();
+        d.dim = s.dim;
+        d.x = pos.getX();
+        d.y = pos.getY();
+        d.z = pos.getZ();
+        d.healthTenths = (int) Math.round(m.getHealthExact() * 10);
+        d.secondsToDeath = m.secondsToDeath();
+        d.uuDays = m.getUuDays();
+        d.secondsStage = m.getSecondsLeft();
+        d.secondsReady = m.secondsToReady();
+        d.uuShort = m.getUuShort();
+        d.uuToReady = m.uuToReady();
+        d.tank = m.getTank().getFluidAmount();
+        d.tankCapacity = m.getTank().getCapacity();
+        d.lifeUuDay = TileReplicator.getLifeUuPerDay();
+        d.inputEu = (int) Math.round(m.getInputEu());
+        d.useEu = (int) Math.round(m.euUseNow());
+        d.useKind = m.euUseKind();
+        d.stored = (int) Math.min(Integer.MAX_VALUE, m.getSink().getEnergyStored());
+        d.capacity = (int) Math.min(Integer.MAX_VALUE, m.getSink().getCapacity());
+        d.growEu = (int) Math.round(TileReplicator.growEu(m.overclockers()));
+        d.holdEu = (int) Math.round(TileReplicator.getHoldEu());
+        d.paused = m.isPaused();
+        d.anchor = m.hasAnchor();
+        d.anchorWorking = m.isAnchorWorking();
+        d.overclockers = m.overclockers();
+        d.builder = m.getOwnerName() != null ? m.getOwnerName() : "";
+        d.blood = m.getPatternName() != null ? m.getPatternName() : "";
+        return d;
+    }
+
+    /** Что открыто у игрока: выбран ли клон и в какой машине. */
+    private static final class View {
+        final boolean selected;
+        final int dim;
+        final BlockPos pos;
+
+        View(boolean selected, int dim, BlockPos pos) {
+            this.selected = selected;
+            this.dim = dim;
+            this.pos = pos;
         }
     }
 

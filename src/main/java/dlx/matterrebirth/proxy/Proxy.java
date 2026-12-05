@@ -7,6 +7,7 @@ import dlx.matterrebirth.inventory.MRGuiHandler;
 import dlx.matterrebirth.network.CloneAlertMessage;
 import dlx.matterrebirth.network.CloneListMessage;
 import dlx.matterrebirth.network.MRNetwork;
+import dlx.matterrebirth.network.NeuroInfoMessage;
 import dlx.matterrebirth.recipe.MRRecipes;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.World;
@@ -40,6 +41,10 @@ public class Proxy {
 
     /** Пришёл список клонов для панели «Нейросвязь» (поток сети; только клиент, на сервере ничего). */
     public void onCloneList(List<CloneListMessage.Entry> clones) {
+    }
+
+    /** Сводка и сведения полноэкранной «Нейросвязи» (только клиент). */
+    public void onNeuroInfo(NeuroInfoMessage.Summary summary, @javax.annotation.Nullable NeuroInfoMessage.Details details) {
     }
 
     /** Пузырьки UU в камере репликатора (только клиент; на сервере ничего). */
