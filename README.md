@@ -24,7 +24,7 @@ you open your eyes inside it, a little dizzy, and step out to take your things b
   shows all your clones right in the helmet HUD.
 * **Made for Hardcore.** Death is cancelled, so your Hardcore world goes on.
 
-![Items: Vacuum Syringe, Blood Sample, Resonant Mixture, Resonant Crystal, Neurosynchronizer, Interdimensional Anchor, Replicator Construction Block](docs/images/items.png)
+![Items: Vacuum Syringe, Blood Sample, Resonant Mixture, Resonant Crystal, Neurosynchronizer, Quantum Neural Helmet, Interdimensional Anchor](docs/images/items.gif)
 
 > **Work in progress.** The mod is not released yet and there is no download. A Wiki with every detail
 > of the machine, rebirth and settings will come with the release.
