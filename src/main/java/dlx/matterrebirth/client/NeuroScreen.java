@@ -29,6 +29,7 @@ import org.lwjgl.input.Mouse;
 import org.lwjgl.opengl.GL11;
 
 import javax.annotation.Nullable;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -46,6 +47,11 @@ import java.util.Map;
  * снять выбор — крестик, повторный щелчок или первый Esc (второй Esc закрывает экран). Пока экран открыт, сервер раз в
  * секунду присылает сводку (энергия, UU, время до готовности) и сведения о выбранном (NeuroViewMessage, NeuroInfoMessage).
  * Влезает один столбец — сведения въезжают справа поверх притемнённого списка. Только чтение (Антон 04.12).
+ * Шаг 4в: нить выбора — от правого края карточки по зазорам к дорожке между списком и панелью, оттуда ветки в цветные
+ * полоски разделов, разделы прорастают слева направо, один белый импульс; другая карточка — волна нового цвета по
+ * дорожке; снять выбор — всё втягивается, сводка прорастает. Панель прокручивается отдельно (шапка сведений закреплена,
+ * полоса в правом поле), полоса списка видна, пока он едет; края растворяются (FadeLayer); выбранная карточка за краем —
+ * метка ▲▼, щелчок возвращает к ней.
  */
 @SideOnly(Side.CLIENT)
 @Mod.EventBusSubscriber(modid = MatterRebirth.MOD_ID, value = Side.CLIENT)
@@ -126,6 +132,59 @@ public class NeuroScreen extends GuiScreen {
     /** Полосы сведений плавно догоняют новое значение (Антон 04.12: без перерисовки панели). */
     private final Map<String, Float> bars = new HashMap<>();
 
+    // шаг 4в: нить выбора, прокрутка панели, полосы прокрутки, метки ▲▼, растворение краёв (Антон 04.12)
+    /** Скорость нити, пикс. интерфейса за мс (раскадровка: 4,2 экранных пикселя за мс при 4 на пиксель интерфейса). */
+    private static final float VEL = 1.05F;
+    /** Ветка от карточки доходит до дорожки не дольше этого: в широком окне путь через 5 столбцов шёл бы 0,8 с. */
+    private static final float REACH_MS = 400;
+    private static final float BRANCH_MS = 90;
+    private static final float GROW_MS = 340;
+    private static final float SHRINK_MS = 200;
+    /** Снят выбор: пауза перед втягиванием и его скорость. */
+    private static final float OFF_DELAY = 300;
+    private static final float OFF_VEL = VEL * 1.5F;
+    /** Импульс: длина и во сколько раз быстрее нити. */
+    private static final float PULSE_LEN = 20;
+    private static final float PULSE = 1.9F;
+    /** Растворение краёв списка и панели. */
+    private static final float FADE = 7;
+    /** Кромка растущей сводки — нейтральный сиреневый (раскадровка). */
+    private static final int NEUTRAL = 0xBE8CFF;
+    /** Чьи разделы рисуются: сводка, выбранный, уходящий при смене карточки, снятый выбор, один столбец (без нити). */
+    private static final int SUM = 0;
+    private static final int LIVE = 1;
+    private static final int SWITCH_OUT = 2;
+    private static final int OFF = 3;
+    private static final int STATIC = 4;
+
+    /** Нить выбранного (или снятого, пока втягивается); уходящая при смене — в link.old. */
+    @Nullable
+    private Link link;
+    /** Сводка: когда начала втягиваться (выбор) и когда начнёт прорастать снова (снят выбор), мс; 0 — нет. */
+    private long sumOut;
+    private long sumIn;
+    private boolean sumBusy;
+    private float sumScroll;
+    /** Прокрутка панели — отдельно от списка; при выборе другого — сначала. */
+    private float pScroll;
+    private float pTarget;
+    private float pMax;
+    /** Когда список и панель в последний раз ехали (полосы прокрутки ярче ещё секунду). */
+    private long listMoved;
+    private long pMoved;
+    /** Дорожка нити (x) в этом кадре; −1 — панели нет. */
+    private float threadX = -1;
+    /** Экранный пиксель в пикселях интерфейса. */
+    private float px = 0.5F;
+    private long now;
+    /** Карточки этого кадра: «dim x y z» → x0, y0, x1, y1 на экране и 1, если группа свёрнута (тогда — черта подписи). */
+    private final Map<String, float[]> cardRects = new HashMap<>();
+    @Nullable
+    private float[] markerHit;
+    private final ArrayDeque<float[]> clips = new ArrayDeque<>();
+    private final float[] prog = new float[2];
+    private int progEdge;
+
     /** Для автотеста: сколько столбцов (вместе с панелью) и есть ли панель в последнем кадре. */
     static int lastColumns;
     static boolean lastPanel;
@@ -140,6 +199,18 @@ public class NeuroScreen extends GuiScreen {
     static String lastPanelKind = "none";
     /** Разделы панели, нарисованные в последнем кадре (заголовки через «|»). */
     static String lastSections = "";
+    /** Прокрутка панели и её предел, яркость полосы панели и списка (0 — не видна), метка (up, down, none). */
+    static float lastPanelScroll;
+    static float lastPanelMax;
+    static float lastPanelBar;
+    static float lastListBar;
+    static String lastMarker = "none";
+    /** Нить: none, grow (растёт), on, switch (смена карточки), off (втягивается). */
+    static String lastThread = "none";
+    /** Края растворяются (есть кадровый буфер). */
+    static boolean lastFade;
+    /** Автотест: низ экрана выше настоящего, как в окне ниже обычного (0 — нет). TODO(релиз) */
+    static float debugBottom;
 
     /** Открыта ли полноэкранная «Нейросвязь» (HUD на это время прячется). */
     public static boolean isOpen() {
@@ -221,6 +292,41 @@ public class NeuroScreen extends GuiScreen {
         if (Arrays.equals(key, selected)) {
             return;
         }
+        long t = Minecraft.getSystemTime();
+        Link was = link;
+        if (was != null && was.tEnd == 0) { // уходящий выбор помнит сведения и прокрутку, чтобы втянуться как был
+            NeuroInfoMessage.Details d = lastDetails;
+            if (d != null && d.dim == was.key[0] && d.x == was.key[1] && d.y == was.key[2] && d.z == was.key[3]) {
+                was.det = d;
+            }
+            was.scroll = pScroll;
+        }
+        if (key == null) {
+            if (was != null) { // нить втягивается, потом прорастает сводка
+                was.tEnd = t;
+                was.old = null;
+                sumOut = 0;
+                sumIn = t + 100000; // точное время — когда станет известно, сколько втягиваться
+            }
+        } else {
+            Link n = new Link(key, t, c.color);
+            if (was == null || was.tEnd != 0) { // из сводки (или прошлый выбор ещё втягивается): сводка уходит
+                n.from = 330;
+                if (selected == null) {
+                    sumScroll = pScroll;
+                }
+                sumOut = t;
+                if (was != null) {
+                    was.old = null;
+                }
+            } else {
+                was.old = null; // третья карточка подряд: самый старый выбор пропадает сразу
+            }
+            n.old = was;
+            link = n;
+        }
+        pScroll = 0;
+        pTarget = 0;
         selected = key;
         if (c != null) {
             shownCard = c;
@@ -306,7 +412,14 @@ public class NeuroScreen extends GuiScreen {
         super.handleMouseInput();
         int d = Mouse.getEventDWheel();
         if (d != 0) {
-            wheel(d > 0 ? -1 : 1);
+            // над панелью — панель, иначе список; в одном столбце при сведениях — сведения
+            int mx = Mouse.getEventX() * width / mc.displayWidth;
+            boolean overPanel = lastPanel ? threadX >= 0 && mx >= threadX : selected != null;
+            if (overPanel) {
+                wheelPanel(d > 0 ? -1 : 1);
+            } else {
+                wheel(d > 0 ? -1 : 1);
+            }
         }
     }
 
@@ -328,11 +441,54 @@ public class NeuroScreen extends GuiScreen {
         scrollTarget = Math.max(0, Math.min(maxScroll, scrollTarget + dir * WHEEL));
     }
 
+    /** Колесо над панелью: dir 1 — вниз. */
+    void wheelPanel(int dir) {
+        pTarget = Math.max(0, Math.min(pMax, pTarget + dir * WHEEL));
+    }
+
+    /** Щелчок по метке ▲▼: список плавно возвращается к выбранной карточке (Антон 04.12). */
+    void backToCard() {
+        float[] r = selected == null ? null : cardRects.get(id(selected));
+        if (r == null) {
+            return;
+        }
+        float top = M + HEAD_H + GAP;
+        float from = scrollTarget;
+        scrollTarget = Math.max(0, Math.min(maxScroll, r[1] + scroll - top - LABEL - FADE));
+        MatterRebirth.LOG.info("[MR-hud] fullscreen: marker {} -> back to the card (scroll {} -> {})", lastMarker,
+                Math.round(from), Math.round(scrollTarget));
+    }
+
+    /** Для автотеста: середина метки ▲▼ в последнем кадре или null. */
+    @Nullable
+    float[] markerPoint() {
+        return markerHit == null ? null : new float[]{markerHit[0] + markerHit[2] / 2, markerHit[1] + markerHit[3] / 2};
+    }
+
+    /** Для автотеста: выбранная карточка целиком видна в списке. */
+    boolean selectedInView() {
+        float[] r = selected == null ? null : cardRects.get(id(selected));
+        float bottom = debugBottom > 0 ? Math.min(height - M, debugBottom) : height - M;
+        return r != null && r[1] >= M + HEAD_H + GAP - 0.5F && r[3] <= bottom + 0.5F;
+    }
+
+    /** Для автотеста: прокрутить список так, чтобы выбранная карточка ушла за верхний край. */
+    void scrollPastSelected() {
+        float[] r = selected == null ? null : cardRects.get(id(selected));
+        if (r != null) {
+            scrollTarget = Math.max(0, Math.min(maxScroll, r[3] + scroll - (M + HEAD_H + GAP) + 20));
+        }
+    }
+
     @Override
     protected void mouseClicked(int mouseX, int mouseY, int button) throws java.io.IOException {
         super.mouseClicked(mouseX, mouseY, button);
         if (button == 0 && inside(crossHit, mouseX, mouseY)) {
             select(null, "cross");
+            return;
+        }
+        if (button == 0 && inside(markerHit, mouseX, mouseY)) {
+            backToCard();
             return;
         }
         if (!lastPanel && (selected != null || slide > 0.01F)) {
@@ -399,18 +555,31 @@ public class NeuroScreen extends GuiScreen {
 
     @Override
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
-        long now = Minecraft.getSystemTime();
+        now = Minecraft.getSystemTime();
         long dt = lastFrame == 0 ? 0 : Math.max(0, Math.min(100, now - lastFrame));
         lastFrame = now;
         frameDt = dt;
         this.mouseX = mouseX;
         this.mouseY = mouseY;
         crossHit = null;
-        scroll += (scrollTarget - scroll) * (1 - (float) Math.exp(-dt / 70.0));
-        if (Math.abs(scrollTarget - scroll) < 0.05F) {
+        markerHit = null;
+        float ease = 1 - (float) Math.exp(-dt / 70.0);
+        if (Math.abs(scrollTarget - scroll) >= 0.05F) {
+            scroll += (scrollTarget - scroll) * ease;
+            listMoved = now;
+        } else {
             scroll = scrollTarget;
         }
+        if (Math.abs(pTarget - pScroll) >= 0.05F) {
+            pScroll += (pTarget - pScroll) * ease;
+            pMoved = now;
+        } else {
+            pScroll = pTarget;
+        }
         lastScroll = scroll;
+        int scale = new ScaledResolution(mc).getScaleFactor();
+        px = 1F / scale;
+        clips.clear();
 
         FontRenderer fr = mc.fontRenderer;
         float sw = width;
@@ -437,19 +606,15 @@ public class NeuroScreen extends GuiScreen {
         }
         Card sel = null;
         if (selected != null) {
-            for (Card c : cards) {
-                if (Arrays.equals(c.key(), selected)) {
-                    sel = c;
-                    break;
-                }
-            }
+            sel = find(cards, selected);
             if (sel == null) {
                 select(null, "clone gone"); // машину сломали или шаблон забрали
             } else {
                 shownCard = sel;
             }
         }
-        lastSelected = selected == null ? null : selected[0] + " " + selected[1] + " " + selected[2] + " " + selected[3];
+        lastSelected = selected == null ? null : id(selected);
+        tidyLinks();
 
         // столбцы одной ширины, сколько влезает; крайний правый — панель (Антон 04.12)
         int n = Math.max(1, (int) ((sw - 2 * M + GAP) / (COL_W + GAP)));
@@ -464,18 +629,31 @@ public class NeuroScreen extends GuiScreen {
         lastPanel = panel;
         lastColumnWidth = cw;
         lastCards = cards.size();
+        threadX = panel ? listR + GAP / 2 : -1; // дорожка нити — посередине зазора между списком и панелью
 
         drawHeader(fr, sw, cards.size(), attention);
 
         float top = M + HEAD_H + GAP;
         float bottom = sh - M;
-        // список
+        if (debugBottom > 0) {
+            bottom = Math.min(bottom, debugBottom);
+        }
+        // список — в слое: его края растворяются, если там есть ещё (Антон 04.12)
         labelHits.clear();
         labelGroups.clear();
         cardHits.clear();
         cardHitCards.clear();
+        cardRects.clear();
+        if (link != null) {
+            link.busy = false;
+            if (link.old != null) {
+                link.old.busy = false;
+            }
+        }
+        boolean layer = FadeLayer.begin(mc);
+        lastFade = layer;
         float contentH = 0;
-        scissor(M - 4, top, listR - M + 8, bottom - top); // по высоте — ровно до шапки и поля: зазор 5 не занят
+        pushClip(M - 4, top, listR - M + 8, bottom - top); // по высоте — ровно до шапки и поля: зазор 5 не занят
         float y = top - scroll;
         int index = 0;
         for (int g = 0; g < NeuroPanel.SLOTS; g++) {
@@ -487,6 +665,12 @@ public class NeuroScreen extends GuiScreen {
             }
             labelHits.add(new float[]{M, Math.max(top, y), listR - M, Math.min(y + LABEL - 2.5F, bottom) - Math.max(top, y)});
             labelGroups.add(g);
+            if (SHUT[g]) {
+                // свёрнутая группа: нить выбранного в ней клона идёт от черты подписи
+                for (int i = index; i < index + counts[g]; i++) {
+                    cardRects.put(id(cards.get(i).key()), new float[]{M, y, listR, y + 9, 1});
+                }
+            }
             y += LABEL;
             if (!SHUT[g]) {
                 int k = 0;
@@ -495,10 +679,11 @@ public class NeuroScreen extends GuiScreen {
                     int col = k % listCols;
                     float cx = M + col * (cw + GAP);
                     float cy = y + row * (CARD_H + GAP);
+                    Card c = cards.get(i);
+                    cardRects.put(id(c.key()), new float[]{cx, cy, cx + cw, cy + CARD_H, 0});
                     if (cy + CARD_H > top - 6 && cy < bottom + 6) {
-                        Card c = cards.get(i);
                         drawCard(fr, c, cx, cy, cw);
-                        if (c == sel) { // рамка цвета состояния вокруг выбранной (нить к панели — шаг 4в)
+                        if (c == sel && !panel) { // в одном столбце нити нет — только рамка цвета состояния
                             GlStateManager.disableTexture2D();
                             HudDraw.ring(cx - 1, cy - 1, cw + 2, CARD_H + 2, R + 1, 1, HudDraw.argb(c.color, 0.95F));
                         }
@@ -515,26 +700,36 @@ public class NeuroScreen extends GuiScreen {
             index += counts[g];
             contentH = y + scroll - top;
         }
-        noScissor();
+        if (panel) {
+            drawCardThreads(cards, top, bottom); // рамка и ветка нити — в слое списка, растворяются вместе с ним
+        }
+        popClip();
+        maxScroll = Math.max(0, contentH - GAP - (bottom - top));
+        scrollTarget = Math.min(scrollTarget, maxScroll);
+        lastMaxScroll = maxScroll;
+        FadeLayer.end(mc, scale, M - 4, top, listR - M + 8, bottom - top, top, FADE,
+                clamp(scroll / FADE), clamp((maxScroll - scroll) / FADE));
         if (cards.isEmpty()) {
             String none = I18n.format("matterrebirth.fs.none");
             float s = HelmetHud.smallScale(mc);
             HelmetHud.smallText(mc, fr, none, M + 1.5F, top + 1.75F, SOFT, s, 1, false);
         }
-        maxScroll = Math.max(0, contentH - GAP - (bottom - top));
-        scrollTarget = Math.min(scrollTarget, maxScroll);
-        lastMaxScroll = maxScroll;
+        // полоса прокрутки списка: тонкая, поверх правого края списка (зазор у панели занят нитью), только пока
+        // список едет, через 1 с гаснет; в одном столбце — в правом поле экрана (Антон 04.12)
+        float lb = maxScroll > 0 ? busy(listMoved) : 0;
+        lastListBar = lb;
+        if (lb > 0) {
+            vbar(panel ? listR - 2.25F : sw - M / 2, top, bottom, (bottom - top) / Math.max(1, contentH - GAP), scroll / maxScroll,
+                    0.12F * lb, 0.75F * lb);
+        }
 
         lastSections = "";
+        lastMarker = "none";
+        lastPanelBar = 0;
         if (panel) {
             slide = sel != null ? 1 : 0;
-            if (sel != null) {
-                drawDetails(fr, sel, listR + GAP, sw - M, top, bottom);
-                lastPanelKind = "details";
-            } else {
-                drawSummary(fr, cards, counts, attention, listR + GAP, sw - M, top, bottom);
-                lastPanelKind = "summary";
-            }
+            drawPanel(fr, cards, attention, listR, sw, top, bottom, scale);
+            lastPanelKind = sel != null ? "details" : "summary";
         } else {
             // один столбец: экран под шапкой притемняется, сведения въезжают справа поверх списка (Антон 04.12)
             float target = sel != null ? 1 : 0;
@@ -543,6 +738,7 @@ public class NeuroScreen extends GuiScreen {
                 slide = target;
             }
             lastPanelKind = "none";
+            pMax = 0;
             if (slide > 0 && shownCard != null) {
                 GlStateManager.disableTexture2D();
                 // притемнение плотное: сквозь стекло разделов не должен читаться список (05.12)
@@ -550,14 +746,831 @@ public class NeuroScreen extends GuiScreen {
                 HudDraw.fillRounded(0, M + HEAD_H, sw, sh - M - HEAD_H, 0, dark, dark);
                 float pw = Math.min(sw - 2 * M, 2 * COL_W + GAP); // один столбец — окно и так не шире
                 float off = (1 - slide) * (pw + M);
-                drawDetails(fr, shownCard, sw - M - pw + off, sw - M + off, top, bottom);
+                drawOverlay(fr, shownCard, sw - M - pw + off, sw - M + off, sw, top, bottom, scale);
                 lastPanelKind = "overlay";
             }
         }
+        lastPanelScroll = pScroll;
+        lastPanelMax = pMax;
+        finishLinks();
+        Link L = link;
+        lastThread = L == null ? "none" : L.tEnd != 0 ? "off" : L.old != null ? "switch" : L.busy ? "grow" : "on";
         GlStateManager.enableTexture2D();
         GlStateManager.enableAlpha();
         GlStateManager.enableDepth();
         GlStateManager.color(1, 1, 1, 1);
+    }
+
+    /**
+     * Панель справа (Антон 04.12): без выбора — сводка, при выборе — сведения о клоне. Прокручивается отдельно от списка:
+     * шапка сведений закреплена, разделы под ней едут, края растворяются; полоса — в правом поле экрана, видна всё
+     * время, пока не влезает, при прокрутке ярче. Нить: ветки от дорожки входят в цветные полоски разделов.
+     */
+    private void drawPanel(FontRenderer fr, List<Card> cards, int attention, float listR, float sw, float top, float bottom, int scale) {
+        float x0 = listR + GAP;
+        float x1 = sw - M;
+        float headY = top + LABEL;
+        float sTop = top + LABEL - GAP / 2;       // окно сводки: всё под подписью
+        float dTop = headY + DHEAD_H + GAP / 2;    // окно сведений: под закреплённой шапкой
+        float body = headY + DHEAD_H + GAP;
+        Link live = link;
+        Link old = live == null ? null : live.old;
+        Card liveCard = live == null ? null : find(cards, live.key);
+        Card oldCard = old == null ? null : find(cards, old.key);
+        if (live != null) {
+            live.oldSecs.clear();
+            if (old != null && old.tEnd != 0) {
+                live.from = Math.max(330, old.tEnd + old.gone - live.t0); // новые разделы — когда прошлые втянулись
+            }
+        }
+        sumBusy = false;
+        FadeLayer.begin(mc);
+        Pass po = null;
+        Pass ps = null;
+        Pass pl = null;
+        if (old != null && oldCard != null) { // уходящие сведения
+            po = new Pass(old, old.tEnd != 0 ? OFF : SWITCH_OUT, old.scroll);
+            po.k = 1;
+            pushClip(listR, dTop, sw - listR, bottom - dTop);
+            drawDetailsBody(fr, oldCard, old.det, x0, x1, body - po.scroll, po);
+            popClip();
+        }
+        if (live == null || live.tEnd != 0 || sumOut > 0 && now - sumOut < 600) { // сводка (и пока втягивается)
+            ps = new Pass(null, SUM, selected == null ? pScroll : sumScroll);
+            ps.record = selected == null;
+            pushClip(listR, sTop, sw - listR, bottom - sTop);
+            drawSummary(fr, cards, attention, x0, x1, top + LABEL - ps.scroll, ps);
+            popClip();
+        }
+        if (live != null && liveCard != null) {
+            boolean on = live.tEnd == 0;
+            pl = new Pass(live, on ? LIVE : OFF, on ? pScroll : live.scroll);
+            pl.record = on;
+            pl.k = 1;
+            pushClip(listR, dTop, sw - listR, bottom - dTop);
+            drawDetailsBody(fr, liveCard, on ? liveDetails(liveCard) : live.det, x0, x1, body - pl.scroll, pl);
+            popClip();
+        }
+        Pass act = selected != null ? pl : ps;
+        float actTop = selected != null ? dTop : sTop;
+        pMax = act == null || Float.isNaN(act.contentBottom) ? 0 : Math.max(0, act.contentBottom - bottom);
+        pTarget = Math.min(pTarget, pMax);
+        float lt = Math.min(sTop, dTop);
+        FadeLayer.end(mc, scale, listR, lt, sw - listR, bottom - lt, actTop, FADE, clamp(pScroll / FADE), clamp((pMax - pScroll) / FADE));
+
+        label(fr, I18n.format(selected != null ? "matterrebirth.fs.details" : "matterrebirth.fs.summary"), VIOLET, x0 + 1.5F, x1, top, false, false);
+        // шапки сведений закреплены; уходящая — первой, новая прорастает, когда та втянулась
+        if (po != null) {
+            po.k = 0;
+            drawDetailsHead(fr, oldCard, x0, headY, x1, po, false);
+        }
+        if (pl != null) {
+            pl.k = 0;
+            drawDetailsHead(fr, liveCard, x0, headY, x1, pl, live.tEnd == 0);
+        }
+        // дорожка нити
+        if (pl != null) {
+            span(live, pl, bottom);
+        }
+        if (po != null && old.cum != null) {
+            track(old, old.tEnd == 0 ? live : null, bottom); // снятый раньше втягивается сам по себе
+        }
+        if (pl != null && live.cum != null) {
+            track(live, null, bottom);
+            if (live.tEnd == 0) {
+                marker(live);
+            }
+        }
+        // полоса прокрутки панели
+        float pb = busy(pMoved);
+        lastPanelBar = pMax > 0 ? 0.34F + 0.46F * pb : 0;
+        if (pMax > 0) {
+            vbar(sw - M / 2, actTop, bottom, (bottom - actTop) / (bottom - actTop + pMax), pScroll / pMax, 0.11F + 0.05F * pb, 0.34F + 0.46F * pb);
+        }
+    }
+
+    /** Один столбец: сведения поверх списка; разделы под шапкой прокручиваются, полоса — в правом поле. */
+    private void drawOverlay(FontRenderer fr, Card c, float x0, float x1, float sw, float top, float bottom, int scale) {
+        float headY = top + LABEL;
+        float dTop = headY + DHEAD_H + GAP / 2;
+        Pass p = new Pass(null, STATIC, pScroll);
+        p.record = true;
+        p.k = 1;
+        FadeLayer.begin(mc);
+        pushClip(0, dTop, sw, bottom - dTop);
+        drawDetailsBody(fr, c, liveDetails(c), x0, x1, headY + DHEAD_H + GAP - pScroll, p);
+        popClip();
+        pMax = Float.isNaN(p.contentBottom) ? 0 : Math.max(0, p.contentBottom - bottom);
+        pTarget = Math.min(pTarget, pMax);
+        FadeLayer.end(mc, scale, 0, dTop, sw, bottom - dTop, dTop, FADE, clamp(pScroll / FADE), clamp((pMax - pScroll) / FADE));
+        label(fr, I18n.format("matterrebirth.fs.details"), VIOLET, x0 + 1.5F, x1, top, false, false);
+        p.k = 0;
+        drawDetailsHead(fr, c, x0, headY, x1, p, selected != null);
+        float pb = busy(pMoved);
+        lastPanelBar = pMax > 0 ? 0.34F + 0.46F * pb : 0;
+        if (pMax > 0 && x1 >= sw - M - 0.5F) { // пока сведения въезжают — без полосы
+            vbar(sw - M / 2, dTop, bottom, (bottom - dTop) / (bottom - dTop + pMax), pScroll / pMax, 0.11F + 0.05F * pb, 0.34F + 0.46F * pb);
+        }
+    }
+
+    /** Сведения о машине выбранной карточки: свежие или последние присланные (панель не мигает, пока приходят новые). */
+    @Nullable
+    private NeuroInfoMessage.Details liveDetails(Card c) {
+        NeuroInfoMessage.Details d = details;
+        if (d != null && c.is(d)) {
+            lastDetails = d;
+            return d;
+        }
+        return lastDetails != null && c.is(lastDetails) ? lastDetails : null;
+    }
+
+    // --- нить выбора (шаг 4в; Антон 04.12, раскадровка panel-svedeniy.html) ---
+
+    @Nullable
+    private static Card find(List<Card> cards, int[] key) {
+        for (Card c : cards) {
+            if (Arrays.equals(c.key(), key)) {
+                return c;
+            }
+        }
+        return null;
+    }
+
+    /** Машина «dim x y z». */
+    static String id(int[] key) {
+        return key[0] + " " + key[1] + " " + key[2] + " " + key[3];
+    }
+
+    /** Запасной выход: нить, которая почему-то не закончилась, через 4 с убирается. */
+    private void tidyLinks() {
+        Link L = link;
+        if (L == null) {
+            return;
+        }
+        if (L.old != null && now - L.t0 > 4000) {
+            L.old = null;
+        }
+        if (L.tEnd != 0 && now - L.tEnd > 4000) {
+            link = null;
+        }
+    }
+
+    /** Конец кадра: ушедшая нить убирается; сводка прорастает, когда разделы сведений втянулись. */
+    private void finishLinks() {
+        Link L = link;
+        if (L != null && L.old != null && !L.old.busy && now - L.t0 > 250) {
+            L.old = null;
+        }
+        if (L != null && L.tEnd != 0) {
+            sumIn = L.tEnd + (long) L.gone;
+            if (!L.busy && now - L.tEnd > 250) {
+                link = null;
+            }
+        } else if (L != null && sumOut > 0 && now - sumOut > 600) {
+            sumIn = 0; // сводка втянулась, пока выбран клон
+        }
+        if (link == null) {
+            sumOut = 0;
+            if (sumIn > 0 && !sumBusy && now > sumIn) {
+                sumIn = 0;
+            }
+        }
+    }
+
+    /** Рамки выбранной (и уходящей) карточки и ветки нити от них к дорожке — в слое списка. */
+    private void drawCardThreads(List<Card> cards, float top, float bottom) {
+        Link L = link;
+        if (L == null) {
+            return;
+        }
+        Link old = L.old;
+        if (old != null) {
+            place(old, cards, top, bottom);
+        }
+        place(L, cards, top, bottom);
+        if (old != null) {
+            drawCardThread(old, old.tEnd == 0 ? L : null);
+        }
+        drawCardThread(L, null);
+    }
+
+    /** Путь ветки и место встречи с дорожкой по раскладке этого кадра; карточка за краем списка — к метке. */
+    private void place(Link x, List<Card> cards, float top, float bottom) {
+        float[] r = cardRects.get(x.id);
+        x.path = null;
+        x.cum = null;
+        x.rect = r;
+        if (r == null) {
+            return;
+        }
+        Card c = find(cards, x.key);
+        if (c != null) {
+            x.color = c.color;
+        }
+        float my = (r[1] + r[3]) / 2;
+        x.vis = Math.min(clamp((my - top - 5) / 12.5F), clamp((bottom - 5 - my) / 12.5F));
+        x.path = path(r, threadX);
+        x.cum = cum(x.path);
+        x.len = x.cum[x.cum.length - 1];
+        x.v = Math.max(VEL, x.len / REACH_MS);
+        x.reach = 60 + x.len / x.v;
+        x.up = my < (top + bottom) / 2;
+        x.kx = Math.max(M + 7, r[2] - 15);
+        x.ky = x.up ? top - GAP / 2 : bottom + GAP;
+        x.jy = x.vis >= 0.5F ? x.path[x.path.length - 1] : x.ky;
+    }
+
+    private void drawCardThread(Link x, @Nullable Link newer) {
+        if (x.cum == null) {
+            return;
+        }
+        float e = now - x.t0;
+        float a = 0;
+        float b = Math.min(x.len, (e - 60) * x.v);
+        float fa = clamp(e / 200);
+        boolean live = x.tEnd == 0 && newer == null;
+        if (newer != null) { // смена карточки: старая ветка втягивается в дорожку
+            float eN = now - newer.t0;
+            a = eN * x.v * 1.5F;
+            fa *= 1 - clamp(eN / 200);
+        } else if (x.tEnd != 0) { // снят выбор: после разделов и дорожки нить уходит в карточку
+            float e2 = now - x.tEnd;
+            float tG = offReach(x);
+            float v = x.v * 1.5F; // как по дорожке, но длинная ветка — не дольше REACH_MS / 1,5
+            b = Math.min(b, x.len - Math.max(0, e2 - tG) * v);
+            fa = Math.min(fa, 1 - clamp((e2 - tG - x.len / v) / 200));
+        }
+        float[] r = x.rect;
+        GlStateManager.disableTexture2D();
+        if (fa > 0 && r[4] == 0) { // рамка цвета состояния вокруг карточки
+            HudDraw.ring(r[0] - 1, r[1] - 1, r[2] - r[0] + 2, r[3] - r[1] + 2, R + 1, 1, HudDraw.argb(x.color, 0.95F * fa));
+        }
+        if (b > a && x.vis > 0) {
+            cable(cut(x.path, x.cum, a, b), x.color, x.vis);
+        }
+        if (live) {
+            if (b < x.len) {
+                x.busy = true;
+                if (b > 0 && x.vis > 0) {
+                    float[] p = at(x.path, x.cum, b);
+                    tip(p[0], p[1], x.vis);
+                }
+            }
+            // один белый импульс от карточки
+            float ip = (e - 200) * PULSE * x.v;
+            if (ip > 0 && ip - PULSE_LEN < x.len && x.vis > 0) {
+                pulse(cut(x.path, x.cum, ip - PULSE_LEN, Math.min(ip, x.len)), x.vis);
+            }
+        } else if (fa > 0 || b > a) {
+            x.busy = true;
+        }
+    }
+
+    /** Снят выбор: через сколько мс дорожка втянется до места встречи. */
+    private static float offReach(Link x) {
+        float d = Float.isNaN(x.top) ? 0 : Math.max(x.jy - x.top, x.bot - x.jy);
+        return OFF_DELAY + Math.max(0, d) / OFF_VEL;
+    }
+
+    /** Дорожка выбранного: от шапки (или места встречи, если оно выше) до нижней видимой ветки (или места встречи). */
+    private void span(Link x, Pass p, float bottom) {
+        if (x.tEnd != 0 || x.cum == null || Float.isNaN(p.headMid)) {
+            return; // снятый держит прежнюю
+        }
+        float lm = Float.isNaN(p.lastMid) ? p.headMid : Math.max(p.headMid, Math.min(bottom, p.lastMid));
+        x.top = Math.min(p.headMid, x.jy);
+        x.bot = Math.max(lm, x.jy);
+    }
+
+    /**
+     * Дорожка между списком и панелью: растёт от места встречи вверх и вниз, по ней бежит импульс. Смена карточки —
+     * старый цвет остаётся только там, куда волна нового ещё не дошла (newer — новый выбор). Снят выбор — концы
+     * втягиваются к месту встречи.
+     */
+    private void track(Link x, @Nullable Link newer, float bottom) {
+        if (Float.isNaN(x.top)) {
+            return;
+        }
+        float gx = threadX;
+        float j = x.jy;
+        float top = x.top;
+        float bot = x.bot;
+        float e = now - x.t0;
+        float ex = e >= x.reach ? (e - x.reach) * VEL : -1;
+        if (newer != null) {
+            if (ex < 0) {
+                return;
+            }
+            float eN = now - newer.t0;
+            float jn = newer.jy;
+            if (!Float.isNaN(newer.top)) { // лишнее за пределами новой дорожки уходит, когда волна дошла до её края
+                if (top < newer.top) {
+                    top = Math.min(newer.top, top + Math.max(0, eN - newer.reach - (jn - newer.top) / VEL) * VEL);
+                }
+                if (bot > newer.bot) {
+                    bot = Math.max(newer.bot, bot - Math.max(0, eN - newer.reach - (newer.bot - jn) / VEL) * VEL);
+                }
+            }
+            top = Math.max(top, j - ex);
+            bot = Math.min(bot, j + ex);
+            float w = eN >= newer.reach ? (eN - newer.reach) * VEL : -1;
+            if (w < 0) {
+                seg(gx, top, gx, bot, x.color, 1);
+                x.busy = true;
+                return;
+            }
+            float fu = jn - w;
+            float fd = jn + w;
+            if (fu > top) {
+                seg(gx, top, gx, Math.min(bot, fu), x.color, 1);
+            }
+            if (fd < bot) {
+                seg(gx, Math.max(top, fd), gx, bot, x.color, 1);
+            }
+            if (fu > top && Math.min(bot, fu) > top || fd < bot && Math.max(top, fd) < bot) {
+                x.busy = true;
+            }
+            return;
+        }
+        if (ex < 0) {
+            return;
+        }
+        float yu = Math.max(top, j - ex);
+        float yd = Math.min(bot, j + ex);
+        if (x.tEnd != 0) {
+            float r = Math.max(0, now - x.tEnd - OFF_DELAY) * OFF_VEL;
+            yu = Math.max(yu, Math.min(j, top + r));
+            yd = Math.min(yd, Math.max(j, bot - r));
+            seg(gx, yu, gx, j, x.color, 1);
+            seg(gx, j, gx, yd, x.color, 1);
+            if (yd - yu > 0.5F) {
+                x.busy = true;
+            }
+            return;
+        }
+        seg(gx, yu, gx, j, x.color, 1);
+        seg(gx, j, gx, yd, x.color, 1);
+        if (yu > top) {
+            tip(gx, yu, 1);
+        }
+        if (yd < bot) {
+            tip(gx, yd, 1);
+        }
+        if (yu > top || yd < bot) {
+            x.busy = true;
+        }
+        // карточка у самого края: дорожка тянется и к ней, и к метке — каждая со своей прозрачностью
+        if (x.vis > 0 && x.vis < 1 && yu <= top && yd >= bot) {
+            float other = x.vis >= 0.5F ? x.ky : x.path[x.path.length - 1];
+            float a = x.vis >= 0.5F ? 1 - x.vis : x.vis;
+            if (other < top) {
+                seg(gx, other, gx, top, x.color, a);
+            } else if (other > bot) {
+                seg(gx, bot, gx, other, x.color, a);
+            }
+        }
+        // импульс: с ветки на дорожку, от места встречи вверх и вниз
+        float ie = (e - 200) * PULSE * x.v - x.len;
+        if (ie > 0) {
+            for (int s = -1; s <= 1; s += 2) {
+                float lim = s < 0 ? top : bot;
+                float ya = j + s * Math.max(0, ie - PULSE_LEN);
+                float yb = j + s * ie;
+                ya = s < 0 ? Math.max(lim, ya) : Math.min(lim, ya);
+                yb = s < 0 ? Math.max(lim, yb) : Math.min(lim, yb);
+                if (Math.abs(yb - ya) > 0.5F) {
+                    pulse(new float[]{gx, ya, gx, yb}, 1);
+                }
+            }
+        }
+        if (ie - PULSE_LEN < Math.max(j - top, bot - j)) {
+            x.busy = true;
+        }
+    }
+
+    /** Метка ▲ над списком (▼ под ним): выбранная карточка уехала за край — нить перецепляется на неё (Антон 04.12). */
+    private void marker(Link x) {
+        float a = (1 - x.vis) * clamp((now - x.t0) / 200F);
+        if (a <= 0.01F) {
+            return;
+        }
+        lastMarker = x.up ? "up" : "down";
+        float kx = x.kx;
+        float ky = x.ky;
+        markerHit = new float[]{kx - 7, ky - 3.5F, 14, 7};
+        boolean hover = inside(markerHit, mouseX, mouseY);
+        seg(kx + 5.5F, ky, threadX, ky, x.color, a);
+        GlStateManager.disableTexture2D();
+        int fill = HudDraw.argb(hover ? 0x2A2140 : 0x141020, 0.85F * a);
+        HudDraw.fillRounded(kx - 5.5F, ky - 2, 11, 4, 2, fill, fill);
+        HudDraw.ring(kx - 5.5F, ky - 2, 11, 4, 2, hover ? 0.5F : 0.375F, HudDraw.argb(x.color, a));
+        int c = HudDraw.argb(x.color, a);
+        float d = x.up ? -1 : 1;
+        HudDraw.line(kx - 2, ky - d, kx, ky + d, 0.625F, c);
+        HudDraw.line(kx, ky + d, kx + 2, ky - d, 0.625F, c);
+    }
+
+    /**
+     * Начало раздела панели: ветка нити от дорожки к его полоске, рост слева направо со светящейся кромкой (или
+     * втягивание справа налево). name — имя для автотеста (null — не записывать). false — раздела в этом кадре не
+     * видно; иначе нарисовать его и вызвать secEnd.
+     */
+    private boolean secBegin(Pass p, @Nullable String name, float x0, float y, float x1, float h) {
+        int k = p.k++;
+        if (p.record && name != null) {
+            lastSections += (lastSections.isEmpty() ? "" : "|") + name;
+        }
+        float mid = y + h / 2;
+        if (k == 0 && p.kind != SUM) {
+            p.headMid = mid;
+        } else {
+            if (Float.isNaN(p.firstTop)) {
+                p.firstTop = y;
+            }
+            p.lastMid = mid;
+            float b = y + h + p.scroll;
+            p.contentBottom = Float.isNaN(p.contentBottom) ? b : Math.max(p.contentBottom, b);
+        }
+        progress(p, k, name == null ? "#" + k : name, y, y + h);
+        float sp = prog[0];
+        float bp = prog[1];
+        p.clipped = false;
+        if (p.link != null && bp > 0 && threadX >= 0) {
+            float bx = x0 + 3.4F; // в цветную полоску раздела
+            seg(threadX, mid, threadX + (bx - threadX) * bp, mid, p.link.color, 1);
+        }
+        float[] clip = clips.peek();
+        if (sp <= 0 || clip != null && (y + h + 4 < clip[1] || y - 4 > clip[3])) {
+            return false;
+        }
+        if (sp < 1) {
+            float q = 1 - (1 - sp) * (1 - sp) * (1 - sp);
+            p.edgeX = x0 + (x1 - x0 + 1) * q;
+            p.edgeY = y;
+            p.edgeH = h;
+            p.edgeP = sp;
+            p.edgeColor = progEdge;
+            pushClip(x0 - 4, y - 4, p.edgeX - x0 + 4, h + 8);
+            p.clipped = true;
+        }
+        return true;
+    }
+
+    /** Конец раздела: светящаяся кромка, пока раздел растёт или втягивается. */
+    private void secEnd(Pass p) {
+        if (!p.clipped) {
+            return;
+        }
+        popClip();
+        p.clipped = false;
+        float a = 1 - p.edgeP;
+        GlStateManager.disableTexture2D();
+        HudDraw.line(p.edgeX, p.edgeY + 1.5F, p.edgeX, p.edgeY + p.edgeH - 1.5F, 3, HudDraw.argb(p.edgeColor, 0.22F * a));
+        HudDraw.line(p.edgeX, p.edgeY + 1.5F, p.edgeX, p.edgeY + p.edgeH - 1.5F, 1, HudDraw.argb(p.edgeColor, a));
+    }
+
+    /**
+     * Сколько видно раздела k (prog[0], ≤0 — нет, ≥1 — целиком) и его ветки (prog[1]) и цвет кромки (progEdge).
+     * Выбран — ветка от дорожки и рост, когда дорожка от места встречи дошла до раздела; снят — втягивание к месту
+     * встречи; смена — волна нового цвета от места встречи новой ветки; сводка — втягивается при выборе, прорастает,
+     * когда разделы сведений втянулись (раскадровка, времена — оттуда же).
+     */
+    private void progress(Pass p, int k, String key, float y0, float y1) {
+        float sp = 1;
+        float bp = 1;
+        int edge = NEUTRAL;
+        float mid = (y0 + y1) / 2;
+        Link x = p.link;
+        if (p.kind == SUM) {
+            if (sumIn > 0) {
+                sp = Math.min(sp, (now - sumIn - k * 60) / GROW_MS);
+            }
+            if (sumOut > 0) {
+                sp = Math.min(sp, 1 - (now - sumOut - k * 20) / SHRINK_MS);
+            }
+            if (sp < 1) {
+                sumBusy = true;
+            }
+            bp = 0;
+        } else if (x != null) {
+            edge = x.color;
+            float e = now - x.t0;
+            float tk = Math.max(x.reach + Math.abs(mid - x.jy) / VEL, x.from);
+            Float seen = x.seen.get(key);
+            if (seen == null) { // раздел появился позже (сведения пришли) — растёт с этого мгновения
+                seen = e;
+                x.seen.put(key, seen);
+            }
+            tk = Math.max(tk, seen);
+            for (float[] o : x.oldSecs) {
+                if (o[0] < y1 && o[1] > y0) {
+                    tk = Math.max(tk, o[2]); // на этом месте ещё уходит раздел прошлого выбора
+                }
+            }
+            sp = (e - tk - BRANCH_MS) / GROW_MS;
+            bp = easeOut((e - tk) / BRANCH_MS);
+            if (p.kind == LIVE) {
+                if (sp < 1) {
+                    x.busy = true;
+                }
+            } else if (p.kind == OFF) {
+                float e2 = now - x.tEnd;
+                float d = Float.isNaN(x.top) ? 0 : mid < x.jy ? mid - x.top : x.bot - mid;
+                float tq = OFF_DELAY + Math.max(0, d) / OFF_VEL;
+                x.gone = Math.max(x.gone, tq);
+                sp = Math.min(sp, 1 - (e2 - (tq - 290)) / SHRINK_MS);
+                bp = Math.min(bp, 1 - (e2 - (tq - 90)) / BRANCH_MS);
+            } else if (p.kind == SWITCH_OUT && link != null) {
+                Link n = link;
+                float eN = now - n.t0;
+                float near = Math.max(y0, Math.min(y1, n.jy));
+                float rk = n.reach + Math.abs(near - n.jy) / VEL;
+                n.oldSecs.add(new float[]{y0, y1, rk + SHRINK_MS});
+                sp = Math.min(sp, 1 - (eN - rk) / SHRINK_MS);
+                bp = Math.min(bp, 1 - (eN - rk - SHRINK_MS) / BRANCH_MS);
+                edge = n.color;
+            }
+            if (p.kind != LIVE && (sp > 0 || bp > 0)) {
+                x.busy = true;
+            }
+        }
+        prog[0] = sp;
+        prog[1] = clamp(bp);
+        progEdge = edge;
+    }
+
+    /** Путь ветки от правого края карточки r (x0, y0, x1, y1) к дорожке gx; не у дорожки — по зазору столбцов вниз в зазор под рядом. */
+    private static float[] path(float[] r, float gx) {
+        float my = (r[1] + r[3]) / 2;
+        float[] p = new float[32];
+        int n = 0;
+        p[n++] = r[2];
+        p[n++] = my;
+        if (gx - r[2] > 10) {
+            float x1 = r[2] + GAP / 2;
+            float yy = r[3] + GAP / 2;
+            float rr = 1.75F;
+            p[n++] = x1 - rr;
+            p[n++] = my;
+            n = corner(p, n, x1, my, x1 - rr, my, x1, my + rr);
+            p[n++] = x1;
+            p[n++] = yy - rr;
+            n = corner(p, n, x1, yy, x1, yy - rr, x1 + rr, yy);
+            p[n++] = gx;
+            p[n++] = yy;
+        } else {
+            p[n++] = gx;
+            p[n++] = my;
+        }
+        return Arrays.copyOf(p, n);
+    }
+
+    /** Скругление угла: кривая от (ax, ay) к (bx, by) с вершиной (cx, cy), 6 точек. */
+    private static int corner(float[] p, int n, float cx, float cy, float ax, float ay, float bx, float by) {
+        for (int i = 1; i <= 6; i++) {
+            float q = i / 6F;
+            float a = 1 - q;
+            p[n++] = a * a * ax + 2 * a * q * cx + q * q * bx;
+            p[n++] = a * a * ay + 2 * a * q * cy + q * q * by;
+        }
+        return n;
+    }
+
+    /** Длина пути до каждой точки. */
+    private static float[] cum(float[] p) {
+        float[] c = new float[p.length / 2];
+        for (int i = 1; i < c.length; i++) {
+            c[i] = c[i - 1] + (float) Math.hypot(p[2 * i] - p[2 * i - 2], p[2 * i + 1] - p[2 * i - 1]);
+        }
+        return c;
+    }
+
+    /** Часть пути от длины a до длины b или null. */
+    @Nullable
+    private static float[] cut(float[] p, float[] c, float a, float b) {
+        a = Math.max(0, a);
+        b = Math.min(c[c.length - 1], b);
+        if (b - a < 0.05F) {
+            return null;
+        }
+        float[] out = new float[p.length + 4];
+        int n = 0;
+        for (int i = 1; i < c.length; i++) {
+            float s0 = c[i - 1];
+            float s1 = c[i];
+            if (s1 < a) {
+                continue;
+            }
+            if (s0 > b) {
+                break;
+            }
+            float sg = s1 - s0 > 1e-5F ? s1 - s0 : 1;
+            if (n == 0) {
+                float t = clamp((a - s0) / sg);
+                out[n++] = p[2 * i - 2] + (p[2 * i] - p[2 * i - 2]) * t;
+                out[n++] = p[2 * i - 1] + (p[2 * i + 1] - p[2 * i - 1]) * t;
+            }
+            float t = clamp((b - s0) / sg);
+            float x = p[2 * i - 2] + (p[2 * i] - p[2 * i - 2]) * t;
+            float y = p[2 * i - 1] + (p[2 * i + 1] - p[2 * i - 1]) * t;
+            if (Math.abs(x - out[n - 2]) + Math.abs(y - out[n - 1]) > 1e-4F) {
+                out[n++] = x;
+                out[n++] = y;
+            }
+        }
+        return n >= 4 ? Arrays.copyOf(out, n) : null;
+    }
+
+    /** Точка пути на длине s. */
+    private static float[] at(float[] p, float[] c, float s) {
+        for (int i = 1; i < c.length; i++) {
+            if (c[i] >= s) {
+                float t = clamp((s - c[i - 1]) / Math.max(1e-5F, c[i] - c[i - 1]));
+                return new float[]{p[2 * i - 2] + (p[2 * i] - p[2 * i - 2]) * t, p[2 * i - 1] + (p[2 * i + 1] - p[2 * i - 1]) * t};
+            }
+        }
+        return new float[]{p[p.length - 2], p[p.length - 1]};
+    }
+
+    /** Нить: тёмная оболочка, ореол и тонкая светящаяся жила (как нити групп в раскадровке). */
+    private void cable(@Nullable float[] p, int color, float a) {
+        if (p == null || a <= 0.01F) {
+            return;
+        }
+        GlStateManager.disableTexture2D();
+        HudDraw.polyline(p, 0.9F, HudDraw.argb(0x08060E, 0.6F * a));
+        HudDraw.polyline(p, 2.05F, HudDraw.argb(color, 0.13F * a));
+        HudDraw.polyline(p, 1.05F, HudDraw.argb(color, 0.3F * a));
+        HudDraw.polyline(p, Math.max(0.3F, 1.2F * px), HudDraw.argb(color, a)); // не тоньше экранного пикселя
+    }
+
+    private void seg(float x0, float y0, float x1, float y1, int color, float a) {
+        if (Math.abs(x1 - x0) + Math.abs(y1 - y0) >= 0.1F) {
+            cable(new float[]{x0, y0, x1, y1}, color, a);
+        }
+    }
+
+    /** Белый импульс по нити. */
+    private void pulse(@Nullable float[] p, float a) {
+        if (p == null) {
+            return;
+        }
+        GlStateManager.disableTexture2D();
+        HudDraw.polyline(p, 2.4F, HudDraw.argb(0xFFFFFF, 0.16F * a));
+        HudDraw.polyline(p, 1.2F, HudDraw.argb(0xFFFFFF, 0.4F * a));
+        HudDraw.polyline(p, Math.max(0.4F, 1.2F * px), HudDraw.argb(0xFFFFFF, 0.95F * a));
+    }
+
+    /** Светящийся кончик растущей нити. */
+    private void tip(float x, float y, float a) {
+        GlStateManager.disableTexture2D();
+        HudDraw.radial(x, y, 0.6F, 3, HudDraw.argb(0xFFFFFF, a), HudDraw.argb(0xFFFFFF, 0));
+    }
+
+    // --- прокрутка ---
+
+    /** Тонкая полоса прокрутки: дорожка и ползунок (доля видимого frac, положение pos 0..1). */
+    private void vbar(float xc, float y0, float y1, float frac, float pos, float trackA, float handleA) {
+        float w = 1.5F;
+        float len = y1 - y0;
+        if (len <= 0 || handleA <= 0) {
+            return;
+        }
+        float h = Math.max(12, len * Math.min(1, frac));
+        float y = y0 + (len - h) * clamp(pos);
+        GlStateManager.disableTexture2D();
+        int t = HudDraw.argb(0xFFFFFF, trackA);
+        HudDraw.fillRounded(xc - w / 2, y0, w, len, w / 2, t, t);
+        int c = HudDraw.argb(0xFFFFFF, handleA);
+        HudDraw.fillRounded(xc - w / 2, y, w, h, w / 2, c, c);
+    }
+
+    /** 1, пока едет и ещё секунду после, затем за 0,3 с гаснет до 0 (Антон 04.12). */
+    private float busy(long moved) {
+        return 1 - clamp((now - moved - 1000) / 300F);
+    }
+
+    private static float clamp(float v) {
+        return v < 0 ? 0 : v > 1 ? 1 : v;
+    }
+
+    private static float easeOut(float v) {
+        float q = 1 - clamp(v);
+        return 1 - q * q * q;
+    }
+
+    /** Обрезка рисования прямоугольником (пиксели интерфейса), внутри текущей. */
+    private void pushClip(float x, float y, float w, float h) {
+        float[] r = {x, y, x + Math.max(0, w), y + Math.max(0, h)};
+        float[] o = clips.peek();
+        if (o != null) {
+            r[0] = Math.max(r[0], o[0]);
+            r[1] = Math.max(r[1], o[1]);
+            r[2] = Math.min(r[2], o[2]);
+            r[3] = Math.min(r[3], o[3]);
+        }
+        clips.push(r);
+        applyClip(r);
+    }
+
+    private void popClip() {
+        clips.pop();
+        float[] o = clips.peek();
+        if (o == null) {
+            GL11.glDisable(GL11.GL_SCISSOR_TEST);
+        } else {
+            applyClip(o);
+        }
+    }
+
+    private void applyClip(float[] r) {
+        float f = 1 / px;
+        int x0 = Math.round(r[0] * f);
+        int x1 = Math.round(r[2] * f);
+        int y0 = Math.round(r[1] * f);
+        int y1 = Math.round(r[3] * f);
+        GL11.glEnable(GL11.GL_SCISSOR_TEST);
+        GL11.glScissor(x0, mc.displayHeight - y1, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
+    }
+
+    /** Нить выбора (Антон 04.12): ветка от карточки к дорожке между списком и панелью, по дорожке — ветки в разделы. */
+    private static final class Link {
+        final int[] key;
+        final String id;
+        final long t0;
+        int color;
+        /** Когда сняли выбор (0 — выбран). */
+        long tEnd;
+        /** Уходящий выбор: при смене карточки или ещё втягивающийся после снятия. */
+        @Nullable
+        Link old;
+        /** Сведения и прокрутка панели на момент ухода. */
+        @Nullable
+        NeuroInfoMessage.Details det;
+        float scroll;
+        /** Раньше этого (мс от t0) разделы не растут: сводка ещё втягивается или прошлые сведения уходят. */
+        float from;
+        /** Раскладка кадра: карточка, путь ветки, длины, место встречи, видимость карточки, метка. */
+        @Nullable
+        float[] rect;
+        @Nullable
+        float[] path;
+        @Nullable
+        float[] cum;
+        float len;
+        float v = VEL;
+        float reach;
+        float jy;
+        float vis = 1;
+        float kx;
+        float ky;
+        boolean up;
+        /** Дорожка: верх и низ (у снятого — какой была). */
+        float top = Float.NaN;
+        float bot = Float.NaN;
+        /** Снят выбор: через сколько мс втянулся последний раздел. */
+        float gone;
+        /** В этом кадре что-то ещё растёт или уходит. */
+        boolean busy;
+        final Map<String, Float> seen = new HashMap<>();
+        /** Разделы прошлого выбора в этом кадре: верх, низ, когда уйдут (мс от t0). */
+        final List<float[]> oldSecs = new ArrayList<>();
+
+        Link(int[] key, long t0, int color) {
+            this.key = key;
+            this.id = id(key);
+            this.t0 = t0;
+            this.color = color;
+        }
+    }
+
+    /** Разделы панели в этом кадре: чьи, как, с какой прокруткой; что нарисовано (для дорожки и предела прокрутки). */
+    private static final class Pass {
+        @Nullable
+        final Link link;
+        final int kind;
+        final float scroll;
+        /** Приставка имён полос (у уходящих свои значения). */
+        final String bars;
+        boolean record;
+        int k;
+        float headMid = Float.NaN;
+        float lastMid = Float.NaN;
+        float firstTop = Float.NaN;
+        float contentBottom = Float.NaN;
+        boolean clipped;
+        float edgeX;
+        float edgeY;
+        float edgeH;
+        float edgeP;
+        int edgeColor;
+
+        Pass(@Nullable Link link, int kind, float scroll) {
+            this.link = link;
+            this.kind = kind;
+            this.scroll = scroll;
+            this.bars = link == null ? "" : link.id + ":";
+        }
     }
 
     private void drawHeader(FontRenderer fr, float sw, int total, int attention) {
@@ -715,22 +1728,23 @@ public class NeuroScreen extends GuiScreen {
         return w * s;
     }
 
-    // --- панель сводки (шаг 4а — из списка; 4б — энергия, UU и время от сервера) ---
+    // --- панель сводки (шаг 4а — из списка; 4б — энергия, UU и время от сервера; 4в — прокрутка, все разделы) ---
 
-    private void drawSummary(FontRenderer fr, List<Card> cards, int[] counts, int attention, float x0, float x1, float top, float bottom) {
-        label(fr, I18n.format("matterrebirth.fs.summary"), VIOLET, x0 + 1.5F, x1, top, false, false);
-        float y = top + LABEL;
+    /** Сводка под подписью: y — верх первого раздела с учётом прокрутки; что не влезло — видно прокруткой. */
+    private void drawSummary(FontRenderer fr, List<Card> cards, int attention, float x0, float x1, float y, Pass p) {
         float s = HelmetHud.smallScale(mc);
-        // число клонов
-        // подсказка переносится по словам, а не обрезается (05.12: в узкой панели обрывалась на полуслове)
+        // число клонов; подсказка переносится по словам, а не обрезается (05.12: в узкой панели обрывалась на полуслове)
         List<String> hint = cards.isEmpty() ? new ArrayList<>() // без клонов выбирать и сворачивать нечего
                 : fr.listFormattedStringToWidth(I18n.format("matterrebirth.fs.summary_hint"), Math.max(1, (int) ((x1 - x0 - 17) / s)));
         float h = hint.isEmpty() ? 19 : 16.5F + hint.size() * ROW + 2.5F;
-        section(x0, y, x1, h, null);
-        String head = clones(cards.size()) + " · " + attentionText(attention);
-        NeuroPanel.text(fr, fr.trimStringToWidth(head, (int) (x1 - x0 - 17)), x0 + 10, y + 4.5F, WHITE, 1);
-        for (int i = 0; i < hint.size(); i++) {
-            HelmetHud.smallText(mc, fr, hint.get(i), x0 + 10, y + 16.5F + i * ROW, GREY, s, 1, false);
+        if (secBegin(p, null, x0, y, x1, h)) {
+            section(x0, y, x1, h, null);
+            String head = clones(cards.size()) + " · " + attentionText(attention);
+            NeuroPanel.text(fr, fr.trimStringToWidth(head, (int) (x1 - x0 - 17)), x0 + 10, y + 4.5F, WHITE, 1);
+            for (int i = 0; i < hint.size(); i++) {
+                HelmetHud.smallText(mc, fr, hint.get(i), x0 + 10, y + 16.5F + i * ROW, GREY, s, 1, false);
+            }
+            secEnd(p);
         }
         y += h + GAP;
         NeuroInfoMessage.Summary sum = info;
@@ -748,8 +1762,7 @@ public class NeuroScreen extends GuiScreen {
                 rows.add(row(I18n.format("matterrebirth.fs.sum.hold", sum.holdCount, num(sum.holdEach)), eut(sum.holdEu)));
             }
             rows.add(row(I18n.format("matterrebirth.fs.sum.total"), eut(sum.growEu + sum.lifeEu + sum.holdEu)));
-            float done = drawSection(fr, I18n.format("matterrebirth.fs.energy"), rows, x0, y, x1, bottom, -1, null);
-            y += done > 0 ? done + GAP : 0;
+            y += drawSection(fr, I18n.format("matterrebirth.fs.energy"), rows, x0, y, x1, -1, null, p) + GAP;
             // UU-материя: жизнь готовых в игровой день, растущим ещё нужно, сколько машин без UU
             rows = new ArrayList<>();
             if (sum.lifeUuDay > 0) {
@@ -762,9 +1775,8 @@ public class NeuroScreen extends GuiScreen {
                 rows.add(row(I18n.format("matterrebirth.fs.sum.no_uu"),
                         I18n.format("matterrebirth.fs.machines." + NeuroPanel.plural(sum.noUu), sum.noUu), RED));
             }
-            if (!rows.isEmpty() && done > 0) {
-                done = drawSection(fr, I18n.format("matterrebirth.fs.uu"), rows, x0, y, x1, bottom, -1, null);
-                y += done > 0 ? done + GAP : 0;
+            if (!rows.isEmpty()) {
+                y += drawSection(fr, I18n.format("matterrebirth.fs.uu"), rows, x0, y, x1, -1, null, p) + GAP;
             }
         }
         // ближе всех к готовности: машина и время — от сервера; пока сводки нет — по росту из списка, без времени
@@ -772,12 +1784,9 @@ public class NeuroScreen extends GuiScreen {
         int bestSeconds = -1;
         if (sum != null && sum.best) {
             int[] key = {sum.bestDim, sum.bestX, sum.bestY, sum.bestZ};
-            for (Card c : cards) {
-                if (Arrays.equals(c.key(), key)) {
-                    best = c;
-                    bestSeconds = Math.max(0, sum.bestSeconds - elapsed());
-                    break;
-                }
+            best = find(cards, key);
+            if (best != null) {
+                bestSeconds = Math.max(0, sum.bestSeconds - elapsed());
             }
         }
         if (best == null) {
@@ -787,106 +1796,98 @@ public class NeuroScreen extends GuiScreen {
                 }
             }
         }
-        if (best != null && y + 33 <= bottom) {
+        if (best != null) {
             h = 33;
-            section(x0, y, x1, h, I18n.format("matterrebirth.fs.best"));
-            lastSections += (lastSections.isEmpty() ? "" : "|") + "best";
-            float bx = x0 + 10;
-            float by = y + 13;
-            float cx = bx + 6.5F;
-            float cy = by + 7.5F;
-            GlStateManager.disableTexture2D();
-            HudDraw.arc(cx, cy, 6.25F, 1.5F, 0, 1, HudDraw.argb(0xFFFFFF, 0.12F));
-            HudDraw.arc(cx, cy, 6.25F, 1.5F, 0, best.ring, HudDraw.argb(best.color, 0.95F));
-            NeuroPanel.drawCore(mc, best.core, cx - 5.5F, cy - 5.5F, 11, 1, coreTime(), null);
-            float tx = bx + 17.5F;
-            float right = x1 - 7;
-            // время — справа в строке состояния, место — на всю ширину ниже (05.12: время крупным шрифтом съедало Z)
-            if (bestSeconds >= 0) {
-                String t = about(bestSeconds);
-                float tw = fr.getStringWidth(t) * s;
-                if (right - tw > tx + 30) {
-                    HelmetHud.smallText(mc, fr, t, right - tw, by + 1, WHITE, s, 1, false);
-                    right -= tw + 4;
+            if (secBegin(p, "best", x0, y, x1, h)) {
+                section(x0, y, x1, h, I18n.format("matterrebirth.fs.best"));
+                float bx = x0 + 10;
+                float by = y + 13;
+                float cx = bx + 6.5F;
+                float cy = by + 7.5F;
+                GlStateManager.disableTexture2D();
+                HudDraw.arc(cx, cy, 6.25F, 1.5F, 0, 1, HudDraw.argb(0xFFFFFF, 0.12F));
+                HudDraw.arc(cx, cy, 6.25F, 1.5F, 0, best.ring, HudDraw.argb(best.color, 0.95F));
+                NeuroPanel.drawCore(mc, best.core, cx - 5.5F, cy - 5.5F, 11, 1, coreTime(), null);
+                float tx = bx + 17.5F;
+                float right = x1 - 7;
+                // время — справа в строке состояния, место — на всю ширину ниже (05.12: время крупным шрифтом съедало Z)
+                if (bestSeconds >= 0) {
+                    String t = about(bestSeconds);
+                    float tw = fr.getStringWidth(t) * s;
+                    if (right - tw > tx + 30) {
+                        HelmetHud.smallText(mc, fr, t, right - tw, by + 1, WHITE, s, 1, false);
+                        right -= tw + 4;
+                    }
                 }
+                HelmetHud.smallText(mc, fr, trim(fr, best.title + " · " + best.sub, right - tx, s), tx, by + 1, best.color, s, 1, false);
+                drawPlace(fr, best, tx, by + 9, x1 - 7, SOFT, WHITE, s, 1);
+                secEnd(p);
             }
-            HelmetHud.smallText(mc, fr, trim(fr, best.title + " · " + best.sub, right - tx, s), tx, by + 1, best.color, s, 1, false);
-            drawPlace(fr, best, tx, by + 9, x1 - 7, SOFT, WHITE, s, 1);
             y += h + GAP;
         }
-        // требуют внимания
+        // требуют внимания: все (что не влезло — прокруткой)
         List<Card> bad = new ArrayList<>();
         for (Card c : cards) {
             if (c.slot < ATTENTION) {
                 bad.add(c);
             }
         }
-        if (!bad.isEmpty() && y + 13 + ROW + 2.5F <= bottom) {
-            int fit = Math.max(1, (int) ((bottom - y - 13 - 2.5F) / ROW));
-            int shown = bad.size() <= fit ? bad.size() : fit - 1;
-            int rows = shown + (shown < bad.size() ? 1 : 0);
-            h = 13 + rows * ROW + 2.5F;
-            section(x0, y, x1, h, I18n.format("matterrebirth.fs.attention"));
-            lastSections += (lastSections.isEmpty() ? "" : "|") + "attention";
-            float bx = x0 + 10;
-            for (int i = 0; i < shown; i++) {
-                Card c = bad.get(i);
-                float ry = y + 13 + i * ROW;
-                GlStateManager.disableTexture2D();
-                HudDraw.fillRounded(bx, ry + 1.75F, 3, 3, 1.5F, HudDraw.argb(c.color, 1), HudDraw.argb(c.color, 1));
-                String d = c.dist >= 0 ? I18n.format("matterrebirth.fs.dist_short", c.dist) : c.dim;
-                float dw = fr.getStringWidth(d) * s;
-                HelmetHud.smallText(mc, fr, d, x1 - 7 - dw, ry, SOFT, s, 1, false);
-                float tx = bx + 5.5F;
-                String t = trim(fr, c.title, x1 - 7 - dw - 4 - tx, s);
-                HelmetHud.smallText(mc, fr, t, tx, ry, WHITE, s, 1, false);
-                float sx = tx + fr.getStringWidth(t) * s + 3.5F;
-                if (c.sub != null && sx < x1 - 7 - dw - 8) {
-                    HelmetHud.smallText(mc, fr, trim(fr, c.sub, x1 - 7 - dw - 4 - sx, s), sx, ry, c.color, s, 1, false);
+        if (!bad.isEmpty()) {
+            h = 13 + bad.size() * ROW + 2.5F;
+            if (secBegin(p, "attention", x0, y, x1, h)) {
+                section(x0, y, x1, h, I18n.format("matterrebirth.fs.attention"));
+                float bx = x0 + 10;
+                float[] clip = clips.peek();
+                for (int i = 0; i < bad.size(); i++) {
+                    float ry = y + 13 + i * ROW;
+                    if (clip != null && (ry + ROW < clip[1] || ry > clip[3])) {
+                        continue; // за краем окна панели
+                    }
+                    Card c = bad.get(i);
+                    GlStateManager.disableTexture2D();
+                    HudDraw.fillRounded(bx, ry + 1.75F, 3, 3, 1.5F, HudDraw.argb(c.color, 1), HudDraw.argb(c.color, 1));
+                    String d = c.dist >= 0 ? I18n.format("matterrebirth.fs.dist_short", c.dist) : c.dim;
+                    float dw = fr.getStringWidth(d) * s;
+                    HelmetHud.smallText(mc, fr, d, x1 - 7 - dw, ry, SOFT, s, 1, false);
+                    float tx = bx + 5.5F;
+                    String t = trim(fr, c.title, x1 - 7 - dw - 4 - tx, s);
+                    HelmetHud.smallText(mc, fr, t, tx, ry, WHITE, s, 1, false);
+                    float sx = tx + fr.getStringWidth(t) * s + 3.5F;
+                    if (c.sub != null && sx < x1 - 7 - dw - 8) {
+                        HelmetHud.smallText(mc, fr, trim(fr, c.sub, x1 - 7 - dw - 4 - sx, s), sx, ry, c.color, s, 1, false);
+                    }
                 }
-            }
-            if (shown < bad.size()) {
-                HelmetHud.smallText(mc, fr, I18n.format("matterrebirth.panel.more", bad.size() - shown), bx, y + 13 + shown * ROW, GREY, s, 1, false);
+                secEnd(p);
             }
         }
     }
 
-    // --- сведения о клоне (шаг 4б) ---
+    // --- сведения о клоне (шаг 4б; 4в — шапка закреплена, разделы прокручиваются) ---
 
     /** Последние сведения о показанной машине: панель не мигает, пока приходят новые и пока уезжает (один столбец). */
     @Nullable
     private NeuroInfoMessage.Details lastDetails;
 
-    private void drawDetails(FontRenderer fr, Card c, float x0, float x1, float top, float bottom) {
-        label(fr, I18n.format("matterrebirth.fs.details"), VIOLET, x0 + 1.5F, x1, top, false, false);
-        float y = top + LABEL;
-        drawDetailsHead(fr, c, x0, y, x1);
-        y += DHEAD_H + GAP;
-        NeuroInfoMessage.Details d = details;
-        if (d != null && c.is(d)) {
-            lastDetails = d;
-        } else {
-            d = lastDetails != null && c.is(lastDetails) ? lastDetails : null;
-        }
+    /** Разделы сведений под шапкой; y — верх первого с учётом прокрутки. d == null — ответ сервера ещё в пути. */
+    private void drawDetailsBody(FontRenderer fr, Card c, @Nullable NeuroInfoMessage.Details d, float x0, float x1, float y, Pass p) {
         if (c.slot == NeuroPanel.SLOT_NO_LINK || d == null) {
             // без связи о клоне ничего не известно; иначе — ответ сервера ещё в пути
             List<Row> rows = hints(I18n.format(c.slot == NeuroPanel.SLOT_NO_LINK ? "matterrebirth.fs.d.no_link" : "matterrebirth.fs.d.wait"));
-            drawSection(fr, I18n.format("matterrebirth.fs.replicator"), rows, x0, y, x1, bottom, c.color, c);
+            drawSection(fr, I18n.format("matterrebirth.fs.replicator"), rows, x0, y, x1, c.color, c, p);
             return;
         }
         for (Object[] sec : detailSections(c, d)) {
             @SuppressWarnings("unchecked")
             List<Row> rows = (List<Row>) sec[1];
-            float h = drawSection(fr, (String) sec[0], rows, x0, y, x1, bottom, c.color, c);
-            if (h < 0) {
-                break; // не влезло: прокрутка панели — шаг 4в
-            }
-            y += h + GAP;
+            y += drawSection(fr, (String) sec[0], rows, x0, y, x1, c.color, c, p) + GAP;
         }
     }
 
-    /** Шапка сведений: полоска и ядро в кольце цвета состояния, состояние, плашка причины, место, крестик. */
-    private void drawDetailsHead(FontRenderer fr, Card c, float x0, float y, float x1) {
+    /** Шапка сведений: полоска и ядро в кольце цвета состояния, состояние, плашка причины, место, крестик (live — щёлкается). */
+    private void drawDetailsHead(FontRenderer fr, Card c, float x0, float y, float x1, Pass p, boolean live) {
+        if (!secBegin(p, null, x0, y, x1, DHEAD_H)) {
+            return;
+        }
         boolean off = c.slot == NeuroPanel.SLOT_NO_LINK;
         float a = off ? 0.77F : 1;
         NeuroPanel.glass(x0, y, x1 - x0, DHEAD_H, a);
@@ -901,14 +1902,16 @@ public class NeuroScreen extends GuiScreen {
         // крестик: снять выбор
         float kx = x1 - 10;
         float ky = y + 10;
-        boolean hover = Math.abs(mouseX - kx) <= 6 && Math.abs(mouseY - ky) <= 6;
+        boolean hover = live && Math.abs(mouseX - kx) <= 6 && Math.abs(mouseY - ky) <= 6;
         GlStateManager.disableTexture2D();
         int disc = HudDraw.argb(0xFFFFFF, hover ? 0.16F : 0.07F);
         HudDraw.fillRounded(kx - 5, ky - 5, 10, 10, 5, disc, disc);
         int xc = HudDraw.argb(hover ? WHITE : SOFT, 1);
         HudDraw.line(kx - 2, ky - 2, kx + 2, ky + 2, 0.75F, xc);
         HudDraw.line(kx - 2, ky + 2, kx + 2, ky - 2, 0.75F, xc);
-        crossHit = new float[]{kx - 6, ky - 6, 12, 12};
+        if (live) {
+            crossHit = new float[]{kx - 6, ky - 6, 12, 12};
+        }
 
         float s = HelmetHud.smallScale(mc);
         float tx = x0 + 37;
@@ -940,6 +1943,7 @@ public class NeuroScreen extends GuiScreen {
             px += 8;
         }
         drawPlace(fr, c, px, y + 22.5F, x1 - 7, off ? GREY : SOFT, off ? SOFT : WHITE, s, a);
+        secEnd(p);
     }
 
     /** Разделы сведений по состоянию: {заголовок, строки}. */
@@ -1112,10 +2116,10 @@ public class NeuroScreen extends GuiScreen {
     }
 
     /**
-     * Раздел панели со строками: стекло, заголовок, полоска цвета состояния слева (stripe −1 — без неё). Не влезает до
-     * bottom — не рисуется, ответ −1; иначе высота.
+     * Раздел панели со строками: стекло, заголовок, полоска цвета состояния слева (stripe −1 — без неё); растёт и
+     * втягивается по нити (secBegin). Ответ — высота.
      */
-    private float drawSection(FontRenderer fr, String title, List<Row> rows, float x0, float y, float x1, float bottom, int stripe, @Nullable Card c) {
+    private float drawSection(FontRenderer fr, String title, List<Row> rows, float x0, float y, float x1, int stripe, @Nullable Card c, Pass p) {
         float s = HelmetHud.smallScale(mc);
         float bx = x0 + 10;
         float right = x1 - 7;
@@ -1123,11 +2127,10 @@ public class NeuroScreen extends GuiScreen {
         for (Row r : rows) {
             h += rowHeight(fr, r, right - bx, s);
         }
-        if (y + h > bottom) {
-            return -1;
+        if (!secBegin(p, title, x0, y, x1, h)) {
+            return h;
         }
         section(x0, y, x1, h, title);
-        lastSections += (lastSections.isEmpty() ? "" : "|") + title;
         if (stripe != -1) {
             GlStateManager.disableTexture2D();
             int sc = HudDraw.argb(stripe, 1);
@@ -1158,10 +2161,11 @@ public class NeuroScreen extends GuiScreen {
             }
             HelmetHud.smallText(mc, fr, trim(fr, r.label, vx - 4 - bx, s), bx, ry, SOFT, s, 1, false);
             if (r.bar >= 0) {
-                drawBar(r.barKey, r.bar, bx, ry + 8 * s + 1, right, r.barColor); // под буквами при любом масштабе
+                drawBar(p.bars + r.barKey, r.bar, bx, ry + 8 * s + 1, right, r.barColor); // под буквами при любом масштабе
             }
             ry += r.bar >= 0 ? BAR_ROW : ROW;
         }
+        secEnd(p);
         return h;
     }
 
@@ -1333,17 +2337,6 @@ public class NeuroScreen extends GuiScreen {
         b.pos(x + size, y, 0).tex(u1, v0).endVertex();
         b.pos(x, y, 0).tex(u0, v0).endVertex();
         t.draw();
-    }
-
-    /** Обрезка рисования прямоугольником в пикселях интерфейса. */
-    private void scissor(float x, float y, float w, float h) {
-        int f = new ScaledResolution(mc).getScaleFactor();
-        GL11.glEnable(GL11.GL_SCISSOR_TEST);
-        GL11.glScissor(Math.round(x * f), Math.round(mc.displayHeight - (y + h) * f), Math.round(w * f), Math.round(h * f));
-    }
-
-    private static void noScissor() {
-        GL11.glDisable(GL11.GL_SCISSOR_TEST);
     }
 
     /** Карточка клона: тексты, цвета и кольцо из присланного состояния. */

@@ -657,6 +657,7 @@ public final class HudTest {
                 && Math.abs(NeuroScreen.lastScroll - Math.min(96, NeuroScreen.lastMaxScroll)) < 0.5F));
         s.add(shot("fullscreen_scrolled", "full"));
         details4b(s);
+        thread4v(s);
         s.add(screenGui(wasGui));
         s.add(act("no clones", () -> NeuroPanel.debugClones = new ArrayList<>()));
         s.add(pause(400));
@@ -675,7 +676,7 @@ public final class HudTest {
      * подставляет тест (числа как в раскадровках panel_summary.png и panel_details.png). Щелчки — тем же путём, что мышь.
      */
     private static void details4b(List<Step> s) {
-        s.add(screenGui(2)); // при масштабе 2 влезают все разделы; прокрутка панели — шаг 4в
+        s.add(screenGui(2)); // при масштабе 2 влезают все разделы; прокрутка панели — в сценах 4в
         s.add(act("wheel back to the top", () -> {
             NeuroScreen screen = screen();
             for (int i = 0; i < 20; i++) {
@@ -689,27 +690,27 @@ public final class HudTest {
         // готовый клон теряет здоровье (как в раскадровке): щелчок мышью по карточке «Беда»
         s.add(click("click a 'Trouble' card", () -> screen().cardPoint(NeuroPanel.SLOT_TROUBLE)));
         s.add(details("ready, losing health", 0));
-        s.add(pause(700));
+        s.add(pause(1400)); // нить дошла, разделы проросли (4в)
         s.add(check("losing health: details with Clone, UU-matter, Energy, Replicator", () -> "details".equals(NeuroScreen.lastPanelKind)
                 && sections("clone", "uu", "energy", "replicator")));
         s.add(shot("fullscreen_details_losing", "full"));
         // растущий
         s.add(act("select a growing clone", () -> screen().selectGroup(NeuroPanel.SLOT_GROW)));
         s.add(details("growing", 1));
-        s.add(pause(700));
+        s.add(pause(1400)); // нить дошла, разделы проросли (4в)
         s.add(check("growing: details with Growth first", () -> "details".equals(NeuroScreen.lastPanelKind)
                 && sections("growth", "uu", "energy", "replicator")));
         s.add(shot("fullscreen_details_growing", "full"));
         // стоит: нужно UU — пояснение из подсказки окна машины
         s.add(act("select 'Need UU' (growing)", () -> screen().selectStatus(TileReplicator.Status.NEED_UU)));
         s.add(details("need UU", 2));
-        s.add(pause(700));
+        s.add(pause(1400)); // нить дошла, разделы проросли (4в)
         s.add(check("need UU: Growth with the reason", () -> sections("growth", "uu", "energy", "replicator")));
         s.add(shot("fullscreen_details_need_uu", "full"));
         // перегрузка: шаг роста против половины запаса и совет — в «Энергии»
         s.add(act("select 'Overload'", () -> screen().selectStatus(TileReplicator.Status.OVERLOAD)));
         s.add(details("overload", 3));
-        s.add(pause(700));
+        s.add(pause(1400)); // нить дошла, разделы проросли (4в)
         s.add(check("overload: details drawn (sections that fit)", () -> "details".equals(NeuroScreen.lastPanelKind)
                 && NeuroScreen.lastSections.startsWith(I18n.format("matterrebirth.fs.growth"))));
         s.add(shot("fullscreen_details_overload", "full"));
@@ -730,7 +731,7 @@ public final class HudTest {
         s.add(pause(300));
         s.add(check("second click: selection cleared, summary back", () -> !screen().hasSelection() && "summary".equals(NeuroScreen.lastPanelKind)));
         s.add(click("click a 'Trouble' card", () -> screen().cardPoint(NeuroPanel.SLOT_TROUBLE)));
-        s.add(pause(300));
+        s.add(pause(1400)); // крестик щёлкается, когда шапка проросла (4в)
         s.add(click("click the cross", () -> screen().crossPoint()));
         s.add(pause(300));
         s.add(check("cross: selection cleared", () -> !screen().hasSelection() && "summary".equals(NeuroScreen.lastPanelKind)));
@@ -757,7 +758,7 @@ public final class HudTest {
             }
         }));
         s.add(click("click the cross", () -> screen().crossPoint()));
-        s.add(pause(700));
+        s.add(pause(1400)); // нить дошла, разделы проросли (4в)
         s.add(check("one column: details slid away, list back", () -> !screen().hasSelection() && "none".equals(NeuroScreen.lastPanelKind)));
         s.add(act("columns as the window allows", () -> NeuroScreen.debugMaxColumns = 0));
         s.add(screenGui(3));
@@ -767,6 +768,122 @@ public final class HudTest {
         s.add(check("GUI 3: details header and the sections that fit", () -> "details".equals(NeuroScreen.lastPanelKind)
                 && NeuroScreen.lastSections.startsWith(I18n.format("matterrebirth.fs.clone"))));
         s.add(shot("fullscreen_details_gui3", "full"));
+        s.add(esc());
+        s.add(act("info from the server again", () -> {
+            NeuroScreen.testInfo = false;
+            NeuroScreen.putInfo(null, null);
+        }));
+    }
+
+    /**
+     * Шаг 4в: нить выбора (рост, импульс, смена карточки волной, снятие), прокрутка панели с закреплённой шапкой и
+     * полосой в правом поле, полоса списка (видна, пока едет), метки ▲▼ и возврат к карточке, растворение краёв.
+     * Снимки — в моменты раскадровки panel-svedeniy.html.
+     */
+    private static void thread4v(List<Step> s) {
+        s.add(act("sample summary again", () -> {
+            NeuroScreen.testInfo = true;
+            NeuroScreen.putInfo(sampleSummary(screen().bestGrowKey()), null);
+        }));
+        s.add(screenGui(2)); // несколько столбцов: ветка идёт по зазору столбцов вниз и по зазору под рядом
+        s.add(act("wheel back to the top", () -> {
+            for (int i = 0; i < 20; i++) {
+                screen().wheel(-1);
+            }
+        }));
+        s.add(pause(1500));
+        s.add(check("no selection: no thread", () -> "none".equals(NeuroScreen.lastThread) && "summary".equals(NeuroScreen.lastPanelKind)));
+        s.add(check("edge fade works (frame buffer available)", () -> NeuroScreen.lastFade));
+        // выбор: рамка, ветка от карточки левого столбца, дорожка, разделы прорастают, импульс
+        s.add(click("click a 'Trouble' card", () -> screen().cardPoint(NeuroPanel.SLOT_TROUBLE)));
+        s.add(details("ready, losing health", 0));
+        s.add(pause(150));
+        s.add(check("thread grows", () -> "grow".equals(NeuroScreen.lastThread)));
+        s.add(shot("thread_branch", "full"));
+        s.add(pause(350));
+        s.add(shot("thread_sections_growing", "full"));
+        s.add(pause(1300));
+        s.add(check("thread on: all sections grown", () -> "on".equals(NeuroScreen.lastThread) && sections("clone", "uu", "energy", "replicator")));
+        s.add(shot("thread_on", "full"));
+        // другая карточка: старая ветка втягивается, по дорожке бежит волна нового цвета
+        s.add(click("click a 'Growing' card", () -> screen().cardPoint(NeuroPanel.SLOT_GROW)));
+        s.add(details("growing", 1));
+        s.add(pause(250));
+        s.add(check("switch: wave of the new colour", () -> "switch".equals(NeuroScreen.lastThread)));
+        s.add(shot("thread_switch_wave", "full"));
+        s.add(pause(300));
+        s.add(shot("thread_switch_sections", "full"));
+        s.add(pause(1500));
+        s.add(check("switched: thread on, Growth first", () -> "on".equals(NeuroScreen.lastThread) && sections("growth", "uu", "energy", "replicator")));
+        s.add(shot("thread_switched", "full"));
+        // снять выбор: разделы втягиваются в дорожку, нить уходит в карточку, сводка прорастает
+        s.add(click("click the cross", () -> screen().crossPoint()));
+        s.add(pause(450));
+        s.add(check("cleared: thread retracts", () -> "off".equals(NeuroScreen.lastThread)));
+        s.add(shot("thread_off", "full"));
+        s.add(pause(1800));
+        s.add(check("thread gone, summary back", () -> "none".equals(NeuroScreen.lastThread)
+                && NeuroScreen.lastSections.startsWith(I18n.format("matterrebirth.fs.energy"))));
+        s.add(shot("thread_off_summary", "full"));
+        // окно ниже обычного: панель и список не влезают
+        s.add(act("low window", () -> NeuroScreen.debugBottom = NeuroScreen.M + NeuroScreen.HEAD_H + NeuroScreen.GAP + 150));
+        s.add(act("select 'Overload'", () -> screen().selectStatus(TileReplicator.Status.OVERLOAD)));
+        s.add(details("overload", 3));
+        s.add(pause(1500));
+        s.add(check("details overflow: panel scroll bar shown all the time", () -> NeuroScreen.lastPanelMax > 0 && NeuroScreen.lastPanelBar > 0));
+        s.add(shot("panel_overflow", "full"));
+        s.add(act("wheel over the panel x3", () -> {
+            for (int i = 0; i < 3; i++) {
+                screen().wheelPanel(1);
+            }
+        }));
+        s.add(pause(400));
+        s.add(check("panel scrolled, header stays", () -> NeuroScreen.lastPanelScroll > 0 && screen().crossPoint() != null));
+        s.add(shot("panel_scrolled", "full"));
+        s.add(pause(1600));
+        s.add(check("panel bar dims but stays", () -> NeuroScreen.lastPanelBar > 0 && NeuroScreen.lastPanelBar < 0.5F));
+        // список: выбранная уехала за верхний край — нить на метке ▲; полоса списка видна, пока едет
+        s.add(act("scroll the list past the selected card", () -> screen().scrollPastSelected()));
+        s.add(pause(120));
+        s.add(check("list bar shown while the list moves", () -> NeuroScreen.lastListBar > 0.9F));
+        s.add(pause(500));
+        s.add(check("card off the top: marker up", () -> "up".equals(NeuroScreen.lastMarker) && !screen().selectedInView()));
+        s.add(shot("marker_up", "full"));
+        s.add(pause(1500));
+        s.add(check("list bar faded 1 s after the list stopped", () -> NeuroScreen.lastListBar == 0));
+        s.add(click("click the marker", () -> screen().markerPoint()));
+        s.add(pause(900));
+        s.add(check("marker click: back to the card", () -> screen().selectedInView() && "none".equals(NeuroScreen.lastMarker)));
+        s.add(shot("marker_back", "full"));
+        // карточка ниже края: метка ▼
+        s.add(act("select the last card", () -> screen().selectIndex(NeuroScreen.lastCards - 1)));
+        s.add(details("ready", 0));
+        s.add(act("wheel back to the top", () -> {
+            for (int i = 0; i < 20; i++) {
+                screen().wheel(-1);
+            }
+        }));
+        s.add(pause(1500));
+        s.add(check("card below the bottom: marker down", () -> "down".equals(NeuroScreen.lastMarker)));
+        s.add(shot("marker_down", "full"));
+        s.add(click("click the marker", () -> screen().markerPoint()));
+        s.add(pause(900));
+        s.add(check("marker click: list scrolled down to the card", () -> screen().selectedInView()));
+        s.add(esc());
+        s.add(act("normal window", () -> NeuroScreen.debugBottom = 0));
+        // масштаб 3: один столбец списка — нить прямо от края карточки
+        s.add(screenGui(3));
+        s.add(act("wheel to the top", () -> {
+            for (int i = 0; i < 20; i++) {
+                screen().wheel(-1);
+            }
+        }));
+        s.add(pause(1500));
+        s.add(click("click a 'Trouble' card", () -> screen().cardPoint(NeuroPanel.SLOT_TROUBLE)));
+        s.add(details("ready, losing health", 0));
+        s.add(pause(1500));
+        s.add(check("GUI 3: thread on", () -> "on".equals(NeuroScreen.lastThread)));
+        s.add(shot("thread_gui3", "full"));
         s.add(esc());
         s.add(act("info from the server again", () -> {
             NeuroScreen.testInfo = false;
@@ -1078,6 +1195,7 @@ public final class HudTest {
         NeuroPanel.debugCounts = null;
         NeuroPanel.debugClones = null;
         NeuroScreen.debugMaxColumns = 0;
+        NeuroScreen.debugBottom = 0;
         NeuroScreen.testInfo = false;
         if (NeuroScreen.isOpen()) {
             mc.displayGuiScreen(null);

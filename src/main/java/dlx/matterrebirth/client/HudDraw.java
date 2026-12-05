@@ -131,6 +131,49 @@ public final class HudDraw {
         t.draw();
     }
 
+    /**
+     * Ломаная толщиной width одной полосой (нить выбора в полноэкранной «Нейросвязи», 6д-3, 4в): стыки — по
+     * биссектрисе, без наложения, поэтому полупрозрачный ореол на изгибах не ярче, чем на прямых. Точки — x и y подряд.
+     */
+    public static void polyline(float[] p, float width, int color) {
+        int n = p == null ? 0 : p.length / 2;
+        if (n < 2 || width <= 0) {
+            return;
+        }
+        float h = width / 2;
+        Tessellator t = Tessellator.getInstance();
+        BufferBuilder b = t.getBuffer();
+        b.begin(GL11.GL_TRIANGLE_STRIP, DefaultVertexFormats.POSITION_COLOR);
+        for (int i = 0; i < n; i++) {
+            float[] a = normal(p, Math.max(0, i - 1), Math.max(1, i));
+            float[] c = normal(p, Math.min(n - 2, i), Math.min(n - 1, i + 1));
+            float nx = a[0] + c[0];
+            float ny = a[1] + c[1];
+            float len = (float) Math.sqrt(nx * nx + ny * ny);
+            if (len < 1e-4F) {
+                nx = c[0];
+                ny = c[1];
+            } else {
+                nx /= len;
+                ny /= len;
+            }
+            float cos = Math.max(0.5F, nx * c[0] + ny * c[1]); // острый угол — не дальше двойной толщины
+            float x = p[2 * i];
+            float y = p[2 * i + 1];
+            vertex(b, x + nx * h / cos, y + ny * h / cos, color);
+            vertex(b, x - nx * h / cos, y - ny * h / cos, color);
+        }
+        t.draw();
+    }
+
+    /** Единичная нормаль к отрезку от точки i до точки j ломаной (нулевой отрезок — нормаль вверх). */
+    private static float[] normal(float[] p, int i, int j) {
+        float dx = p[2 * j] - p[2 * i];
+        float dy = p[2 * j + 1] - p[2 * i + 1];
+        float len = (float) Math.sqrt(dx * dx + dy * dy);
+        return len < 1e-6F ? new float[]{0, -1} : new float[]{-dy / len, dx / len};
+    }
+
     /** Точки контура против часовой стрелки на экране (как у прямоугольников игры), x и y подряд. */
     private static float[] path(float x, float y, float w, float h, float r) {
         r = Math.max(0, Math.min(r, Math.min(w, h) / 2));
