@@ -50,7 +50,7 @@ import java.util.List;
 public final class CloneAlerts {
 
     private static final ResourceLocation CORE = new ResourceLocation(MatterRebirth.MOD_ID, "textures/gui/core_alarm.png");
-    /** Кадров в ленте ядра (16×16 друг под другом), по кадру на тик, со смешиванием соседних. */
+    /** Кадров в ленте ядра (16×16 друг под другом), по кадру на тик. */
     private static final int FRAMES = 64;
     private static final int MAX_SHOWN = 3;
     private static final int MAX_QUEUE = 12;
@@ -573,17 +573,14 @@ public final class CloneAlerts {
         HelmetHud.smallText(mc, fr, a.detail, x + TEXT_X, y + DETAIL_Y, a.color, HelmetHud.smallScale(mc), alpha, false);
     }
 
-    /** Ядро в тревожном переливе: кадр по времени игры и следующий поверх со смешиванием, как у текстур игры. */
+    /** Ядро в тревожном переливе: кадр по часам клиента, по кадру на тик, как у текстур игры. */
     private static void drawCore(Minecraft mc, float x, float y, float alpha) {
-        float time = (mc.world.getTotalWorldTime() % FRAMES) + mc.getRenderPartialTicks();
-        int frame = (int) time % FRAMES;
-        float mix = time - (int) time;
+        // один кадр по часам клиента, как ядра HUD (наложение двух кадров давало мерцание полупрозрачного ядра)
+        int frame = (int) NeuroPanel.coreTime() % FRAMES;
         GlStateManager.enableTexture2D();
         mc.getTextureManager().bindTexture(CORE);
         GlStateManager.color(1, 1, 1, alpha);
         quad(x, y, frame);
-        GlStateManager.color(1, 1, 1, alpha * mix);
-        quad(x, y, (frame + 1) % FRAMES);
         GlStateManager.color(1, 1, 1, 1);
         GlStateManager.disableTexture2D();
     }

@@ -52,6 +52,11 @@ import java.util.Map;
  * дорожке; снять выбор — всё втягивается, сводка прорастает. Панель прокручивается отдельно (шапка сведений закреплена,
  * полоса в правом поле), полоса списка видна, пока он едет; края растворяются (FadeLayer); выбранная карточка за краем —
  * метка ▲▼, щелчок возвращает к ней.
+ * Шаг 4г: разворот (раскадровка otkrytie-polnoekrannogo.html, около 2 с): броня и предмет (в раздельном режиме — HUD
+ * IC2) улетают за левый край, мир размывается и притемняется, стекло строки «Нейросвязь» перетекает в шапку, надпись
+ * переезжает в заголовок, ядра мест по дугам летят к ядрам подписей своих групп, от них прорастают черта подписи и
+ * карточки группы со светящейся кромкой, справа прорастает сводка. Esc — то же в обратном порядке в 1,5 раза быстрее,
+ * потом экран закрывается и строку снова рисует HUD.
  */
 @SideOnly(Side.CLIENT)
 @Mod.EventBusSubscriber(modid = MatterRebirth.MOD_ID, value = Side.CLIENT)
@@ -157,6 +162,49 @@ public class NeuroScreen extends GuiScreen {
     private static final int OFF = 3;
     private static final int STATIC = 4;
 
+    // шаг 4г: разворот и сворачивание (времена из раскадровки открытия, мс от начала разворота)
+    /** Мир размывается и притемняется. */
+    private static final float BG_MS = 650;
+    private static final float MORPH_MS = 460;
+    /** Ядро места g вылетает в CORE_START + g × CORE_STEP и летит CORE_FLY. */
+    private static final float CORE_START = 120;
+    private static final float CORE_STEP = 55;
+    private static final float CORE_FLY = 560;
+    /** Черта подписи прорастает от ядра. */
+    private static final float LABEL_GROW = 280;
+    /** Карточки: после черты, по рядам и столбцам. */
+    private static final float CARD_ROW = 110;
+    private static final float CARD_COL = 70;
+    /** Сводка: разделы друг за другом. */
+    private static final float SUM_START = 700;
+    private static final float SUM_STEP = 80;
+    /** Сворачивание быстрее разворота (раскадровка: 0,6 времени). */
+    private static final float CLOSE = 1.5F;
+    /** При сворачивании броня и предмет возвращаются, когда до конца осталось столько. */
+    private static final float HUD_BACK = 700;
+
+    /** Начало разворота и сворачивания (0 — нет), откуда сворачивается; время разворота u и его длина в этом кадре. */
+    private long openAt;
+    private long closeAt;
+    private float closeFrom;
+    private float u;
+    private float uLen = 2500;
+    /** Строка «Нейросвязь» в HUD: x, y, ширина (с неё разворот, в неё сворачивание). */
+    @Nullable
+    private float[] strip;
+    /** Ядра подписей групп в этом кадре (середина) — куда летят ядра строки; null — группы нет. */
+    private final float[][] labelCores = new float[NeuroPanel.SLOTS][];
+    /** Кончики растущих черт подписей (x, y, цвет): свечение — после слоя списка. */
+    private final List<float[]> tips = new ArrayList<>();
+    private int sumCount;
+    /** Прозрачность карточки при прорастании (drawCard). */
+    private float cardFade = 1;
+    /** Автотест: время разворота заморожено (−1 — нет), для снимков середины. TODO(релиз) */
+    static float debugU = -1;
+    /** Автотест: время разворота и его длина в последнем кадре. */
+    static float lastU;
+    static float lastULen;
+
     /** Нить выбранного (или снятого, пока втягивается); уходящая при смене — в link.old. */
     @Nullable
     private Link link;
@@ -217,6 +265,61 @@ public class NeuroScreen extends GuiScreen {
         return Minecraft.getMinecraft().currentScreen instanceof NeuroScreen;
     }
 
+    public NeuroScreen() {
+        float[] s = HelmetHud.lastStrip;
+        if (s != null) {
+            strip = new float[]{s[0] + s[2], s[1], s[3]}; // строка могла ещё вылетать (HUD выключен, короткое удержание)
+        }
+    }
+
+    /** Сейчас открыт и разворачивается или сворачивается (тогда HUD игры ещё рисуется под размытием). */
+    @Nullable
+    private static NeuroScreen current() {
+        net.minecraft.client.gui.GuiScreen g = Minecraft.getMinecraft().currentScreen;
+        return g instanceof NeuroScreen ? (NeuroScreen) g : null;
+    }
+
+    /** Броня и предмет HUD за левым краем: экран открыт; при сворачивании — до последних HUD_BACK мс. */
+    public static boolean hudAway() {
+        NeuroScreen s = current();
+        return s != null && (s.closeAt == 0 || s.u > HUD_BACK);
+    }
+
+    /** Раздельный режим: сдвиг HUD IC2 за левый край при развороте и сворачивании (0 — на месте). */
+    public static float ic2Shift() {
+        NeuroScreen s = current();
+        float[] r = s == null ? null : Ic2HudBounds.rect();
+        if (r == null) {
+            return 0;
+        }
+        return -(r[0] + r[2] + 40) * HelmetHud.easeInOut(clamp(s.u / 420F));
+    }
+
+    /** Для автотеста: разворот закончен и экран не сворачивается. */
+    static boolean unfolded() {
+        NeuroScreen s = current();
+        return s != null && s.closeAt == 0 && s.u >= s.uLen;
+    }
+
+    /** Время разворота в момент t: растёт до длины разворота, при сворачивании убывает в CLOSE раз быстрее. */
+    private float unfoldAt(long t) {
+        if (debugU >= 0) {
+            return Math.min(debugU, uLen);
+        }
+        if (closeAt != 0) {
+            return Math.max(0, closeFrom - (t - closeAt) * CLOSE);
+        }
+        return openAt == 0 ? 0 : Math.min(uLen, t - openAt);
+    }
+
+    private boolean unfolding() {
+        return closeAt != 0 || u < uLen;
+    }
+
+    private static float land(int g) {
+        return CORE_START + g * CORE_STEP + CORE_FLY;
+    }
+
     @Override
     public boolean doesGuiPauseGame() {
         return false; // клоны живут дальше, сведения обновляются
@@ -227,16 +330,29 @@ public class NeuroScreen extends GuiScreen {
         EntityPlayerSP player = mc.player;
         if (player == null || !NeuroLink.isNeuroHelmet(HudModes.hudHelmet(player)) && NeuroPanel.debugClones == null) {
             mc.displayGuiScreen(null); // нейрошлем сняли — связи нет
+            return;
         }
+        if (closeAt != 0 && debugU < 0 && unfoldAt(Minecraft.getSystemTime()) <= 0) {
+            finishClose();
+        }
+    }
+
+    /** Свернулся в строку: экран закрывается, строку дальше рисует HUD (заливка уходит назад). */
+    private void finishClose() {
+        MatterRebirth.LOG.info("[MR-hud] fullscreen closed");
+        HelmetHud.screenClosed();
+        mc.displayGuiScreen(null);
     }
 
     /**
      * На время экрана весь HUD игры молчит: свой и IC2, панель предметов, прицел, значки эффектов, уведомления (иначе
-     * просвечивают сквозь стекло карточек). Разлёт HUD за левый край — шаг 4г.
+     * просвечивают сквозь стекло карточек). Пока экран разворачивается, HUD ещё рисуется: броня и предмет улетают за
+     * край, остальное уходит под размытие; молчит, когда мир размыт целиком. При сворачивании HUD снова рисуется сразу.
      */
     @SubscribeEvent
     public static void onOverlayPre(RenderGameOverlayEvent.Pre event) {
-        if (event.getType() == RenderGameOverlayEvent.ElementType.ALL && isOpen()) {
+        NeuroScreen s = current();
+        if (event.getType() == RenderGameOverlayEvent.ElementType.ALL && s != null && s.closeAt == 0 && s.u >= BG_MS) {
             event.setCanceled(true);
         }
     }
@@ -411,7 +527,7 @@ public class NeuroScreen extends GuiScreen {
     public void handleMouseInput() throws java.io.IOException {
         super.handleMouseInput();
         int d = Mouse.getEventDWheel();
-        if (d != 0) {
+        if (d != 0 && closeAt == 0) {
             // над панелью — панель, иначе список; в одном столбце при сведениях — сведения
             int mx = Mouse.getEventX() * width / mc.displayWidth;
             boolean overPanel = lastPanel ? threadX >= 0 && mx >= threadX : selected != null;
@@ -431,7 +547,14 @@ public class NeuroScreen extends GuiScreen {
                 select(null, "Esc");
                 return;
             }
-            MatterRebirth.LOG.info("[MR-hud] fullscreen closed by Esc");
+            if (closeAt == 0) { // сворачивается в строку в обратном порядке (шаг 4г)
+                closeFrom = u;
+                closeAt = Minecraft.getSystemTime();
+                MatterRebirth.LOG.info("[MR-hud] fullscreen: Esc, folding back into the row (from {} of {} ms)", Math.round(u), Math.round(uLen));
+            } else {
+                finishClose(); // ещё раз Esc — сразу
+            }
+            return;
         }
         super.keyTyped(typedChar, keyCode);
     }
@@ -483,6 +606,9 @@ public class NeuroScreen extends GuiScreen {
     @Override
     protected void mouseClicked(int mouseX, int mouseY, int button) throws java.io.IOException {
         super.mouseClicked(mouseX, mouseY, button);
+        if (closeAt != 0) {
+            return; // сворачивается
+        }
         if (button == 0 && inside(crossHit, mouseX, mouseY)) {
             select(null, "cross");
             return;
@@ -580,6 +706,18 @@ public class NeuroScreen extends GuiScreen {
         int scale = new ScaledResolution(mc).getScaleFactor();
         px = 1F / scale;
         clips.clear();
+        if (openAt == 0) {
+            openAt = now;
+        }
+        u = unfoldAt(now);
+        boolean unf = unfolding();
+        float[] hs = HelmetHud.lastStrip; // HUD ещё рисуется (разворот, сворачивание) — строка там, где он её держит
+        if (hs != null) {
+            strip = new float[]{hs[0] + hs[2], hs[1], hs[3]};
+        }
+        Arrays.fill(labelCores, null);
+        tips.clear();
+        float len = 0;
 
         FontRenderer fr = mc.fontRenderer;
         float sw = width;
@@ -593,7 +731,14 @@ public class NeuroScreen extends GuiScreen {
                 GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
         GlStateManager.shadeModel(GL11.GL_SMOOTH);
         GlStateManager.disableTexture2D();
-        HudDraw.fillRounded(0, 0, sw, sh, 0, HudDraw.argb(0x0A0812, 0.67F), HudDraw.argb(0x0A0812, 0.67F));
+        // мир плавно размывается и притемняется (шаг 4г)
+        float bg = easeOut(u / BG_MS);
+        WorldBlur.draw(mc, bg);
+        HudDraw.fillRounded(0, 0, sw, sh, 0, HudDraw.argb(0x0A0812, 0.67F * bg), HudDraw.argb(0x0A0812, 0.67F * bg));
+        float[] st = stripPlace(fr);
+        if (unf && u < MORPH_MS + 200) {
+            drawMorph(st, sw);
+        }
 
         List<Card> cards = cards();
         int[] counts = new int[NeuroPanel.SLOTS];
@@ -631,7 +776,16 @@ public class NeuroScreen extends GuiScreen {
         lastCards = cards.size();
         threadX = panel ? listR + GAP / 2 : -1; // дорожка нити — посередине зазора между списком и панелью
 
-        drawHeader(fr, sw, cards.size(), attention);
+        float ha = unf ? clamp((u - 380) / 160) : 1;
+        float wa = unf ? clamp((u - 420) / 160) : 1;
+        if (ha > 0) {
+            drawHeader(fr, sw, cards.size(), attention, ha, wa);
+        }
+        if (unf && wa < 1) { // надпись переезжает из строки в заголовок и белеет
+            float k2 = easeOut((u - 40) / MORPH_MS);
+            NeuroPanel.text(fr, I18n.format("matterrebirth.panel.title"), lerp(Math.round(st[0] + 6), M + 7, k2),
+                    lerp(Math.round(st[1] + 4), M + 6.5F, k2), HelmetHud.FILL, 1 - wa);
+        }
 
         float top = M + HEAD_H + GAP;
         float bottom = sh - M;
@@ -660,8 +814,18 @@ public class NeuroScreen extends GuiScreen {
             if (counts[g] == 0) {
                 continue; // пустые группы не показываются
             }
-            if (y + LABEL > top - 4 && y < bottom + 4) {
-                drawGroupLabel(fr, g, counts[g], M, listR, y);
+            labelCores[g] = new float[]{M + 5.5F, y + 4.5F};
+            float le = unf ? (u - land(g)) / LABEL_GROW : 1;
+            if (y + LABEL > top - 4 && y < bottom + 4 && le > 0) {
+                if (le < 1) { // черта подписи прорастает от прилетевшего ядра
+                    float tx = M + 10 + (listR - M - 10) * easeOut(le);
+                    pushClip(M - 4, y - 3, tx - M + 4, LABEL + 3);
+                    drawGroupLabel(fr, g, counts[g], M, listR, y, !unf);
+                    popClip();
+                    tips.add(new float[]{tx, y + 4.5F, labelColor(g)});
+                } else {
+                    drawGroupLabel(fr, g, counts[g], M, listR, y, !unf);
+                }
             }
             labelHits.add(new float[]{M, Math.max(top, y), listR - M, Math.min(y + LABEL - 2.5F, bottom) - Math.max(top, y)});
             labelGroups.add(g);
@@ -681,17 +845,35 @@ public class NeuroScreen extends GuiScreen {
                     float cy = y + row * (CARD_H + GAP);
                     Card c = cards.get(i);
                     cardRects.put(id(c.key()), new float[]{cx, cy, cx + cw, cy + CARD_H, 0});
+                    float ct = land(g) + LABEL_GROW * 0.6F + row * CARD_ROW + col * CARD_COL;
+                    float cp = unf ? (u - ct) / GROW_MS : 1;
                     if (cy + CARD_H > top - 6 && cy < bottom + 6) {
-                        drawCard(fr, c, cx, cy, cw);
-                        if (c == sel && !panel) { // в одном столбце нити нет — только рамка цвета состояния
-                            GlStateManager.disableTexture2D();
-                            HudDraw.ring(cx - 1, cy - 1, cw + 2, CARD_H + 2, R + 1, 1, HudDraw.argb(c.color, 0.95F));
+                        if (cy < bottom) {
+                            len = Math.max(len, ct + GROW_MS);
                         }
-                        float hy = Math.max(top, cy);
-                        float hb = Math.min(bottom, cy + CARD_H);
-                        if (hb > hy) {
-                            cardHits.add(new float[]{cx, hy, cw, hb - hy});
-                            cardHitCards.add(c);
+                        if (cp > 0) {
+                            // карточка прорастает слева направо со светящейся кромкой цвета группы (шаг 4г)
+                            float ex = cx + (cw + 4) * (1 - (1 - Math.min(1, cp)) * (1 - Math.min(1, cp)) * (1 - Math.min(1, cp)));
+                            if (cp < 1) {
+                                pushClip(cx - 4, cy - 4, ex - cx + 4, CARD_H + 8);
+                                cardFade = Math.min(1, 0.35F + cp);
+                            }
+                            drawCard(fr, c, cx, cy, cw);
+                            cardFade = 1;
+                            if (c == sel && !panel) { // в одном столбце нити нет — только рамка цвета состояния
+                                GlStateManager.disableTexture2D();
+                                HudDraw.ring(cx - 1, cy - 1, cw + 2, CARD_H + 2, R + 1, 1, HudDraw.argb(c.color, 0.95F));
+                            }
+                            if (cp < 1) {
+                                popClip();
+                                edge(ex, cy, CARD_H, labelColor(g), 1 - cp);
+                            }
+                            float hy = Math.max(top, cy);
+                            float hb = Math.min(bottom, cy + CARD_H);
+                            if (hb > hy) {
+                                cardHits.add(new float[]{cx, hy, cw, hb - hy});
+                                cardHitCards.add(c);
+                            }
                         }
                     }
                 }
@@ -709,16 +891,21 @@ public class NeuroScreen extends GuiScreen {
         lastMaxScroll = maxScroll;
         FadeLayer.end(mc, scale, M - 4, top, listR - M + 8, bottom - top, top, FADE,
                 clamp(scroll / FADE), clamp((maxScroll - scroll) / FADE));
+        for (float[] t : tips) { // свечение кончика растущей черты — на экране, не в слое
+            if (t[1] > top && t[1] < bottom) {
+                HudDraw.glow(t[0], t[1], 4, (int) t[2], 0.6F);
+            }
+        }
         if (cards.isEmpty()) {
             String none = I18n.format("matterrebirth.fs.none");
             float s = HelmetHud.smallScale(mc);
-            HelmetHud.smallText(mc, fr, none, M + 1.5F, top + 1.75F, SOFT, s, 1, false);
+            HelmetHud.smallText(mc, fr, none, M + 1.5F, top + 1.75F, SOFT, s, unf ? clamp((u - SUM_START) / GROW_MS) : 1, false);
         }
         // полоса прокрутки списка: тонкая, поверх правого края списка (зазор у панели занят нитью), только пока
         // список едет, через 1 с гаснет; в одном столбце — в правом поле экрана (Антон 04.12)
         float lb = maxScroll > 0 ? busy(listMoved) : 0;
         lastListBar = lb;
-        if (lb > 0) {
+        if (lb > 0 && !unf) {
             vbar(panel ? listR - 2.25F : sw - M / 2, top, bottom, (bottom - top) / Math.max(1, contentH - GAP), scroll / maxScroll,
                     0.12F * lb, 0.75F * lb);
         }
@@ -752,6 +939,12 @@ public class NeuroScreen extends GuiScreen {
         }
         lastPanelScroll = pScroll;
         lastPanelMax = pMax;
+        if (unf) {
+            drawCores(counts, st, top, bottom);
+        }
+        uLen = Math.max(len, SUM_START + sumCount * SUM_STEP + GROW_MS) + 150;
+        lastU = u;
+        lastULen = uLen;
         finishLinks();
         Link L = link;
         lastThread = L == null ? "none" : L.tEnd != 0 ? "off" : L.old != null ? "switch" : L.busy ? "grow" : "on";
@@ -801,6 +994,7 @@ public class NeuroScreen extends GuiScreen {
             pushClip(listR, sTop, sw - listR, bottom - sTop);
             drawSummary(fr, cards, attention, x0, x1, top + LABEL - ps.scroll, ps);
             popClip();
+            sumCount = ps.k;
         }
         if (live != null && liveCard != null) {
             boolean on = live.tEnd == 0;
@@ -818,7 +1012,12 @@ public class NeuroScreen extends GuiScreen {
         float lt = Math.min(sTop, dTop);
         FadeLayer.end(mc, scale, listR, lt, sw - listR, bottom - lt, actTop, FADE, clamp(pScroll / FADE), clamp((pMax - pScroll) / FADE));
 
-        label(fr, I18n.format(selected != null ? "matterrebirth.fs.details" : "matterrebirth.fs.summary"), VIOLET, x0 + 1.5F, x1, top, false, false);
+        float sl = unfolding() && selected == null ? clamp((u - SUM_START) / GROW_MS) : 1;
+        if (sl > 0) { // при развороте подпись «Сводка» прорастает вместе с первым разделом
+            pushClip(x0 - 2, top - 3, (x1 - x0 + 4) * easeOut(sl), LABEL + 3);
+            label(fr, I18n.format(selected != null ? "matterrebirth.fs.details" : "matterrebirth.fs.summary"), VIOLET, x0 + 1.5F, x1, top, false, false);
+            popClip();
+        }
         // шапки сведений закреплены; уходящая — первой, новая прорастает, когда та втянулась
         if (po != null) {
             po.k = 0;
@@ -844,7 +1043,7 @@ public class NeuroScreen extends GuiScreen {
         // полоса прокрутки панели
         float pb = busy(pMoved);
         lastPanelBar = pMax > 0 ? 0.34F + 0.46F * pb : 0;
-        if (pMax > 0) {
+        if (pMax > 0 && !unfolding()) {
             vbar(sw - M / 2, actTop, bottom, (bottom - actTop) / (bottom - actTop + pMax), pScroll / pMax, 0.11F + 0.05F * pb, 0.34F + 0.46F * pb);
         }
     }
@@ -1242,6 +1441,9 @@ public class NeuroScreen extends GuiScreen {
         float mid = (y0 + y1) / 2;
         Link x = p.link;
         if (p.kind == SUM) {
+            if (unfolding()) { // разворот и сворачивание: разделы сводки друг за другом (шаг 4г)
+                sp = Math.min(sp, (u - SUM_START - k * SUM_STEP) / GROW_MS);
+            }
             if (sumIn > 0) {
                 sp = Math.min(sp, (now - sumIn - k * 60) / GROW_MS);
             }
@@ -1573,31 +1775,119 @@ public class NeuroScreen extends GuiScreen {
         }
     }
 
-    private void drawHeader(FontRenderer fr, float sw, int total, int attention) {
-        NeuroPanel.glass(M, M, sw - 2 * M, HEAD_H, 1, HEAD_TINT);
+    /** Шапка: a — стекло и подписи, ta — заголовок (при развороте в него переезжает надпись строки). */
+    private void drawHeader(FontRenderer fr, float sw, int total, int attention, float a, float ta) {
+        NeuroPanel.glass(M, M, sw - 2 * M, HEAD_H, a, HEAD_TINT);
         String title = I18n.format("matterrebirth.panel.title");
-        NeuroPanel.text(fr, title, M + 7, M + 6.5F, WHITE, 1);
+        NeuroPanel.text(fr, title, M + 7, M + 6.5F, WHITE, ta);
         float s = HelmetHud.smallScale(mc);
         float cx = M + 7 + fr.getStringWidth(title) + 7.5F;
         String cnt = clones(total) + " · " + attentionText(attention);
         float right = sw - M - 7;
         if (cx + fr.getStringWidth(cnt) * s < right) {
-            HelmetHud.smallText(mc, fr, cnt, cx, M + 7.75F, VIOLET, s, 1, false);
+            HelmetHud.smallText(mc, fr, cnt, cx, M + 7.75F, VIOLET, s, a, false);
             String hint = I18n.format("matterrebirth.fs.hint");
             float hw = fr.getStringWidth(hint) * s;
             if (cx + fr.getStringWidth(cnt) * s + 15 + hw < right) { // подсказка — только если влезает
-                HelmetHud.smallText(mc, fr, hint, right - hw, M + 7.75F, GREY, s, 1, false);
+                HelmetHud.smallText(mc, fr, hint, right - hw, M + 7.75F, GREY, s, a, false);
             }
         }
     }
 
+    /** Стекло строки «Нейросвязь» перетекает в шапку; кольца и счётчики мест гаснут (шаг 4г). */
+    private void drawMorph(float[] st, float sw) {
+        float k = easeOut(u / MORPH_MS);
+        float ga = 1 - clamp((u - 500) / 160);
+        if (ga > 0) {
+            NeuroPanel.glass(lerp(st[0], M, k), lerp(st[1], M, k), lerp(st[2], sw - 2 * M, k), lerp(HelmetHud.STRIP_H, HEAD_H, k), ga, HEAD_TINT);
+        }
+        float ra = 1 - clamp(u / 140);
+        if (ra > 0.01F) {
+            HelmetHud.drawStrip(mc, st[0], st[1], Math.round(st[2]), ra, HelmetHud.REST, 1);
+        }
+    }
+
+    /**
+     * Ядра мест строки летят по дугам к ядрам подписей своих групп, мягко пульсируя; уменьшаются до размера ядра
+     * подписи. Подпись за краем списка — ядро долетает до края и растворяется (Антон 04.12: вылет за край выглядел бы
+     * недоработкой). Пустые места гаснут вместе со строкой. Рисуется поверх всего, на экране (свечение — не в слое).
+     */
+    private void drawCores(int[] counts, float[] st, float top, float bottom) {
+        float pul = HelmetHud.pulse();
+        float time = coreTime();
+        for (int g = 0; g < NeuroPanel.SLOTS; g++) {
+            float fx = HelmetHud.slotX(st[0], Math.round(st[2]), g);
+            float fy = st[1] + HelmetHud.STRIP_H / 2F;
+            int col = NeuroPanel.SLOT_COLOR[g];
+            float[] tint = g == NeuroPanel.SLOT_DEAD ? DEAD_TINT : null;
+            float[] to = labelCores[g];
+            if (counts[g] == 0 || to == null) {
+                float a = (1 - clamp(u / 140)) * 80 / 255F;
+                if (a > 0.01F) {
+                    NeuroPanel.drawCore(mc, NeuroPanel.SLOT_CORE[g], fx - 6, fy - 6, 12, a, (26 + g * 3) % 64, tint);
+                }
+                continue;
+            }
+            float a0 = g == NeuroPanel.SLOT_NO_LINK ? 100 / 255F : 1;
+            float a1 = g == NeuroPanel.SLOT_NO_LINK ? 0.63F : 1;
+            float p = (u - CORE_START - g * CORE_STEP) / CORE_FLY;
+            if (p <= 0) {
+                HudDraw.glow(fx, fy, 10, col, 0.6F * pul);
+                NeuroPanel.drawCore(mc, NeuroPanel.SLOT_CORE[g], fx - 6, fy - 6, 12, a0, time, tint);
+                continue;
+            }
+            float ex = to[0];
+            float ey = Math.max(top + 4, Math.min(bottom - 4, to[1]));
+            boolean hid = ey != to[1];
+            float q = HelmetHud.easeInOut(Math.min(1, p));
+            float cx = Math.max(fx, ex) + 65;
+            float cy = Math.min(fy, ey) + 15;
+            float b = 1 - q;
+            float x = b * b * fx + 2 * b * q * cx + q * q * ex;
+            float y = b * b * fy + 2 * b * q * cy + q * q * ey;
+            float fade = hid ? 1 - clamp((p - 0.5F) / 0.5F) : 1;
+            float after = p < 1 ? 1 : 0.55F * (1 - clamp((u - land(g)) / 500));
+            HudDraw.glow(x, y, lerp(10, 7.5F, q), col, 0.6F * pul * after * fade);
+            float sz = lerp(12, 8, q);
+            if (fade > 0.01F) {
+                NeuroPanel.drawCore(mc, NeuroPanel.SLOT_CORE[g], x - sz / 2, y - sz / 2, sz, lerp(a0, a1, q) * fade, time, tint);
+            }
+        }
+    }
+
+    /** Строка «Нейросвязь» в HUD: x, y, ширина; HUD её не рисовал — на обычном месте под бронёй. */
+    private float[] stripPlace(FontRenderer fr) {
+        if (strip != null) {
+            return strip;
+        }
+        return new float[]{HelmetHud.MARGIN, HelmetHud.MARGIN + 25 + 3, HelmetHud.width(fr)};
+    }
+
+    /** Светящаяся кромка прорастающей карточки. */
+    private static void edge(float x, float y, float h, int color, float a) {
+        GlStateManager.disableTexture2D();
+        HudDraw.line(x, y + 1.5F, x, y + h - 1.5F, 3, HudDraw.argb(color, 0.22F * a));
+        HudDraw.line(x, y + 1.5F, x, y + h - 1.5F, 1, HudDraw.argb(color, a));
+    }
+
+    private static int labelColor(int g) {
+        return g == NeuroPanel.SLOT_DEAD ? DEAD_LABEL : NeuroPanel.SLOT_COLOR[g];
+    }
+
+    private static float lerp(float a, float b, float k) {
+        return a + (b - a) * k;
+    }
+
     /** Подпись как в Проводнике: [ядро] текст, тонкая черта до правого края, стрелка свернуть (▾ / ▸). */
-    private void drawGroupLabel(FontRenderer fr, int g, int count, float x0, float x1, float y) {
+    /** core — рисовать ядро (при развороте и сворачивании его рисует drawCores: оно прилетает из строки). */
+    private void drawGroupLabel(FontRenderer fr, int g, int count, float x0, float x1, float y, boolean core) {
         boolean shut = SHUT[g];
-        int col = g == NeuroPanel.SLOT_DEAD ? DEAD_LABEL : NeuroPanel.SLOT_COLOR[g];
+        int col = labelColor(g);
         int tc = shut ? SOFT : col;
-        NeuroPanel.drawCore(mc, NeuroPanel.SLOT_CORE[g], x0 + 1.5F, y + 0.5F, 8, g == NeuroPanel.SLOT_NO_LINK ? 0.63F : 1,
-                coreTime(), g == NeuroPanel.SLOT_DEAD ? DEAD_TINT : null);
+        if (core) {
+            NeuroPanel.drawCore(mc, NeuroPanel.SLOT_CORE[g], x0 + 1.5F, y + 0.5F, 8, g == NeuroPanel.SLOT_NO_LINK ? 0.63F : 1,
+                    coreTime(), g == NeuroPanel.SLOT_DEAD ? DEAD_TINT : null);
+        }
         String text = I18n.format("matterrebirth.fs.group." + g) + " · " + count;
         label(fr, text, tc, x0 + 12, x1, y, true, shut);
     }
@@ -1626,23 +1916,24 @@ public class NeuroScreen extends GuiScreen {
 
     private void drawCard(FontRenderer fr, Card v, float x, float y, float w) {
         boolean off = v.slot == NeuroPanel.SLOT_NO_LINK;
-        float a = off ? 0.77F : 1;
+        float f = cardFade; // прорастание при развороте
+        float a = (off ? 0.77F : 1) * f;
         GlStateManager.disableTexture2D();
         if (v.slot == NeuroPanel.SLOT_TROUBLE) {
             for (int i = 0; i < GLOW.length; i++) {
                 int d = i + 1;
-                HudDraw.ring(x - d, y - d, w + 2 * d, CARD_H + 2 * d, R + d, 1, HudDraw.argb(v.color, GLOW[i]));
+                HudDraw.ring(x - d, y - d, w + 2 * d, CARD_H + 2 * d, R + d, 1, HudDraw.argb(v.color, GLOW[i] * f));
             }
         }
         NeuroPanel.glass(x, y, w, CARD_H, a);
         GlStateManager.disableTexture2D();
-        int stripe = HudDraw.argb(v.color, off ? 0.43F : 1);
+        int stripe = HudDraw.argb(v.color, (off ? 0.43F : 1) * f);
         HudDraw.fillRounded(x + 2.5F, y + 4.5F, 1.75F, CARD_H - 9, 0.875F, stripe, stripe);
         float ccx = x + 18.5F;
         float ccy = y + CARD_H / 2;
         HudDraw.arc(ccx, ccy, 7.5F, 2, 0, 1, HudDraw.argb(0xFFFFFF, 0.12F * a));
-        HudDraw.arc(ccx, ccy, 7.5F, 2, 0, v.ring, HudDraw.argb(v.color, off ? 0.45F : 0.95F));
-        NeuroPanel.drawCore(mc, v.core, ccx - 8, ccy - 8, 16, off ? 0.4F : 1, coreTime(), v.slot == NeuroPanel.SLOT_DEAD ? DEAD_TINT : null);
+        HudDraw.arc(ccx, ccy, 7.5F, 2, 0, v.ring, HudDraw.argb(v.color, (off ? 0.45F : 0.95F) * f));
+        NeuroPanel.drawCore(mc, v.core, ccx - 8, ccy - 8, 16, (off ? 0.4F : 1) * f, coreTime(), v.slot == NeuroPanel.SLOT_DEAD ? DEAD_TINT : null);
 
         float s = HelmetHud.smallScale(mc);
         float tx = x + 31.5F;
@@ -1667,7 +1958,7 @@ public class NeuroScreen extends GuiScreen {
         // место: измерение, координаты с подписью осей жирной белой буквой (Антон 01.12), расстояние
         float px = tx;
         if (v.anchor) {
-            icon(ANCHOR, px, y + 15.25F, 6, off ? 0.47F : a);
+            icon(ANCHOR, px, y + 15.25F, 6, off ? 0.47F * f : a);
             px += 8;
         }
         int base = off ? GREY : SOFT;
@@ -2309,7 +2600,7 @@ public class NeuroScreen extends GuiScreen {
     }
 
     private float coreTime() {
-        return mc.world == null ? 0 : (mc.world.getTotalWorldTime() % 64) + mc.getRenderPartialTicks();
+        return NeuroPanel.coreTime();
     }
 
     private void heart(float x, float y, float size, float a) {

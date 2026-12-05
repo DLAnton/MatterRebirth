@@ -500,11 +500,20 @@ public final class HudTest {
         s.add(pause(900));
         s.add(check("items back: card in", () -> at(HelmetHud.ITEM_BLOCK, 1)));
         s.add(press("hold", 1200));
+        // шаг 4г: с 0,3 с надпись заливается слева направо, ядра загораются
+        s.add(pause(700));
+        s.add(check("hold 0.7 s: label filling, cores lighting up", () -> HelmetHud.fill > 0.1F && HelmetHud.fill < 0.95F));
+        s.add(shot("hold_fill", "left"));
         s.add(until("fullscreen open", NeuroScreen::isOpen, 2500));
         s.add(check("hold 1 s in full: fullscreen open, mode kept", () -> NeuroScreen.isOpen() && mode() == HudModes.FULL));
         s.add(esc());
-        s.add(pause(900));
+        s.add(until("folded back and closed", () -> !NeuroScreen.isOpen(), 3000));
+        s.add(pause(300));
         s.add(check("Esc: fullscreen closed, no reopen while the key is held, mode kept", () -> !NeuroScreen.isOpen() && mode() == HudModes.FULL));
+        s.add(press("short hold", 600));
+        s.add(pause(1000));
+        s.add(check("released at 0.6 s: nothing opened, fill gone back, mode kept", () -> !NeuroScreen.isOpen() && HelmetHud.fill == 0
+                && mode() == HudModes.FULL));
 
         // полный → выкл
         s.add(press("short", 100));
@@ -521,11 +530,22 @@ public final class HudTest {
         s.add(check("HUD off: alert clear of the Hwyla tooltip", HudTest::clearOfTooltip));
         s.add(act("alerts cleared", CloneAlerts::clear));
         s.add(press("hold", 1200));
+        // шаг 4г: HUD выключен — на место брони вылетает одна строка и заливается
+        s.add(pause(700));
+        s.add(check("HUD off, hold: the row flies in and fills", () -> HelmetHud.STRIP_BLOCK.target && HelmetHud.fill > 0.1F));
+        s.add(shot("off_hold_row", "left"));
         s.add(until("fullscreen open", NeuroScreen::isOpen, 2500));
         s.add(check("hold 1 s while off: fullscreen open, mode kept", () -> NeuroScreen.isOpen() && mode() == HudModes.OFF));
+        s.add(until("unfolded", NeuroScreen::unfolded, 4000));
         s.add(esc());
-        s.add(pause(900));
-        s.add(check("Esc while off: closed, mode kept", () -> !NeuroScreen.isOpen() && mode() == HudModes.OFF));
+        s.add(until("folded back and closed", () -> !NeuroScreen.isOpen(), 3000));
+        s.add(pause(1000));
+        s.add(check("Esc while off: closed, mode kept, the row stays for 3 s", () -> !NeuroScreen.isOpen() && mode() == HudModes.OFF
+                && at(HelmetHud.STRIP_BLOCK, 1)));
+        s.add(shot("off_row_stays", "left"));
+        s.add(until("the row flies away", () -> !HelmetHud.STRIP_BLOCK.target, 3500));
+        s.add(pause(800));
+        s.add(check("HUD off: row gone, HUD still off", () -> at(HelmetHud.STRIP_BLOCK, 0) && mode() == HudModes.OFF));
 
         // масштабы интерфейса: полный режим при 2, 3, 4
         s.add(press("short", 100));
@@ -580,6 +600,19 @@ public final class HudTest {
         s.add(act("strip bottom right", () -> c.panelPosition = MRConfig.PanelPosition.BOTTOM_RIGHT));
         s.add(pause(300));
         s.add(shot("separate_bottom_right", "full"));
+        // шаг 4г: разворот в раздельном режиме — HUD IC2 улетает за левый край, строка перетекает в шапку снизу справа
+        s.add(press("hold", 1200));
+        s.add(until("fullscreen open", NeuroScreen::isOpen, 2500));
+        s.add(act("unfold frozen at 300 ms", () -> NeuroScreen.debugU = 300));
+        s.add(pause(250));
+        s.add(check("separate, unfold: IC2 HUD flying off to the left", () -> NeuroScreen.ic2Shift() < -5));
+        s.add(shot("separate_unfold", "full"));
+        s.add(act("unfold runs on", () -> NeuroScreen.debugU = -1));
+        s.add(until("unfolded", NeuroScreen::unfolded, 4000));
+        s.add(esc());
+        s.add(until("folded back and closed", () -> !NeuroScreen.isOpen(), 3000));
+        s.add(pause(500));
+        s.add(check("separate, closed: IC2 HUD and the row back", () -> NeuroScreen.ic2Shift() == 0 && at(HelmetHud.STRIP_BLOCK, 1)));
         s.add(act("unified on", () -> {
             c.unifiedHud = true;
             c.panelPosition = MRConfig.PanelPosition.TOP_RIGHT;
@@ -609,12 +642,25 @@ public final class HudTest {
      */
     private static void fullscreen(List<Step> s) {
         s.add(act("33 clones", () -> NeuroPanel.debugClones = sampleClones()));
+        s.add(gui(2)); // разворот — в окне с несколькими столбцами, как в раскадровке
+        s.add(pause(300));
         s.add(press("hold", 1200));
         s.add(until("fullscreen open", NeuroScreen::isOpen, 2500));
         s.add(act("summary from the 'server' (4б)", () -> {
             NeuroScreen.testInfo = true;
             NeuroScreen.putInfo(sampleSummary(screen().bestGrowKey()), null);
         }));
+        // шаг 4г: разворот по кадрам (время разворота заморожено, броня и предмет улетают по-настоящему)
+        for (int ms : new int[]{250, 600, 900, 1300}) {
+            s.add(act("unfold frozen at " + ms + " ms", () -> NeuroScreen.debugU = ms));
+            s.add(pause(ms == 250 ? 250 : 120));
+            s.add(shot("unfold_" + ms, "full"));
+        }
+        s.add(check("unfold: armor and item away, length about 2 s", () -> !HelmetHud.ARMOR_BLOCK.target && !HelmetHud.ITEM_BLOCK.target
+                && NeuroScreen.lastULen > 1500 && NeuroScreen.lastULen < 3000));
+        s.add(act("unfold runs on", () -> NeuroScreen.debugU = -1));
+        s.add(until("unfolded", NeuroScreen::unfolded, 4000));
+        s.add(screenGui(wasGui));
         s.add(pause(300));
         s.add(check("fullscreen: 33 clones, list and summary panel", () -> NeuroScreen.isOpen() && NeuroScreen.lastCards == 33
                 && NeuroScreen.lastPanel == NeuroScreen.lastColumns > 1));
@@ -664,10 +710,25 @@ public final class HudTest {
         s.add(check("no clones: empty list", () -> NeuroScreen.lastCards == 0));
         s.add(shot("fullscreen_empty", "full"));
         s.add(act("33 clones back", () -> NeuroPanel.debugClones = sampleClones()));
+        s.add(screenGui(2));
+        s.add(act("wheel to the top", () -> {
+            for (int i = 0; i < 20; i++) {
+                screen().wheel(-1);
+            }
+        }));
+        s.add(pause(800));
+        // шаг 4г: Esc — сворачивание в обратном порядке
         s.add(esc());
-        s.add(pause(900));
+        s.add(check("Esc: folding back, screen still open", () -> NeuroScreen.isOpen() && !NeuroScreen.unfolded()));
+        s.add(pause(450));
+        s.add(shot("fold_cards", "full"));
+        s.add(pause(550));
+        s.add(shot("fold_row", "full"));
+        s.add(until("folded back and closed", () -> !NeuroScreen.isOpen(), 3000));
+        s.add(pause(700));
         s.add(check("Esc: closed, HUD back", () -> !NeuroScreen.isOpen() && mode() == HudModes.FULL && at(HelmetHud.ARMOR_BLOCK, 1)
                 && at(HelmetHud.STRIP_BLOCK, 1)));
+        s.add(gui(wasGui));
         s.add(act("clones from the server again", () -> NeuroPanel.debugClones = null));
     }
 
@@ -1196,6 +1257,7 @@ public final class HudTest {
         NeuroPanel.debugClones = null;
         NeuroScreen.debugMaxColumns = 0;
         NeuroScreen.debugBottom = 0;
+        NeuroScreen.debugU = -1;
         NeuroScreen.testInfo = false;
         if (NeuroScreen.isOpen()) {
             mc.displayGuiScreen(null);

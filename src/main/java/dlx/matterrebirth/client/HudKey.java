@@ -2,6 +2,7 @@ package dlx.matterrebirth.client;
 
 import dlx.matterrebirth.MatterRebirth;
 import dlx.matterrebirth.hud.HudModes;
+import dlx.matterrebirth.init.MRConfig;
 import dlx.matterrebirth.item.NeuroLink;
 import dlx.matterrebirth.network.HudModeMessage;
 import dlx.matterrebirth.network.MRNetwork;
@@ -17,7 +18,7 @@ import net.minecraftforge.fml.relauncher.SideOnly;
 /**
  * 6д-3, клавиша HUD (Антон 02.12): та же комбинация, что у IC2 (клавиша IC2 «Alt» + клавиша HUD, по умолчанию Alt+X),
  * но короткое нажатие (меньше 0,3 с) переключает режим при отпускании, а удержание режим не меняет — оно для
- * полноэкранной «Нейросвязи»: в нейрошлеме через OPEN_MS открывается NeuroScreen. Комбинация начинается, когда клавиша HUD нажата при зажатом Alt; дальше считается,
+ * полноэкранной «Нейросвязи»: в нейрошлеме через openMs() открывается NeuroScreen. Комбинация начинается, когда клавиша HUD нажата при зажатом Alt; дальше считается,
  * пока зажата клавиша HUD. Свои привязки не заводятся: берутся привязки IC2 из настроек управления.
  */
 @SideOnly(Side.CLIENT)
@@ -26,8 +27,10 @@ public final class HudKey {
 
     /** Короче — короткое нажатие, дольше — удержание (Антон 02.12). */
     public static final long SHORT_MS = 300;
-    /** Удержание, после которого открывается полноэкранная «Нейросвязь» (PLAN: 1 с; в настройки — шаг 4г). */
-    public static final long OPEN_MS = 1000;
+    /** Удержание, после которого открывается полноэкранная «Нейросвязь»: из настроек, 0,5–2 с (PLAN, шаг 4г). */
+    public static long openMs() {
+        return Math.round(Math.max(0.5, Math.min(2, MRConfig.CLIENT.fullscreenHold)) * 1000);
+    }
 
     private static KeyBinding alt, hud;
     private static boolean searched;
@@ -48,7 +51,7 @@ public final class HudKey {
         simulatedAlt = true;
     }
 
-    /** Сколько уже держится комбинация, мс; 0 — не зажата. Для заливки удержания (шаг 4). */
+    /** Сколько уже держится комбинация, мс; 0 — не зажата. Для заливки надписи при удержании (HelmetHud). */
     public static long heldMs() {
         return down ? Minecraft.getSystemTime() - pressedAt : 0;
     }
@@ -97,7 +100,7 @@ public final class HudKey {
         }
         if (hudDown) {
             long held = now - pressedAt;
-            if (held >= OPEN_MS && NeuroLink.isNeuroHelmet(HudModes.hudHelmet(mc.player)) && NeuroPanel.ready()) {
+            if (held >= openMs() && NeuroLink.isNeuroHelmet(HudModes.hudHelmet(mc.player)) && NeuroPanel.ready()) {
                 down = false;
                 waitRelease = true;
                 MatterRebirth.LOG.info("[MR-hud] fullscreen opened after {} ms", held);

@@ -1,6 +1,7 @@
 package dlx.matterrebirth.client;
 
 import net.minecraft.client.renderer.BufferBuilder;
+import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
 import net.minecraftforge.fml.relauncher.Side;
@@ -109,6 +110,46 @@ public final class HudDraw {
             vertex(b, cx + c * outer, cy + s * outer, out);
         }
         t.draw();
+    }
+
+    /**
+     * Мягкое свечение со сложением цветов (6д-3, 4г: ядра при заливке надписи и в полёте, кончик растущей черты): от
+     * центра alpha до 0,4 доли на 55 % радиуса и плавно до нуля к краю — как радиальный градиент раскадровки. Только
+     * на экране игры, не в слое FadeLayer: здесь выключается отсечение по прозрачности (иначе край градиента обрубался бы
+     * на 0,1), а в кадровом буфере это портит прозрачность слоя. Смешивание после — обычное.
+     */
+    public static void glow(float cx, float cy, float r, int rgb, float alpha) {
+        if (r <= 0 || alpha <= 0.004F) {
+            return;
+        }
+        GlStateManager.disableTexture2D();
+        GlStateManager.disableAlpha();
+        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+        int n = 40;
+        float rm = r * 0.55F;
+        int c0 = argb(rgb, alpha);
+        int c1 = argb(rgb, alpha * 0.42F);
+        int c2 = argb(rgb, 0);
+        Tessellator t = Tessellator.getInstance();
+        BufferBuilder b = t.getBuffer();
+        b.begin(GL11.GL_TRIANGLE_FAN, DefaultVertexFormats.POSITION_COLOR);
+        vertex(b, cx, cy, c0);
+        for (int i = n; i >= 0; i--) {
+            double a = 2 * Math.PI * i / n;
+            vertex(b, cx + (float) Math.cos(a) * rm, cy + (float) Math.sin(a) * rm, c1);
+        }
+        t.draw();
+        b.begin(GL11.GL_TRIANGLE_STRIP, DefaultVertexFormats.POSITION_COLOR);
+        for (int i = n; i >= 0; i--) {
+            double a = 2 * Math.PI * i / n;
+            float c = (float) Math.cos(a);
+            float sn = (float) Math.sin(a);
+            vertex(b, cx + c * rm, cy + sn * rm, c1);
+            vertex(b, cx + c * r, cy + sn * r, c2);
+        }
+        t.draw();
+        GlStateManager.tryBlendFuncSeparate(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA,
+                GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
     }
 
     /** Отрезок толщиной width (черта подписи, стрелка свернуть в полноэкранной «Нейросвязи»). */

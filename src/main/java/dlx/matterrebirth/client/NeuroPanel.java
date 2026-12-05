@@ -171,20 +171,31 @@ public final class NeuroPanel {
         }
     }
 
-    /** Ядро из атласа состояний: кадр по времени игры и следующий поверх со смешиванием. */
-    static void drawCore(Minecraft mc, int col, float x, float y, float size, float a) {
-        drawCore(mc, col, x, y, size, a, (mc.world.getTotalWorldTime() % FRAMES) + mc.getRenderPartialTicks());
+    /**
+     * Время анимации ядер (кадр 0..64, дробная часть — доля до следующего). Часы клиента, а не время мира: время мира
+     * сервер раз в секунду поправляет, и ядра от этого вздрагивали; 20 кадров в секунду, как анимации текстур игры.
+     */
+    static float coreTime() {
+        return (Minecraft.getSystemTime() % (FRAMES * 50L)) / 50F;
     }
 
-    /** Ядро на кадре time (дробная часть — смешивание со следующим); пустое место — неподвижный кадр. */
+    /** Ядро из атласа состояний: кадр по часам клиента. */
+    static void drawCore(Minecraft mc, int col, float x, float y, float size, float a) {
+        drawCore(mc, col, x, y, size, a, coreTime());
+    }
+
+    /** Ядро на кадре time (дробная часть отбрасывается); пустое место — неподвижный кадр. */
     static void drawCore(Minecraft mc, int col, float x, float y, float size, float a, float time) {
         drawCore(mc, col, x, y, size, a, time, null);
     }
 
-    /** tint — множитель цвета {r, g, b} (тёмно-красное ядро погибшего), null — без него. */
+    /**
+     * tint — множитель цвета {r, g, b} (тёмно-красное ядро погибшего), null — без него. Один кадр без наложения
+     * следующего: полупрозрачное ядро от наложения двух кадров светлело к концу каждого тика и мерцало 20 раз в секунду,
+     * а в слое растворения краёв второй кадр ещё и отсекался порогом прозрачности.
+     */
     static void drawCore(Minecraft mc, int col, float x, float y, float size, float a, float time, float[] tint) {
-        int frame = (int) time % FRAMES;
-        float mix = time - (int) time;
+        int frame = ((int) time % FRAMES + FRAMES) % FRAMES;
         float r = tint == null ? 1 : tint[0];
         float g = tint == null ? 1 : tint[1];
         float bl = tint == null ? 1 : tint[2];
@@ -192,8 +203,6 @@ public final class NeuroPanel {
         mc.getTextureManager().bindTexture(CORES);
         GlStateManager.color(r, g, bl, a);
         coreQuad(x, y, size, col, frame);
-        GlStateManager.color(r, g, bl, a * mix);
-        coreQuad(x, y, size, col, (frame + 1) % FRAMES);
         GlStateManager.color(1, 1, 1, 1);
     }
 

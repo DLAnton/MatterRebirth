@@ -30,6 +30,7 @@ import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
 import org.lwjgl.opengl.GL11;
 
+import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -45,6 +46,11 @@ import java.util.List;
  * <p>
  * «Объединить с HUD IC2» выключено: IC2 рисует свой HUD как раньше, а наша строка «Нейросвязь» — отдельно (справа
  * вверху под значками эффектов, справа внизу или своё место).
+ * <p>
+ * Удержание клавиши HUD (6д-3, шаг 4г, PLAN): с 0,3 с надпись «Нейросвязь» заливается слева направо с ускорением, ядра
+ * по очереди загораются свечением; отпустил раньше — заливка уходит назад за 0,25 с. HUD выключен — на время удержания
+ * из-за края на место брони вылетает одна строка; после закрытия экрана она ещё 3 с висит и улетает. Пока открыт
+ * полноэкранный экран, строку рисует он сам (разворот), броня и предмет улетают за край.
  */
 @SideOnly(Side.CLIENT)
 @Mod.EventBusSubscriber(modid = MatterRebirth.MOD_ID, value = Side.CLIENT)
@@ -143,6 +149,15 @@ public final class HelmetHud {
     /** Для уведомлений (6д-3): колонка общего HUD и отдельная строка «Нейросвязь» на экране (x, y, w, h); null — нет. */
     static float[] columnRect;
     static float[] stripRect;
+    /** Заливка надписи «Нейросвязь» при удержании клавиши HUD, 0..1 (шаг 4г). */
+    static float fill;
+    /** HUD выключен: строка после закрытия экрана висит до этого времени. */
+    private static long offStripUntil;
+    /** Строка в последнем кадре: x, y на месте и сдвиг вылета, ширина (с неё разворачивается полноэкранный экран). */
+    @Nullable
+    static float[] lastStrip;
+    /** Сдвиг вылета блока, который сейчас рисуется (для отсечения заливки надписи). */
+    private static float flyDx;
 
     private HelmetHud() {
     }
@@ -180,10 +195,24 @@ public final class HelmetHud {
         ItemStack offNow = player.getHeldItemOffhand();
         boolean hands = !mainNow.isEmpty() || !offNow.isEmpty();
         boolean full = unified && mode == HudModes.FULL;
+        boolean neuro = NeuroLink.isNeuroHelmet(helmet) && NeuroPanel.ready();
+        boolean screen = NeuroScreen.isOpen();
+        long held = HudKey.heldMs();
+        boolean holding = neuro && held > HudKey.SHORT_MS;
+        float down = Math.max(0, fill - dt / 250F); // заливка уходит назад за 0,25 с
+        if (screen) {
+            fill = 1;
+        } else if (holding) {
+            float k = Math.min(1, (float) (held - HudKey.SHORT_MS) / Math.max(1, HudKey.openMs() - HudKey.SHORT_MS));
+            fill = Math.max(down, k * k); // с ускорением
+        } else {
+            fill = down;
+        }
+        boolean away = NeuroScreen.hudAway(); // разворот: броня и предмет улетают за край
 
-        ARMOR_BLOCK.aim(unified && on, now, ARMOR_BLOCK.exitDelay);
-        STRIP_BLOCK.aim(on && NeuroLink.isNeuroHelmet(helmet) && NeuroPanel.ready(), now, STRIP_BLOCK.exitDelay);
-        ITEM_BLOCK.aim(full && hands, now, full ? ITEM_GRACE_MS : 0);
+        ARMOR_BLOCK.aim(unified && on && !away, now, ARMOR_BLOCK.exitDelay);
+        STRIP_BLOCK.aim(neuro && (on || holding || screen || now < offStripUntil), now, STRIP_BLOCK.exitDelay);
+        ITEM_BLOCK.aim(full && hands && !away, now, full ? ITEM_GRACE_MS : 0);
         if (ARMOR_BLOCK.target) {
             for (int i = 0; i < 4; i++) {
                 armor[i] = player.getItemStackFromSlot(ARMOR[i]);
@@ -200,6 +229,7 @@ public final class HelmetHud {
             ARMOR_BLOCK.y = STRIP_BLOCK.y = ITEM_BLOCK.y = -1;
             stripTop = -1;
             columnRect = stripRect = null;
+            lastStrip = null;
             return;
         }
 
@@ -227,18 +257,26 @@ public final class HelmetHud {
             y += ARMOR_H + GAP;
         }
         if (STRIP_BLOCK.visible()) {
+            // пока открыт полноэкранный экран, строку рисует он (разворот и сворачивание)
+            Runnable draw;
             if (unified) {
                 place(STRIP_BLOCK, y, ease);
-                fly(STRIP_BLOCK, x0, w, sw, right, () -> drawStrip(mc, x0, STRIP_BLOCK.y, w, alpha(STRIP_BLOCK)));
+                draw = () -> drawStrip(mc, x0, STRIP_BLOCK.y, w, alpha(STRIP_BLOCK));
+                lastStrip = new float[]{x0, STRIP_BLOCK.y, flyShift(STRIP_BLOCK, x0, w, sw, right), w};
+                fly(STRIP_BLOCK, x0, w, sw, right, screen ? () -> { } : draw);
                 columnBottom = STRIP_BLOCK.y + STRIP_H;
                 y += STRIP_H + GAP;
             } else {
                 float[] at = separatePlace(player, sw, sh, w, dt);
                 boolean r = at[0] + w / 2F > sw / 2F;
                 STRIP_BLOCK.y = at[1];
-                fly(STRIP_BLOCK, at[0], w, sw, r, () -> drawStrip(mc, at[0], at[1], w, alpha(STRIP_BLOCK)));
+                draw = () -> drawStrip(mc, at[0], at[1], w, alpha(STRIP_BLOCK));
+                lastStrip = new float[]{at[0], at[1], flyShift(STRIP_BLOCK, at[0], w, sw, r), w};
+                fly(STRIP_BLOCK, at[0], w, sw, r, screen ? () -> { } : draw);
                 stripRect = new float[]{at[0], at[1], w, STRIP_H};
             }
+        } else {
+            lastStrip = null;
         }
         if (ITEM_BLOCK.visible()) {
             place(ITEM_BLOCK, y, ease);
@@ -272,12 +310,31 @@ public final class HelmetHud {
 
     /** Блок за краем экрана на долю 1 − p: левый — за левым краем, правый — за правым. */
     private static void fly(Block b, float x, int w, int sw, boolean right, Runnable draw) {
-        float k = 1 - easeInOut(b.p);
-        float dx = right ? (sw - x + 40) * k : -(x + w + 40) * k;
+        float dx = flyShift(b, x, w, sw, right);
+        flyDx = dx;
         GlStateManager.pushMatrix();
         GlStateManager.translate(dx, 0, 0);
         draw.run();
         GlStateManager.popMatrix();
+        flyDx = 0;
+    }
+
+    private static float flyShift(Block b, float x, int w, int sw, boolean right) {
+        float k = 1 - easeInOut(b.p);
+        return right ? (sw - x + 40) * k : -(x + w + 40) * k;
+    }
+
+    /**
+     * Полноэкранный экран свернулся в строку (шаг 4г): дальше её рисует HUD — сразу на месте, заливка уходит назад;
+     * при выключенном HUD строка висит ещё 3 с и улетает (Антон 02.12).
+     */
+    static void screenClosed() {
+        STRIP_BLOCK.p = 1;
+        fill = 1;
+        EntityPlayerSP player = Minecraft.getMinecraft().player;
+        if (player != null && HudModes.of(HudModes.hudHelmet(player)) == HudModes.OFF) {
+            offStripUntil = Minecraft.getSystemTime() + 3000;
+        }
     }
 
     static float easeInOut(float t) {
@@ -461,57 +518,110 @@ public final class HelmetHud {
 
     // --- строка «Нейросвязь» ---
 
+    /** Части строки для разворота полноэкранного экрана (шаг 4г): стекло, надпись, ядра, остальное (кольца, счётчики). */
+    static final int GLASS = 1;
+    static final int LABEL = 2;
+    static final int CORES = 4;
+    static final int REST = 8;
+    static final int ALL = GLASS | LABEL | CORES | REST;
+    /** Цвет залитой надписи (раскадровка открытия). */
+    static final int FILL = 0xCD96FF;
+
     static void drawStrip(Minecraft mc, float x0, float y0, int w, float a) {
+        drawStrip(mc, x0, y0, w, a, ALL, fill);
+    }
+
+    /** Строка по частям parts; f — заливка надписи и свечение ядер при удержании клавиши HUD. */
+    static void drawStrip(Minecraft mc, float x0, float y0, int w, float a, int parts, float f) {
         FontRenderer fr = mc.fontRenderer;
         int[] n = NeuroPanel.counts();
         boolean alarm = n[NeuroPanel.SLOT_TROUBLE] > 0;
-        if (alarm) { // беда — строка светится красным
+        if (alarm && (parts & REST) != 0) { // беда — строка светится красным
             GlStateManager.disableTexture2D();
             for (int i = 0; i < GLOW.length; i++) {
                 int d = i + 1;
                 HudDraw.ring(x0 - d, y0 - d, w + 2 * d, STRIP_H + 2 * d, 5 + d, 1, HudDraw.argb(RED, GLOW[i] * a));
             }
         }
-        NeuroPanel.glass(x0, y0, w, STRIP_H, a, STRIP_TINT);
-        NeuroPanel.text(fr, I18n.format("matterrebirth.panel.title"), Math.round(x0 + 6), Math.round(y0 + 4), WHITE, a);
+        if ((parts & GLASS) != 0) {
+            NeuroPanel.glass(x0, y0, w, STRIP_H, a, STRIP_TINT);
+        }
+        if ((parts & LABEL) != 0) {
+            String title = I18n.format("matterrebirth.panel.title");
+            int lx = Math.round(x0 + 6);
+            int ly = Math.round(y0 + 4);
+            NeuroPanel.text(fr, title, lx, ly, WHITE, a);
+            if (f > 0) { // заливка слева направо: та же надпись цветом нейросвязи, отсечённая по доле f
+                float tw = fr.getStringWidth(title) + 1;
+                int scale = new ScaledResolution(mc).getScaleFactor();
+                int sx = Math.round((lx + flyDx) * scale);
+                int sxe = Math.round((lx + flyDx + tw * Math.min(1, f)) * scale);
+                if (sxe > sx) {
+                    GL11.glEnable(GL11.GL_SCISSOR_TEST);
+                    GL11.glScissor(sx, mc.displayHeight - Math.round((ly + 10) * scale), sxe - sx, 11 * scale);
+                    NeuroPanel.text(fr, title, lx, ly, FILL, a);
+                    GL11.glDisable(GL11.GL_SCISSOR_TEST);
+                }
+            }
+        }
         float small = smallScale(mc);
-        float x = x0 + w - 3.5F - CORE_STEP * NeuroPanel.SLOTS - SEP_GAP;
         float ccy = y0 + STRIP_H / 2F;
-        float time = (mc.world.getTotalWorldTime() % 64) + mc.getRenderPartialTicks();
+        float time = NeuroPanel.coreTime();
         for (int i = 0; i < NeuroPanel.SLOTS; i++) {
-            if (i == NeuroPanel.SEP) {
+            float ccx = slotX(x0, w, i);
+            if (i == NeuroPanel.SEP && (parts & REST) != 0) {
                 GlStateManager.disableTexture2D();
-                HudDraw.fillRounded(x + SEP_GAP / 2 - 0.25F, y0 + 4, 0.5F, STRIP_H - 8, 0, HudDraw.argb(0xFFFFFF, 0.18F * a), HudDraw.argb(0xFFFFFF, 0.18F * a));
-                x += SEP_GAP;
+                float sx = ccx - CORE_STEP / 2 - SEP_GAP / 2 - 0.25F;
+                HudDraw.fillRounded(sx, y0 + 4, 0.5F, STRIP_H - 8, 0, HudDraw.argb(0xFFFFFF, 0.18F * a), HudDraw.argb(0xFFFFFF, 0.18F * a));
             }
             int col = NeuroPanel.SLOT_COLOR[i];
             boolean empty = n[i] == 0;
-            float ccx = x + CORE_STEP / 2;
             GlStateManager.disableTexture2D();
-            if (i == NeuroPanel.SLOT_TROUBLE && !empty) { // свечение места беды
-                for (int k = 0; k < GLOW.length; k++) {
-                    float r = 5.5F + k * 1.2F;
-                    HudDraw.fillRounded(ccx - r, ccy - r, 2 * r, 2 * r, r, HudDraw.argb(col, GLOW[k] * 1.6F * a), HudDraw.argb(col, GLOW[k] * 1.6F * a));
+            if ((parts & REST) != 0) {
+                if (i == NeuroPanel.SLOT_TROUBLE && !empty) { // свечение места беды
+                    for (int k = 0; k < GLOW.length; k++) {
+                        float r = 5.5F + k * 1.2F;
+                        HudDraw.fillRounded(ccx - r, ccy - r, 2 * r, 2 * r, r, HudDraw.argb(col, GLOW[k] * 1.6F * a), HudDraw.argb(col, GLOW[k] * 1.6F * a));
+                    }
+                }
+                HudDraw.arc(ccx, ccy, 5.25F, 0.75F, 0, 1, HudDraw.argb(0xFFFFFF, 0.16F * a));
+                if (!empty && i != NeuroPanel.SLOT_NO_LINK) {
+                    HudDraw.arc(ccx, ccy, 5.25F, 0.75F, 0, 1, HudDraw.argb(col, a));
                 }
             }
-            HudDraw.arc(ccx, ccy, 5.25F, 0.75F, 0, 1, HudDraw.argb(0xFFFFFF, 0.16F * a));
-            if (!empty && i != NeuroPanel.SLOT_NO_LINK) {
-                HudDraw.arc(ccx, ccy, 5.25F, 0.75F, 0, 1, HudDraw.argb(col, a));
+            if ((parts & CORES) != 0) {
+                // при удержании ядра загораются по очереди слева направо вместе с заливкой
+                float k = Math.max(0, Math.min(1, (f - i / 8F) * 4));
+                if (k > 0 && !empty) {
+                    HudDraw.glow(ccx, ccy, 10, col, 0.6F * k * pulse() * a);
+                }
+                // ядро: пустое место — бледное и неподвижное, «Нет связи» всегда приглушено
+                float ca = (empty ? 80 / 255F : i == NeuroPanel.SLOT_NO_LINK ? 100 / 255F : 1) * a;
+                float frame = empty ? (26 + i * 3) % 64 : (time + i * 3) % 64;
+                NeuroPanel.drawCore(mc, NeuroPanel.SLOT_CORE[i], ccx - 6, ccy - 6, 12, ca, frame, i == NeuroPanel.SLOT_DEAD ? DEAD_TINT : null);
             }
-            // ядро: пустое место — бледное и неподвижное, «Нет связи» всегда приглушено
-            float ca = (empty ? 80 / 255F : i == NeuroPanel.SLOT_NO_LINK ? 100 / 255F : 1) * a;
-            float frame = empty ? (26 + i * 3) % 64 : (time + i * 3) % 64;
-            NeuroPanel.drawCore(mc, NeuroPanel.SLOT_CORE[i], ccx - 6, ccy - 6, 12, ca, frame, i == NeuroPanel.SLOT_DEAD ? DEAD_TINT : null);
-            if (i == NeuroPanel.SLOT_PAUSE) { // значок паузы отличает место от «Нет связи»
-                float pa = (empty ? 110 : 240) / 255F * a;
-                GlStateManager.disableTexture2D();
-                HudDraw.fillRounded(ccx - 2.25F, ccy - 2.5F, 1.5F, 5, 0.5F, HudDraw.argb(0xFFFFFF, pa), HudDraw.argb(0xFFFFFF, pa));
-                HudDraw.fillRounded(ccx + 0.75F, ccy - 2.5F, 1.5F, 5, 0.5F, HudDraw.argb(0xFFFFFF, pa), HudDraw.argb(0xFFFFFF, pa));
+            if ((parts & REST) != 0) {
+                if (i == NeuroPanel.SLOT_PAUSE) { // значок паузы отличает место от «Нет связи»
+                    float pa = (empty ? 110 : 240) / 255F * a;
+                    GlStateManager.disableTexture2D();
+                    HudDraw.fillRounded(ccx - 2.25F, ccy - 2.5F, 1.5F, 5, 0.5F, HudDraw.argb(0xFFFFFF, pa), HudDraw.argb(0xFFFFFF, pa));
+                    HudDraw.fillRounded(ccx + 0.75F, ccy - 2.5F, 1.5F, 5, 0.5F, HudDraw.argb(0xFFFFFF, pa), HudDraw.argb(0xFFFFFF, pa));
+                }
+                CloneAlerts.drawSlotFx(i, ccx, ccy, a); // вспышка и пульс уведомления — под счётчиком
+                counter(mc, fr, String.valueOf(n[i]), ccx + 6.5F, ccy + 6.5F, col, empty, small, a);
             }
-            CloneAlerts.drawSlotFx(i, ccx, ccy, a); // вспышка и пульс уведомления — под счётчиком
-            counter(mc, fr, String.valueOf(n[i]), ccx + 6.5F, ccy + 6.5F, col, empty, small, a);
-            x += CORE_STEP;
         }
+    }
+
+    /** Середина места i в строке шириной w от x0 (между тревожными и нейтральными — разделитель). */
+    static float slotX(float x0, int w, int i) {
+        float x = x0 + w - 3.5F - CORE_STEP * NeuroPanel.SLOTS - SEP_GAP;
+        return x + CORE_STEP * i + (i >= NeuroPanel.SEP ? SEP_GAP : 0) + CORE_STEP / 2;
+    }
+
+    /** Мягкая пульсация свечения ядер (1,1 с), как в раскадровке открытия. */
+    static float pulse() {
+        return 0.78F + 0.22F * (float) Math.sin(Minecraft.getSystemTime() * 2 * Math.PI / 1100);
     }
 
     /** Счётчик места: плашка в правом нижнем углу ядра, как число у стопки предметов, поверх кольца и свечения. */

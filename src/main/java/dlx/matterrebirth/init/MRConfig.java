@@ -134,6 +134,13 @@ public class MRConfig {
         @Config.RangeInt(min = 2, max = 15)
         public int alertSeconds = 4;
 
+        // 6д-3, шаг 4г (Антон 02.12): удержание клавиши HUD до полноэкранной «Нейросвязи», 0,5–2 с
+        @Config.Name("fullscreenHold")
+        @Config.LangKey("matterrebirth.config.client.fullscreenHold")
+        @Config.Comment("How long to hold the HUD key (in the quantum neural helmet) to open the full-screen Neural Link, seconds. A press shorter than 0.3 s switches the HUD mode as before.")
+        @Config.RangeDouble(min = 0.5, max = 2)
+        public double fullscreenHold = 1.0;
+
         // TODO(релиз): ОТЛАДКА — убрать перед выпуском (просьба Антона 21.11: на время проверок клона). Стекло и UU камеры не рисуются
         @Config.Name("debugClearGlass")
         @Config.LangKey("matterrebirth.config.client.debugClearGlass")
