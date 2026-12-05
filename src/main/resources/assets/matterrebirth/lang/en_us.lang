@@ -89,7 +89,7 @@ matterrebirth.config.client.tooltip=Quantum neural helmet HUD: armor, the Neural
 matterrebirth.config.client.unifiedHud=Unify with the IC2 HUD
 matterrebirth.config.client.unifiedHud.tooltip=The helmet HUD (armor, Neural Link row, item in hand) is drawn in the Matter Rebirth style instead of the IC2 HUD. Off: IC2 draws its own HUD and the Neural Link row is placed separately.
 matterrebirth.config.client.hudPreset=Look
-matterrebirth.config.client.hudPreset.tooltip=Look of the helmet HUD, clone alerts and the full-screen Neural Link: GLASS — tinted glass with rounded corners, MINECRAFT — like the game's item tooltip.
+matterrebirth.config.client.hudPreset.tooltip=Look of the helmet HUD, clone alerts and the full-screen Neural Link: GLASS — tinted glass with rounded corners, MINECRAFT — made of the game's own parts: hotbar slots, scoreboard, boss bars, advancement toasts.
 matterrebirth.config.client.hudScale=HUD scale
 matterrebirth.config.client.hudScale.tooltip=Size of the helmet HUD and clone alerts. 0 = Auto: same as the game's GUI scale. 1, 2, 3, 4... = own scale: screen pixels per HUD pixel (bigger number, bigger HUD), independent of the game; never larger than fits the screen. The full-screen Neural Link uses the game's GUI scale.
 matterrebirth.config.client.hudSide=Helmet HUD side

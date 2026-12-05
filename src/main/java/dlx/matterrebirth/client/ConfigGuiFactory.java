@@ -37,9 +37,14 @@ public class ConfigGuiFactory implements IModGuiFactory {
 
     @Override
     public GuiScreen createConfigGui(GuiScreen parent) {
+        return new GuiConfig(parent, elements(), MatterRebirth.MOD_ID, false, false, MatterRebirth.MOD_NAME);
+    }
+
+    /** Разделы в нашем порядке (и для автотеста HudTest). */
+    static List<IConfigElement> elements() {
         List<IConfigElement> elements = new ArrayList<>(ConfigElement.from(MRConfig.class).getChildElements());
         elements.sort(Comparator.comparingInt(ConfigGuiFactory::rank));
-        return new GuiConfig(parent, elements, MatterRebirth.MOD_ID, false, false, MatterRebirth.MOD_NAME);
+        return elements;
     }
 
     private static int rank(IConfigElement e) {

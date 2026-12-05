@@ -3,6 +3,7 @@ package dlx.matterrebirth.client;
 import dlx.matterrebirth.MatterRebirth;
 import dlx.matterrebirth.hud.HudModes;
 import dlx.matterrebirth.init.MRConfig;
+import dlx.matterrebirth.init.MRContent;
 import dlx.matterrebirth.item.NeuroLink;
 import dlx.matterrebirth.mind.CloneWatch;
 import dlx.matterrebirth.network.CloneAlertMessage;
@@ -24,6 +25,7 @@ import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.inventory.EntityEquipmentSlot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.ScreenShotHelper;
 import net.minecraft.util.text.TextComponentString;
 import net.minecraftforge.client.ClientCommandHandler;
@@ -32,6 +34,7 @@ import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 
+import javax.annotation.Nullable;
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.File;
@@ -51,6 +54,10 @@ import java.util.function.Consumer;
  * режим и шлем без нейросвязи. Каждый шаг — строка «[MR-hud]» в журнале с долями блоков и проверками PASS/FAIL; в
  * ключевые моменты (середина вылета, готовый режим) — снимок в screenshots/mrhud. Шаг 3: уведомления — вспышка места в
  * строке и задержка карточки, стопка из 3, места на экране, без строки — сразу. В конце всё возвращается как было.
+ * С 05.12 (Антон: «Переводи всё на автотесты») здесь и то, что раньше проверялось руками: режим при отпускании и строка над
+ * панелью предметов, другие шлемы с HUD IC2, пауза игры, полоса босса, эффект зелья, время показа 2 и 15 с, «Авто» и
+ * ступени масштаба, смена пресета без перезапуска, плавность строки и колеса (покадрово), порядок настроек, и настоящая
+ * машина: тест собирает репликатор рядом, сверяет сведения с её числами, снимает питание и ждёт настоящего уведомления.
  */
 public final class HudTest {
 
@@ -191,6 +198,7 @@ public final class HudTest {
         MRConfig.CLIENT.alertPosition = MRConfig.AlertPosition.TOP_CENTER;
         MRConfig.CLIENT.alertSeconds = 2; // короче прогон: карточка живёт 0,5 + 0,25 + 2 + 0,25 с
         CloneAlerts.clear();
+        lastActionBar = "";
         checks = failed = shotNo = 0;
         steps = plan();
         index = 0;
@@ -200,7 +208,7 @@ public final class HudTest {
         log("started: " + steps.size() + " steps, window " + mc.displayWidth + "x" + mc.displayHeight + ", GUI scale "
                 + res.getScaleFactor() + " (setting " + wasGui + "), column width " + HelmetHud.width(mc.fontRenderer)
                 + ", small text scale " + HelmetHud.smallScale(mc) + ", screenshots in " + dir);
-        say("started; do not press keys, takes about a minute");
+        say("started; do not press keys, takes a few minutes (a test clone replicator is built nearby and removed)");
     }
 
     private static EntityEquipmentSlot[] armorSlots() {
@@ -431,20 +439,44 @@ public final class HudTest {
         s.add(check("server sees Alt but not the HUD key", () -> keys[0] && !keys[1]));
         s.add(check("mode off, nothing shown", () -> mode() == HudModes.OFF && at(HelmetHud.ARMOR_BLOCK, 0) && at(HelmetHud.STRIP_BLOCK, 0)));
         s.add(shot("off", "left"));
+        s.add(check("settings: sections General, Balance, HUD, Performance, Debug; only Soul Print in General; every line named, with a tooltip (ru, en)",
+                HudTest::settingsInOrder));
 
-        // выкл → базовый
-        s.add(press("short", 100));
+        // выкл → базовый; режим меняется при отпускании, над панелью предметов — строка о режиме
+        s.add(press("short", 220));
+        s.add(pause(100));
+        s.add(check("key still down: mode not switched yet (switch on release)", () -> HudKey.heldMs() > 0 && mode() == HudModes.OFF));
         s.add(until("mode basic", () -> mode() == HudModes.BASIC, 3000));
+        s.add(check("action bar: 'helmet HUD: basic'", () -> actionBar("matterrebirth.hud.mode.basic")));
         s.add(pause(200));
         s.add(shot("basic_fly_in", "left"));
         s.add(pause(700));
         s.add(check("basic: armor and strip in, no item", () -> at(HelmetHud.ARMOR_BLOCK, 1) && at(HelmetHud.STRIP_BLOCK, 1) && at(HelmetHud.ITEM_BLOCK, 0)));
         s.add(shot("basic", "left"));
         steady(s, "basic HUD", 1500);
+        s.add(press("hold", 1200));
+        s.add(until("fullscreen open", NeuroScreen::isOpen, 2500));
+        s.add(check("hold 1 s in basic: fullscreen open, mode kept", () -> NeuroScreen.isOpen() && mode() == HudModes.BASIC));
+        s.add(esc());
+        s.add(until("folded back and closed", () -> !NeuroScreen.isOpen(), 3000));
+        s.add(pause(700));
+        s.add(check("closed: basic HUD back", () -> mode() == HudModes.BASIC && at(HelmetHud.ARMOR_BLOCK, 1) && at(HelmetHud.STRIP_BLOCK, 1)));
         s.add(counts(0, 1, 1, 0, 1, 2, 1));
         s.add(pause(400));
         s.add(shot("basic_trouble", "left"));
         minecraftShot(s, "mc_basic_trouble", "left");
+        s.add(act("preset Minecraft (live)", () -> MRConfig.CLIENT.hudPreset = MRConfig.HudPreset.MINECRAFT));
+        s.add(pause(200));
+        s.add(check("preset switched without restart: armor in 4 hotbar cells", () -> {
+            float[] col = HelmetHud.columnRect;
+            return col != null && near(col[2], 4 * HudStyle.CELL + 2) && near(HelmetHud.armorH(), HudStyle.CELLS_H);
+        }));
+        s.add(act("preset Glass (live)", () -> MRConfig.CLIENT.hudPreset = MRConfig.HudPreset.GLASS));
+        s.add(pause(200));
+        s.add(check("preset back without restart: Glass column", () -> {
+            float[] col = HelmetHud.columnRect;
+            return col != null && near(col[2], HelmetHud.width(Minecraft.getMinecraft().fontRenderer)) && HelmetHud.armorH() != HudStyle.CELLS_H;
+        }));
         s.add(counts(1, 4, 2, 1, 2, 12, 11));
         s.add(pause(400));
         s.add(shot("basic_33_clones", "left"));
@@ -510,6 +542,7 @@ public final class HudTest {
                     && (overHotbar ? r[1] + r[3] <= sh - 64 - 4 + 0.6F : near(r[1] + r[3], sh - HelmetHud.MARGIN));
         }));
         s.add(alertPlace(MRConfig.AlertPosition.TOP_CENTER));
+        alertsMore(s);
 
         // базовый → полный
         s.add(press("short", 100));
@@ -592,8 +625,42 @@ public final class HudTest {
         for (int g : new int[]{2, 3, 4}) {
             s.add(gui(g));
             s.add(pause(400));
+            s.add(check("GUI " + g + ", HUD scale Auto: HUD follows the game", () -> {
+                Minecraft m = Minecraft.getMinecraft();
+                return HudScale.hud(m) == HelmetHud.gameFactor(m) && HelmetHud.gameFactor(m) == new ScaledResolution(m).getScaleFactor();
+            }));
             s.add(shot("full_gui" + g, "left"));
         }
+        // ступень не зависит от игры: HUD 2 при масштабе игры 2, 3, 4 — колонка и карточка того же размера на экране
+        float[] onScreen = {-1, -1, -1};
+        s.add(act("HUD scale 2", () -> c.hudScale = 2));
+        for (int g : new int[]{2, 3, 4}) {
+            s.add(gui(g));
+            s.add(pause(400));
+            s.add(alert("HUD scale 2, GUI " + g, CloneWatch.HEALTH));
+            s.add(until("alert card in", CloneAlerts::lastIn, 1500));
+            s.add(pause(150));
+            s.add(check("HUD scale 2 at game GUI " + g + ": HUD and alert keep their size on screen", () -> {
+                Minecraft m = Minecraft.getMinecraft();
+                int hf = HudScale.hud(m);
+                float[] col = HelmetHud.columnRect, r = CloneAlerts.stackRect;
+                if (col == null || r == null) {
+                    return false;
+                }
+                float colH = col[3] * hf, cardH = r[3] * hf;
+                log("HUD scale 2 at GUI " + g + ": HUD " + hf + " px, game " + HelmetHud.gameFactor(m) + " px, column " + colH
+                        + " screen px high, alert " + cardH);
+                if (onScreen[0] < 0) {
+                    onScreen[0] = hf;
+                    onScreen[1] = colH;
+                    onScreen[2] = cardH;
+                    return true;
+                }
+                return hf == onScreen[0] && Math.abs(colH - onScreen[1]) < 1 && Math.abs(cardH - onScreen[2]) < 1;
+            }));
+            s.add(until("alert gone", () -> CloneAlerts.shown() == 0, 4500));
+        }
+        s.add(act("HUD scale auto", () -> c.hudScale = 0));
         s.add(act("GUI scale back", () -> Minecraft.getMinecraft().gameSettings.guiScale = wasGui));
         s.add(pause(300));
 
@@ -664,12 +731,16 @@ public final class HudTest {
                     && topAt(r, HelmetHud.MARGIN) && clearOfTooltip();
         }));
         s.add(alertPlace(MRConfig.AlertPosition.TOP_CENTER));
+        s.add(track("strip top", () -> HelmetHud.stripRect == null ? -1 : HelmetHud.stripRect[1]));
         s.add(act("both hands empty", () -> server(p -> hands(p, false, false))));
         s.add(pause(700));
+        s.add(smooth("separate, items gone: strip glides up, no jump", 3));
         s.add(check("separate: strip follows the IC2 HUD up (empty hands)", () -> stripUnderIc2(false)));
         s.add(shot("separate_under_ic2_empty_hands", "full"));
+        s.add(track("strip top", () -> HelmetHud.stripRect == null ? -1 : HelmetHud.stripRect[1]));
         s.add(act("items back", () -> server(p -> hands(p, true, true))));
         s.add(pause(700));
+        s.add(smooth("separate, items back: strip glides down, no jump", 3));
         s.add(check("separate: strip back under the item lines", () -> stripUnderIc2(true)));
         s.add(act("HUD scale 3", () -> c.hudScale = 3));
         s.add(pause(500));
@@ -703,6 +774,7 @@ public final class HudTest {
         s.add(pause(900));
 
         fullscreen(s);
+        realMachine(s);
 
         // шлем без нейросвязи: строка улетает, броня и предмет остаются
         s.add(act("plain quantum helmet, full mode", () -> server(p -> {
@@ -716,6 +788,7 @@ public final class HudTest {
         s.add(press("hold", 1200));
         s.add(pause(1700));
         s.add(check("plain helmet: hold opens nothing, mode kept", () -> !NeuroScreen.isOpen() && mode() == HudModes.FULL));
+        otherHelmets(s);
         return s;
     }
 
@@ -786,6 +859,7 @@ public final class HudTest {
         s.add(act("right click 'Trouble' again", () -> NeuroScreen.clickGroup(NeuroPanel.SLOT_TROUBLE, 1)));
         s.add(pause(300));
         s.add(check("right click again: all open", () -> shutOnly(-1)));
+        s.add(track("list scroll", () -> NeuroScreen.lastScroll));
         s.add(act("wheel down x3", () -> {
             NeuroScreen screen = (NeuroScreen) Minecraft.getMinecraft().currentScreen;
             for (int i = 0; i < 3; i++) {
@@ -793,6 +867,7 @@ public final class HudTest {
             }
         }));
         s.add(pause(600));
+        s.add(smooth("wheel: list glides, no jump", 20));
         s.add(check("wheel: list scrolled 96 (or to the end)", () -> NeuroScreen.lastMaxScroll > 0
                 && Math.abs(NeuroScreen.lastScroll - Math.min(96, NeuroScreen.lastMaxScroll)) < 0.5F));
         s.add(shot("fullscreen_scrolled", "full"));
@@ -810,7 +885,8 @@ public final class HudTest {
                 screen().wheel(-1);
             }
         }));
-        s.add(pause(800));
+        // смена масштаба пересобирает конвейер шейдерпака (Actinium) — время сворачивания замеряем после этого рывка
+        s.add(pause(2500));
         // шаг 4г: Esc — сворачивание в обратном порядке
         s.add(esc());
         s.add(check("Esc: folding back, screen still open", () -> NeuroScreen.isOpen() && !NeuroScreen.unfolded()));
@@ -1067,6 +1143,498 @@ public final class HudTest {
             NeuroScreen.testInfo = false;
             NeuroScreen.putInfo(null, null);
         }));
+    }
+
+    // --- переведённые с ручной проверки (Антон 05.12: «Переводи всё на автотесты») ---
+
+    /** Последняя строка над панелью предметов (сообщение «игровая информация» с сервера) за прогон. */
+    private static String lastActionBar = "";
+
+    @SubscribeEvent
+    public static void onChat(net.minecraftforge.client.event.ClientChatReceivedEvent event) {
+        if (steps != null && event.getType() == net.minecraft.util.text.ChatType.GAME_INFO) {
+            String t = net.minecraft.util.text.TextFormatting.getTextWithoutFormattingCodes(event.getMessage().getUnformattedText());
+            lastActionBar = t == null ? "" : t;
+        }
+    }
+
+    /** Над панелью предметов пришла строка с переводом ключа key (после проверки строка забывается). */
+    private static boolean actionBar(String key) {
+        String text = lastActionBar;
+        lastActionBar = "";
+        log("action bar: '" + text + "'");
+        return I18n.format(key).equals(text);
+    }
+
+    /**
+     * Настройки мода: разделы по порядку Общие, Баланс, HUD, Производительность, Отладка; в «Общих» только «Печать души»;
+     * у каждого раздела и строки есть название и подсказка в обоих языках мода.
+     */
+    private static boolean settingsInOrder() {
+        List<net.minecraftforge.fml.client.config.IConfigElement> cats = ConfigGuiFactory.elements();
+        StringBuilder order = new StringBuilder();
+        List<String> missing = new ArrayList<>();
+        java.util.Set<String> ru = langKeys("ru_ru"), en = langKeys("en_us");
+        boolean general = false;
+        for (net.minecraftforge.fml.client.config.IConfigElement cat : cats) {
+            order.append(order.length() == 0 ? "" : ",").append(cat.getName());
+            List<net.minecraftforge.fml.client.config.IConfigElement> all = new ArrayList<>(cat.getChildElements());
+            if ("general".equals(cat.getName())) {
+                general = all.size() == 1 && "soulboundEnchantments".equals(all.get(0).getName());
+            }
+            all.add(cat);
+            for (net.minecraftforge.fml.client.config.IConfigElement e : all) {
+                for (String k : new String[]{e.getLanguageKey(), e.getLanguageKey() + ".tooltip"}) {
+                    if (!ru.contains(k) || !en.contains(k)) {
+                        missing.add(k + (ru.contains(k) ? "" : " ru") + (en.contains(k) ? "" : " en"));
+                    }
+                }
+            }
+        }
+        log("settings: sections " + order + ", only Soul Print in General " + general + ", missing names and tooltips " + missing
+                + " (ru " + ru.size() + " keys, en " + en.size() + ")");
+        return "general,balance,client,performance,debug".equals(order.toString()) && general && missing.isEmpty() && !ru.isEmpty()
+                && !en.isEmpty();
+    }
+
+    private static java.util.Set<String> langKeys(String locale) {
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        net.minecraft.util.ResourceLocation loc = new net.minecraft.util.ResourceLocation(MatterRebirth.MOD_ID, "lang/" + locale + ".lang");
+        try (java.io.InputStream in = Minecraft.getMinecraft().getResourceManager().getResource(loc).getInputStream();
+             java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8))) {
+            for (String line = r.readLine(); line != null; line = r.readLine()) {
+                int eq = line.indexOf('=');
+                if (eq > 0 && !line.startsWith("#")) {
+                    keys.add(line.substring(0, eq).trim());
+                }
+            }
+        } catch (java.io.IOException e) {
+            log("cannot read " + loc + ": " + e);
+        }
+        return keys;
+    }
+
+    /** Покадровая запись величины для проверки плавности: что записывать (null — ничего) и записанное. */
+    private static java.util.function.DoubleSupplier tracked;
+    private static final List<Float> TRACK = new ArrayList<>();
+
+    private static Step track(String name, java.util.function.DoubleSupplier what) {
+        return act("track " + name + " every frame", () -> {
+            TRACK.clear();
+            tracked = what;
+        });
+    }
+
+    /** Записанное ехало плавно: путь не меньше minPath, не меньше 4 кадров в движении, ни один кадр не больше половины пути. */
+    private static Step smooth(String name, float minPath) {
+        return check(name, () -> {
+            tracked = null;
+            float path = 0, largest = 0;
+            int moving = 0;
+            for (int i = 1; i < TRACK.size(); i++) {
+                float d = Math.abs(TRACK.get(i) - TRACK.get(i - 1));
+                if (d > 0.01F) {
+                    moving++;
+                    largest = Math.max(largest, d);
+                }
+                path += d;
+            }
+            log(name + ": " + TRACK.size() + " frames, path " + path + ", moving " + moving + " frames, largest step " + largest
+                    + (TRACK.isEmpty() ? "" : ", from " + TRACK.get(0) + " to " + TRACK.get(TRACK.size() - 1)));
+            return path >= minPath && moving >= 4 && largest <= path / 2;
+        });
+    }
+
+    /**
+     * Шаг 3, остальное из ручной проверки: пауза игры (часы уведомлений стоят), полоса босса (карточка вверху по центру
+     * под ней), эффект зелья (карточка вверху справа под значками), время показа 2 и 15 с.
+     */
+    private static void alertsMore(List<Step> s) {
+        MRConfig.Client c = MRConfig.CLIENT;
+        // пауза (Esc): карточка и её время стоят, после паузы продолжают
+        long[] clk = new long[1];
+        s.add(alert("before the pause", CloneWatch.HEALTH));
+        s.add(until("alert card in", CloneAlerts::lastIn, 1500));
+        s.add(act("pause menu (Esc)", () -> Minecraft.getMinecraft().displayGuiScreen(new net.minecraft.client.gui.GuiIngameMenu())));
+        s.add(pause(300));
+        s.add(act("alert clock noted", () -> clk[0] = CloneAlerts.clock()));
+        s.add(pause(1500));
+        s.add(check("game paused 1.5 s: alert clock stands, card kept", () -> {
+            log("paused: game paused " + Minecraft.getMinecraft().isGamePaused() + ", alert clock moved " + (CloneAlerts.clock() - clk[0]) + " ms");
+            return Minecraft.getMinecraft().isGamePaused() && CloneAlerts.clock() - clk[0] < 60 && CloneAlerts.shown() == 1;
+        }));
+        s.add(act("pause menu closed", () -> Minecraft.getMinecraft().displayGuiScreen(null)));
+        s.add(pause(500));
+        s.add(check("game on: alert clock runs again, card still shown", () -> CloneAlerts.clock() - clk[0] >= 300 && CloneAlerts.shown() == 1));
+        s.add(until("alert gone", () -> CloneAlerts.shown() == 0, 4500));
+        // полоса босса — настоящая, с сервера
+        net.minecraft.world.BossInfoServer[] boss = new net.minecraft.world.BossInfoServer[1];
+        s.add(act("boss bar on (from the server)", () -> server(p -> {
+            boss[0] = new net.minecraft.world.BossInfoServer(new TextComponentString("mrhud"), net.minecraft.world.BossInfo.Color.PURPLE,
+                    net.minecraft.world.BossInfo.Overlay.PROGRESS);
+            boss[0].addPlayer(p);
+        })));
+        s.add(pause(500));
+        s.add(alert("under the boss bar", CloneWatch.HEALTH));
+        s.add(until("alert card in", CloneAlerts::lastIn, 1500));
+        s.add(pause(400));
+        s.add(shot("alert_boss_bar", "full"));
+        s.add(check("top center: card below the boss bar", () -> {
+            float[] r = CloneAlerts.stackRect, b = CloneAlerts.lastBoss;
+            return r != null && b != null && r[1] >= b[1] + b[3] - 0.6F;
+        }));
+        s.add(act("boss bar off", () -> server(p -> {
+            if (boss[0] != null) {
+                boss[0].removePlayer(p);
+            }
+        })));
+        s.add(until("alert gone", () -> CloneAlerts.shown() == 0, 4500));
+        // эффект зелья (удача — без влияния на игру): значок справа вверху
+        s.add(alertPlace(MRConfig.AlertPosition.TOP_RIGHT));
+        s.add(act("potion effect on (luck)", () -> server(p -> p.addPotionEffect(new net.minecraft.potion.PotionEffect(
+                net.minecraft.init.MobEffects.LUCK, 20 * 60, 0)))));
+        s.add(pause(500));
+        s.add(alert("under the effect icons", CloneWatch.DEAD));
+        s.add(until("alert card in", CloneAlerts::lastIn, 1500));
+        s.add(pause(400));
+        s.add(shot("alert_potion", "full"));
+        s.add(check("top right: card below the effect icons", () -> {
+            float[] r = CloneAlerts.stackRect, e = CloneAlerts.lastPotions;
+            return r != null && e != null && r[1] >= e[1] + e[3] - 0.6F;
+        }));
+        s.add(act("potion effect off", () -> server(p -> p.removePotionEffect(net.minecraft.init.MobEffects.LUCK))));
+        s.add(until("alert gone", () -> CloneAlerts.shown() == 0, 4500));
+        s.add(alertPlace(MRConfig.AlertPosition.TOP_CENTER));
+        // время показа: 2 с — карточка уходит через 3 с (0,5 вспышка + 0,25 выезд + 2 + 0,25 уезд); 15 с — ещё на месте через 6 с
+        s.add(alert("show time 2 s", CloneWatch.HEALTH));
+        s.add(pause(3400));
+        s.add(check("show time 2 s: card gone after 3.4 s", () -> CloneAlerts.shown() == 0));
+        s.add(act("show time 15 s", () -> c.alertSeconds = 15));
+        s.add(alert("show time 15 s", CloneWatch.HEALTH));
+        s.add(pause(6000));
+        s.add(check("show time 15 s: card still in after 6 s", () -> CloneAlerts.shown() == 1 && CloneAlerts.lastIn()));
+        s.add(act("show time 2 s, alerts cleared", () -> {
+            c.alertSeconds = 2;
+            CloneAlerts.clear();
+        }));
+    }
+
+    // настоящая машина рядом с игроком (нижняя часть) и её числа на сервере в момент прихода сведений
+    private static volatile BlockPos machinePos;
+    private static volatile int machineDim;
+    private static volatile int[] tileNow;
+
+    @Nullable
+    private static TileReplicator testMachine(net.minecraft.world.World w) {
+        BlockPos p = machinePos;
+        net.minecraft.tileentity.TileEntity t = p == null ? null : w.getTileEntity(p);
+        return t instanceof TileReplicator ? (TileReplicator) t : null;
+    }
+
+    private static int[] machineKey() {
+        BlockPos p = machinePos;
+        return p == null ? null : new int[]{machineDim, p.getX(), p.getY(), p.getZ()};
+    }
+
+    /** Строка нашей машины в списке «Нейросвязи» (с сервера) или null. */
+    @Nullable
+    private static CloneListMessage.Entry machineEntry() {
+        int[] k = machineKey();
+        if (k == null) {
+            return null;
+        }
+        for (CloneListMessage.Entry e : NeuroPanel.clones()) {
+            if (e.dim == k[0] && e.x == k[1] && e.y == k[2] && e.z == k[3]) {
+                return e;
+            }
+        }
+        return null;
+    }
+
+    /** Сервер: собрать репликатор из двух конструкционных блоков в 3–6 блоках от игрока, шаблон — кровь игрока. */
+    private static void buildMachine(EntityPlayerMP p) {
+        net.minecraft.world.World w = p.world;
+        BlockPos feet = new BlockPos(p.posX, p.posY, p.posZ);
+        net.minecraft.util.EnumFacing look = p.getHorizontalFacing();
+        net.minecraft.util.EnumFacing[] dirs = {look, look.rotateY(), look.rotateYCCW(), look.getOpposite()};
+        BlockPos lower = null;
+        for (int d = 3; d <= 6 && lower == null; d++) {
+            for (net.minecraft.util.EnumFacing f : dirs) {
+                BlockPos q = feet.offset(f, d);
+                if (w.isAirBlock(q) && w.isAirBlock(q.up()) && w.isAirBlock(q.up(2))) {
+                    lower = q;
+                    break;
+                }
+            }
+        }
+        if (lower == null) {
+            log("real machine: no free place 3-6 blocks around the player");
+            return;
+        }
+        net.minecraft.block.state.IBlockState casing = MRContent.replicatorCasing.getDefaultState();
+        w.setBlockState(lower, casing, 3);
+        w.setBlockState(lower.up(), casing, 3);
+        int limit = MRConfig.BALANCE.maxReplicatorsPerPlayer;
+        MRConfig.BALANCE.maxReplicatorsPerPlayer = 0; // тест собирает и на лимите
+        try {
+            dlx.matterrebirth.block.BlockReplicator.tryForm(w, lower.up(), p);
+        } finally {
+            MRConfig.BALANCE.maxReplicatorsPerPlayer = limit;
+        }
+        net.minecraft.tileentity.TileEntity t = w.getTileEntity(lower);
+        if (!(t instanceof TileReplicator)) {
+            log("real machine: not formed at " + lower);
+            w.setBlockToAir(lower.up());
+            w.setBlockToAir(lower);
+            return;
+        }
+        TileReplicator m = (TileReplicator) t;
+        m.debugPattern(((dlx.matterrebirth.item.ItemBloodSample) MRContent.bloodSample).create(p));
+        m.debugTest("restart");
+        machineDim = p.dimension;
+        machinePos = lower;
+        log("real machine: built at " + lower + " in dimension " + p.dimension + ", pattern of " + p.getName());
+    }
+
+    /** Сервер: убрать машину (оба блока), если тест её собирал. */
+    private static void removeMachine() {
+        BlockPos lower = machinePos;
+        if (lower == null) {
+            return;
+        }
+        machinePos = null;
+        int dim = machineDim;
+        MinecraftServer server = Minecraft.getMinecraft().getIntegratedServer();
+        if (server == null) {
+            return;
+        }
+        server.addScheduledTask(() -> {
+            net.minecraft.world.World w = server.getWorld(dim);
+            net.minecraft.tileentity.TileEntity t = w.getTileEntity(lower);
+            if (t instanceof TileReplicator) {
+                ((TileReplicator) t).debugTest("end");
+            }
+            w.setBlockToAir(lower.up()); // верхняя часть: нижняя становится конструкционным блоком
+            w.setBlockToAir(lower);
+            log("real machine: removed at " + lower);
+        });
+    }
+
+    /** Сервер: числа машины, как в её окне (бак, запас, вход, до готовности, здоровье ×10, до гибели). */
+    private static Step snapshot() {
+        return act("machine numbers on the server", () -> {
+            tileNow = null;
+            server(p -> {
+                TileReplicator t = testMachine(p.world);
+                if (t != null) {
+                    tileNow = new int[]{t.getTank().getFluidAmount(), (int) Math.min(Integer.MAX_VALUE, t.getSink().getEnergyStored()),
+                            (int) Math.round(t.getInputEu()), t.secondsToReady(), (int) Math.round(t.getHealthExact() * 10), t.secondsToDeath()};
+                }
+            });
+        });
+    }
+
+    /** Сведения о нашей машине пришли и сходятся с её числами на сервере (разница — не больше тика между ними). */
+    private static boolean detailsMatch() {
+        NeuroInfoMessage.Details d = NeuroScreen.debugDetails();
+        int[] t = tileNow;
+        if (d == null || t == null || !java.util.Arrays.equals(new int[]{d.dim, d.x, d.y, d.z}, machineKey())) {
+            log("real machine: details " + (d == null ? "none" : "of " + d.x + " " + d.y + " " + d.z) + ", numbers " + (t == null ? "none" : "read"));
+            return false;
+        }
+        log("real machine: details tank " + d.tank + "/" + t[0] + ", stored " + d.stored + "/" + t[1] + ", input " + d.inputEu + "/" + t[2]
+                + ", ready in " + d.secondsReady + "/" + t[3] + " s, health " + d.healthTenths + "/" + t[4] + ", death in "
+                + d.secondsToDeath + "/" + t[5] + " s (details/machine)");
+        return Math.abs(d.tank - t[0]) <= d.tankCapacity / 50 && Math.abs(d.stored - t[1]) <= d.capacity / 50 + 1
+                && Math.abs(d.inputEu - t[2]) <= Math.max(2, Math.abs(t[2]) / 10) && Math.abs(d.secondsReady - t[3]) <= 2
+                && Math.abs(d.healthTenths - t[4]) <= 2 && Math.abs(d.secondsToDeath - t[5]) <= 2;
+    }
+
+    /** Открыть полноэкранную, выбрать нашу машину и дождаться свежих сведений о ней; потом сверить числа. */
+    private static void openOnMachine(List<Step> s, String what) {
+        s.add(press("hold", 1200));
+        s.add(until("fullscreen open", NeuroScreen::isOpen, 2500));
+        s.add(until("unfolded", NeuroScreen::unfolded, 4000));
+        s.add(check("real machine: its card is in the list", () -> screen() != null && screen().selectAt(machineKey())));
+        NeuroInfoMessage.Details[] prev = new NeuroInfoMessage.Details[1];
+        s.add(until("details of the machine from the server", () -> {
+            NeuroInfoMessage.Details d = NeuroScreen.debugDetails();
+            return d != null && java.util.Arrays.equals(new int[]{d.dim, d.x, d.y, d.z}, machineKey());
+        }, 3000));
+        s.add(act("details noted", () -> prev[0] = NeuroScreen.debugDetails()));
+        s.add(until("fresh details", () -> NeuroScreen.debugDetails() != prev[0], 2500));
+        s.add(snapshot());
+        s.add(pause(150));
+        s.add(check("real machine, " + what + ": details match the machine (tank, stored, input, times, health)", HudTest::detailsMatch));
+    }
+
+    /**
+     * Шаги 3 и 4б на настоящей машине (вместо ручной проверки): тест сам собирает репликатор рядом, шаблон — кровь
+     * игрока, запас и бак — отладочным источником. Сведения о клоне сходятся с числами машины, время до готовности и до
+     * гибели убывает; без питания у готового клона приходит настоящее уведомление — в нейрошлеме сначала вспышка места
+     * «Беда», с синхронизатором карточка сразу. Hwyla и колёсико мыши. В конце машина убирается.
+     */
+    private static void realMachine(List<Step> s) {
+        s.add(act("real counts in the strip", () -> NeuroPanel.debugCounts = null));
+        s.add(act("build a clone replicator nearby (server)", () -> server(HudTest::buildMachine)));
+        s.add(until("machine growing, in the Neural Link list", () -> {
+            CloneListMessage.Entry e = machineEntry();
+            return e != null && e.status == TileReplicator.Status.GROWING.ordinal();
+        }, 15000));
+        s.add(check("Hwyla and pick block: 'Clone Replicator' shown, pick gives the construction block", () -> {
+            Minecraft mc = Minecraft.getMinecraft();
+            BlockPos p = machinePos;
+            if (p == null) {
+                return false;
+            }
+            net.minecraft.block.state.IBlockState st = mc.world.getBlockState(p);
+            ItemStack pick = st.getBlock().getPickBlock(st, null, mc.world, p, mc.player);
+            boolean pickOk = pick.getItem() == net.minecraft.item.Item.getItemFromBlock(MRContent.replicatorCasing);
+            String hwyla = "no Hwyla";
+            boolean hwylaOk = true;
+            if (net.minecraftforge.fml.common.Loader.isModLoaded("waila")) {
+                hwyla = new dlx.matterrebirth.compat.HwylaPlugin().getWailaStack(null, null).getDisplayName();
+                hwylaOk = hwyla.equals(I18n.format("tile.matterrebirth.replicator.name"))
+                        && !I18n.format("tile.matterrebirth.replicator.name").equals(I18n.format("tile.matterrebirth.replicator_casing.name"));
+            }
+            log("real machine: pick block " + pick.getDisplayName() + ", Hwyla name " + hwyla);
+            return pickOk && hwylaOk;
+        }));
+        s.add(shot("real_machine_hud", "full"));
+        // растёт: сведения = числа машины, время до готовности убывает; снять выбор — первый Esc, второй закрывает
+        openOnMachine(s, "growing");
+        int[] was = new int[1];
+        s.add(act("ready time noted", () -> was[0] = NeuroScreen.debugDetails().secondsReady));
+        s.add(pause(3000));
+        s.add(check("real machine, growing: time to ready goes down", () -> {
+            log("real machine: ready in " + was[0] + " s, 3 s later " + NeuroScreen.debugDetails().secondsReady + " s");
+            return NeuroScreen.debugDetails().secondsReady < was[0];
+        }));
+        s.add(shot("real_details_growing", "full"));
+        s.add(esc());
+        s.add(pause(300));
+        s.add(check("first Esc: selection cleared, screen open", () -> NeuroScreen.isOpen() && !screen().hasSelection()));
+        s.add(esc());
+        s.add(until("second Esc: folded back and closed", () -> !NeuroScreen.isOpen(), 3000));
+        // готовый клон без питания: настоящее уведомление — вспышка места «Беда», через 0,5 с карточка
+        s.add(act("clone ready (server)", () -> server(p -> {
+            TileReplicator t = testMachine(p.world);
+            if (t != null) {
+                t.debugTest("ready");
+            }
+        })));
+        s.add(until("machine ready in the list", () -> {
+            CloneListMessage.Entry e = machineEntry();
+            return e != null && e.stage >= TileReplicator.STAGES && e.status == TileReplicator.Status.READY.ordinal();
+        }, 5000));
+        s.add(pause(1500));
+        s.add(act("alerts cleared, power off (server)", () -> {
+            CloneAlerts.clear();
+            server(p -> {
+                TileReplicator t = testMachine(p.world);
+                if (t != null) {
+                    t.debugTest("poweroff");
+                }
+            });
+        }));
+        s.add(until("real alert came", () -> CloneAlerts.shown() > 0, 6000));
+        s.add(check("real alert, neuro helmet: 'Trouble' slot, card waits 0.5 s for the flash", () -> CloneAlerts.lastSlot() == NeuroPanel.SLOT_TROUBLE
+                && CloneAlerts.lastDelay() == CloneAlerts.FLASH_MS && !CloneAlerts.lastIn()));
+        s.add(pause(200));
+        s.add(shot("real_alert_flash", "full"));
+        s.add(until("alert card in", CloneAlerts::lastIn, 1500));
+        s.add(shot("real_alert_card", "full"));
+        // без питания: здоровье падает, время до гибели убывает
+        openOnMachine(s, "losing health");
+        s.add(act("death time noted", () -> was[0] = NeuroScreen.debugDetails().secondsToDeath));
+        s.add(pause(3000));
+        s.add(check("real machine, no power: time to death goes down", () -> {
+            int now = NeuroScreen.debugDetails().secondsToDeath;
+            log("real machine: death in " + was[0] + " s, 3 s later " + now + " s, health " + NeuroScreen.debugDetails().healthTenths / 10F);
+            return was[0] > 0 && now < was[0];
+        }));
+        s.add(shot("real_details_losing", "full"));
+        s.add(esc());
+        s.add(esc());
+        s.add(until("folded back and closed", () -> !NeuroScreen.isOpen(), 3000));
+        // беда кончилась (питание вернули), синхронизатор: строки «Нейросвязь» нет — карточка сразу
+        s.add(act("power on (server)", () -> server(p -> {
+            TileReplicator t = testMachine(p.world);
+            if (t != null) {
+                t.debugTest("poweron");
+            }
+        })));
+        s.add(pause(7500)); // беда гаснет после 5 спокойных проверок по секунде
+        s.add(act("neuro synchronizer on the head", () -> server(p -> p.setItemStackToSlot(EntityEquipmentSlot.HEAD,
+                new ItemStack(MRContent.neuroSynchronizer)))));
+        s.add(until("strip gone", () -> !HelmetHud.stripShown(), 3000));
+        s.add(act("alerts cleared, power off again (server)", () -> {
+            CloneAlerts.clear();
+            server(p -> {
+                TileReplicator t = testMachine(p.world);
+                if (t != null) {
+                    t.debugTest("poweroff");
+                }
+            });
+        }));
+        s.add(until("real alert came", () -> CloneAlerts.shown() > 0, 6000));
+        s.add(check("real alert, synchronizer: no strip, card at once", () -> CloneAlerts.lastSlot() == NeuroPanel.SLOT_TROUBLE
+                && CloneAlerts.lastDelay() == 0));
+        s.add(pause(300));
+        s.add(shot("real_alert_synchronizer", "full"));
+        s.add(act("machine removed, neuro helmet back (full mode)", () -> {
+            removeMachine();
+            CloneAlerts.clear();
+            server(p -> {
+                ItemStack h = helmet(true);
+                HudModes.set(h, HudModes.FULL);
+                p.setItemStackToSlot(EntityEquipmentSlot.HEAD, h);
+            });
+        }));
+        s.add(pause(1500));
+        s.add(check("machine gone from the list", () -> machineEntry() == null));
+    }
+
+    /** Шаги 1–2: клавиша HUD с другими шлемами, у которых есть HUD IC2 (нано, солнечные Advanced Solar Panels…), — если есть. */
+    private static void otherHelmets(List<Step> s) {
+        List<ItemStack> found = new ArrayList<>();
+        for (net.minecraft.item.Item item : net.minecraft.item.Item.REGISTRY) {
+            if (!(item instanceof net.minecraft.item.ItemArmor) || ((net.minecraft.item.ItemArmor) item).armorType != EntityEquipmentSlot.HEAD
+                    || item == NeuroLink.quantumHelmet()) {
+                continue;
+            }
+            ItemStack h = new ItemStack(item);
+            double max = ElectricItem.manager.getMaxCharge(h);
+            if (max > 0) {
+                ElectricItem.manager.charge(h, max, Integer.MAX_VALUE, true, false);
+            }
+            if (HudModes.provides(h)) {
+                found.add(h);
+            }
+        }
+        StringBuilder names = new StringBuilder();
+        for (ItemStack h : found) {
+            names.append(names.length() == 0 ? "" : ", ").append(h.getItem().getRegistryName());
+        }
+        s.add(act("other HUD helmets", () -> log("other helmets with the IC2 HUD: " + (found.isEmpty() ? "none" : names)
+                + "; Advanced Solar Panels " + (net.minecraftforge.fml.common.Loader.isModLoaded("advanced_solar_panels") ? "loaded" : "not loaded"))));
+        for (ItemStack h : found) {
+            String name = String.valueOf(h.getItem().getRegistryName());
+            s.add(act(name + ", HUD off", () -> server(p -> {
+                ItemStack copy = h.copy();
+                HudModes.set(copy, HudModes.OFF);
+                p.setItemStackToSlot(EntityEquipmentSlot.HEAD, copy);
+            })));
+            s.add(until(name + " on the head, mode off", () -> HudModes.hudHelmet(Minecraft.getMinecraft().player).getItem() == h.getItem()
+                    && mode() == HudModes.OFF, 3000));
+            s.add(press("short", 100));
+            s.add(until(name + ": mode basic", () -> mode() == HudModes.BASIC, 3000));
+            s.add(check(name + ": short press switches, action bar says so", () -> actionBar("matterrebirth.hud.mode.basic")));
+            s.add(press("hold", 800));
+            s.add(pause(1100));
+            s.add(check(name + ": hold keeps the mode, opens nothing", () -> mode() == HudModes.BASIC && !NeuroScreen.isOpen()));
+            s.add(shot("helmet_" + name.replace(':', '_'), "left"));
+        }
     }
 
     private static NeuroScreen screen() {
@@ -1345,6 +1913,8 @@ public final class HudTest {
     public static void onRenderTick(TickEvent.RenderTickEvent event) {
         if (event.phase == TickEvent.Phase.START) {
             HudPerf.frame();
+        } else if (tracked != null && steps != null) {
+            TRACK.add((float) tracked.getAsDouble());
         }
     }
 
@@ -1388,6 +1958,11 @@ public final class HudTest {
         NeuroScreen.debugBottom = 0;
         NeuroScreen.debugU = -1;
         NeuroScreen.testInfo = false;
+        tracked = null;
+        removeMachine(); // прогон остановили посреди сцены настоящей машины
+        if (mc.currentScreen instanceof net.minecraft.client.gui.GuiIngameMenu) {
+            mc.displayGuiScreen(null);
+        }
         if (NeuroScreen.isOpen()) {
             mc.displayGuiScreen(null);
         }

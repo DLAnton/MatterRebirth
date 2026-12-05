@@ -99,7 +99,7 @@ public class MRConfig {
         // шаг 5 (Антон 05.12): к релизу два пресета облика — Glass и Minecraft
         @Config.Name("hudPreset")
         @Config.LangKey("matterrebirth.config.client.hudPreset")
-        @Config.Comment("Look of the helmet HUD, clone alerts and the full-screen Neural Link: GLASS (tinted glass, rounded) or MINECRAFT (like the game's item tooltip).")
+        @Config.Comment("Look of the helmet HUD, clone alerts and the full-screen Neural Link: GLASS (tinted glass, rounded) or MINECRAFT (made of the game's own parts: hotbar slots, scoreboard, boss bars, advancement toasts).")
         public HudPreset hudPreset = HudPreset.GLASS;
 
         // шаг 5 (Антон 05.12): свой масштаб HUD обязателен, плюс «Авто» по масштабу интерфейса игры

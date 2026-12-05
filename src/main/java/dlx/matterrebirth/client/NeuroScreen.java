@@ -531,6 +531,23 @@ public class NeuroScreen extends GuiScreen {
         return false;
     }
 
+    /** Для автотеста: выбрать карточку машины key (измерение, x, y, z); false — такой нет. */
+    boolean selectAt(int[] key) {
+        for (Card c : cards()) {
+            if (java.util.Arrays.equals(c.key(), key)) {
+                select(c, "test");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Для автотеста: последние сведения о выбранном клоне от сервера или null. */
+    @Nullable
+    static NeuroInfoMessage.Details debugDetails() {
+        return details;
+    }
+
     boolean hasSelection() {
         return selected != null;
     }

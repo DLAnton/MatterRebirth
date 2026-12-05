@@ -1033,6 +1033,15 @@ public class TileReplicator extends TileEntity implements ITickable {
      * diapause — сеть и кристалл отключены, запас чуть выше половины («Диапауза»); poweron — питание снова; end — всё
      * отладочное снято. Каждый шаг — строка «mrtest …» в журнале с состоянием машины.
      */
+    /** TODO(релиз): отладка HudTest — шаблон из образца крови без хранилища шаблонов (сцена настоящей машины). */
+    public void debugPattern(ItemStack sample) {
+        pattern = ItemBloodSample.cleanCopy(sample);
+        dead = false;
+        paused = false;
+        markSaveDirty();
+        sync();
+    }
+
     public void debugTest(String what) {
         switch (what) {
             case "deploy": // 5и: развёртывание, как сразу после сборки
@@ -1041,6 +1050,7 @@ public class TileReplicator extends TileEntity implements ITickable {
                 debug("test: deploy restarted");
                 break;
             case "restart":
+            case "ready": // HudTest: сразу готовый клон (сцена настоящей машины)
                 stage = 0;
                 progress = 0;
                 paid = 0;
@@ -1061,6 +1071,12 @@ public class TileReplicator extends TileEntity implements ITickable {
                 debugNoInput = false;
                 debugNoUu = false;
                 debugSupply = true;
+                if ("ready".equals(what)) {
+                    stage = STAGES;
+                    status = Status.READY;
+                    health = MAX_HEALTH;
+                    lifeUu = 0;
+                }
                 break;
             case "pause":
                 onButton(BUTTON_PAUSE);

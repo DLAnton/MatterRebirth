@@ -119,6 +119,8 @@ public final class CloneAlerts {
     /** Для автотеста: стопка в последнем кадре (x, y, w, h) и сколько кадров рисовалась вспышка места. */
     static float[] stackRect;
     static int fxFrames;
+    /** Для автотеста: полосы боссов и значки эффектов, которые стопка обходила в последнем кадре (пиксели HUD) или null. */
+    static float[] lastBoss, lastPotions;
 
     private CloneAlerts() {
     }
@@ -161,6 +163,16 @@ public final class CloneAlerts {
             b.append(String.format(" tooltip %.1f %.1f %.1fx%.1f", tip[0], tip[1], tip[2], tip[3]));
         }
         return b.toString();
+    }
+
+    /** Для автотеста: часы уведомлений (стоят на паузе игры). */
+    static long clock() {
+        return clock;
+    }
+
+    /** Для автотеста: место в строке «Нейросвязь» последней вошедшей карточки (−1 — карточек нет). */
+    static int lastSlot() {
+        return SHOWN.isEmpty() ? -1 : SHOWN.get(SHOWN.size() - 1).slot;
     }
 
     static int shown() {
@@ -539,16 +551,20 @@ public final class CloneAlerts {
             }
         }
         List<float[]> obstacles = new ArrayList<>();
+        lastBoss = null;
+        lastPotions = null;
         if (bottom) {
             obstacles.add(HudScale.fromGame(mc, new float[]{gsw / 2F - HOTBAR_LEFT, gsh - HOTBAR_HUD, HOTBAR_LEFT + HOTBAR_RIGHT, HOTBAR_HUD}));
         } else {
             if (bossBottom > 0) { // полосы боссов шириной 182 по центру
-                obstacles.add(HudScale.fromGame(mc, new float[]{gsw / 2F - 91, 0, 182, bossBottom}));
+                lastBoss = HudScale.fromGame(mc, new float[]{gsw / 2F - 91, 0, 182, bossBottom});
+                obstacles.add(lastBoss);
             }
             float[] potions = HudScale.fromGame(mc, potionRect(mc, gsw));
             if (potions != null) {
                 obstacles.add(potions);
             }
+            lastPotions = potions;
         }
         if (HelmetHud.stripRect != null) {
             obstacles.add(HelmetHud.stripRect);
