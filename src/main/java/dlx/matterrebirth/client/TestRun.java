@@ -86,6 +86,8 @@ public final class TestRun {
     private static float lastPlace = -1;
     private static long lastMove;
     private static final long STALL_MS = 30 * 1000;
+    /** /mrtest dissolve: сколько ждать пересборки вокселей после F3+T (сама перезагрузка — несколько секунд). */
+    private static final long RELOAD_WAIT_MS = 30 * 1000;
     private static boolean holding, midDone;
     /** /mrtest dissolve: режим, причина провала из проверки шага, замеры. */
     private static boolean dissolve, wasDissolve;
@@ -390,13 +392,19 @@ public final class TestRun {
                     ageMark = te == null ? 0 : CloneDissolve.debugAgeSum(te);
                     RenderDebug.always(te, "mrtest dissolve: dust in air while paused " + dust());
                 }));
+        // F3+T держит игру несколько секунд (у Антона ~6 с) без тиков и кадров: часы идут, а пересборки ещё нет —
+        // поэтому не фиксированная выдержка, а ожидание пересборки и первой отрисовки (не дольше RELOAD_WAIT_MS)
         s.add(new Step("dissolve: F3+T during rollback", () -> true, () -> {
             builtMark = CloneDissolve.dbgBuilt;
             mc.scheduleResourcesRefresh();
-        }, 5000, () -> {
-            expect(CloneDissolve.dbgBuilt > builtMark, "voxel meshes were not rebuilt after F3+T");
-            expect(drawn(1500), "voxels not drawn after F3+T");
-        }));
+        }, 0, none));
+        s.add(new Step("dissolve: voxels rebuilt and drawn after F3+T, 2 s",
+                () -> CloneDissolve.dbgBuilt > builtMark && drawn(300) || System.currentTimeMillis() - waitStart > RELOAD_WAIT_MS,
+                () -> RenderDebug.always(machine(), "mrtest dissolve: redrawn " + (System.currentTimeMillis() - waitStart) + " ms after F3+T"),
+                2000, () -> {
+                    expect(CloneDissolve.dbgBuilt > builtMark, "voxel meshes were not rebuilt " + RELOAD_WAIT_MS / 1000 + " s after F3+T");
+                    expect(drawn(1500), "voxels not drawn after F3+T");
+                }));
         s.add(new Step("dissolve: setting 'voxel dissolve' off 4 s", () -> true, () -> MRConfig.PERFORMANCE.cloneDissolve = false, 4000,
                 () -> {
                     expect(!drawn(3000), "voxels still drawn with the setting off");
