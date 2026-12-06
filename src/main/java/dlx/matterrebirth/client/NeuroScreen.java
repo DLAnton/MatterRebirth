@@ -2815,7 +2815,7 @@ public class NeuroScreen extends GuiScreen {
                 rows.add(row(I18n.format(st == TileReplicator.Status.NO_POWER ? "matterrebirth.fs.d.death_eu" : "matterrebirth.fs.d.death_uu"),
                         about(left), RED));
             } else if (c.hearts < TileReplicator.MAX_HEALTH) {
-                rows.add(row(I18n.format("matterrebirth.fs.d.heal"), I18n.format("matterrebirth.fs.d.heal_rate")));
+                rows.add(row(I18n.format("matterrebirth.fs.d.heal"), GuiReplicator.healthRate()));
             }
             out.add(new Object[]{I18n.format("matterrebirth.fs.clone"), rows, "clone"});
         } else {
@@ -3233,7 +3233,7 @@ public class NeuroScreen extends GuiScreen {
     }
 
     /** Длительность: «40 с», «2 мин 40 с» (до 10 мин, секунды десятками), «12 мин», «1 ч 20 мин». */
-    static String duration(int sec) {
+    public static String duration(int sec) {
         if (sec < 60) {
             return I18n.format("matterrebirth.fs.time.s", Math.max(1, sec));
         }

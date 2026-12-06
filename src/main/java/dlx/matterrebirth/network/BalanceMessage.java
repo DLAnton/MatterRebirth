@@ -31,6 +31,8 @@ public class BalanceMessage implements IMessage {
     public static volatile int xpKeptSynchronizer = 50;
     public static volatile int xpKeptQuantum = 100;
     public static volatile int awakeningEffects = 100;
+    /** Предел репликаторов на игрока; 0 — без предела. */
+    public static volatile int maxReplicatorsPerPlayer = 0;
 
     private int[] values = new int[0];
 
@@ -45,7 +47,8 @@ public class BalanceMessage implements IMessage {
                 (int) Math.round(TileReplicator.getGrowEuBase()), (int) Math.round(TileReplicator.getHoldEu()),
                 (int) Math.round(TileReplicator.getLifeEu()), TileReplicator.getLifeUuPerDay(),
                 (int) Math.round(TileReplicator.getRefundShare() * 100), TileReplicator.getLifeSecondsWithoutPower() / 60,
-                clamp(b.xpKeptSynchronizer, 0, 100), clamp(b.xpKeptQuantum, 0, 100), clamp(b.awakeningEffects, 50, 200)};
+                clamp(b.xpKeptSynchronizer, 0, 100), clamp(b.xpKeptQuantum, 0, 100), clamp(b.awakeningEffects, 50, 200),
+                clamp(b.maxReplicatorsPerPlayer, 0, 1000)};
         return m;
     }
 
@@ -92,6 +95,9 @@ public class BalanceMessage implements IMessage {
                 xpKeptSynchronizer = v[8];
                 xpKeptQuantum = v[9];
                 awakeningEffects = v[10];
+            }
+            if (v.length >= 12) {
+                maxReplicatorsPerPlayer = v[11];
             }
             if (MRConfig.DEBUG.debugLog) {
                 MatterRebirth.LOG.info("[MR-debug] balance from the server: refund {} %, life without power {} min, clone {} mB / {} min",

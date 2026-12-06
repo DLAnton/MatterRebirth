@@ -75,13 +75,13 @@ public class GuiReplicator extends GuiContainer {
     private static final int STATUS_CX = SX + 55; // строка состояния по центру между «растить заново» и корзиной
     private static final int AREA_CX = SX + 26, AREA_BOTTOM = SY + 73;
     // цвета стадий снизу вверх: нервы, сосуды, органы (печень), скелет, мышцы, кожа (21.11); выключенный экран — всё серое
-    private static final int[] STAGE_COLORS = {0xEBCD46, 0xCD3737, 0xA8503E, 0xE2DABE, 0xB9555F, 0xDEAA87};
+    public static final int[] STAGE_COLORS = {0xEBCD46, 0xCD3737, 0xA8503E, 0xE2DABE, 0xB9555F, 0xDEAA87};
     private static final int BAR_FRAME = 0x3C3C3C;
     private static final int TITLE = 0xC8C8C8, DONE = 0x5ADC6E, DIM = 0x505050, PAUSE_GREY = 0x969696, RED = 0xFF0000;
     // красный тревоги — чистый #FF0000, как красный конец перелива отката (Антон 14.11: с #DC4646 казался оранжевым)
     private static final int HEALTH_RED = 0xC82828;
     private static final int GROW_CYAN = 0x5CC8C8; // рост бирюзовый, как кольца машины (Антон 08.11) // шкала здоровья на экране «Поддержание» (макет 07.11)
-    private static final String[] STAGE_KEYS = {"nerves", "vessels", "organs", "skeleton", "muscles", "skin"};
+    public static final String[] STAGE_KEYS = {"nerves", "vessels", "organs", "skeleton", "muscles", "skin"};
 
     /*
      * Пунктирный каркас клона (как чертёж): фигура игрока из 6 коробок в проекции макетов (поворот 30°, наклон 25°,
@@ -528,17 +528,17 @@ public class GuiReplicator extends GuiContainer {
     private String statusTip() {
         if (ready()) {
             // поддержание (4в, числа 5в, настройки 5в+): жизнь стоит mB UU в игровой день и EU/t — числа сервера;
-            // без них здоровье падает на 1 в минуту
+            // без них здоровье падает со скоростью healthRate() (настройка cloneLifeMinutes)
             int life = container.getLifeEu();
             int perDay = container.getLifeUuPerDay();
             switch (container.getStatus()) {
                 case NEED_UU:
-                    return I18n.format("gui.matterrebirth.replicator.upkeep_no_uu_tip", perDay);
+                    return I18n.format("gui.matterrebirth.replicator.upkeep_no_uu_tip", perDay, healthRate());
                 case NO_POWER:
-                    return I18n.format("gui.matterrebirth.replicator.upkeep_no_power_tip", life);
+                    return I18n.format("gui.matterrebirth.replicator.upkeep_no_power_tip", life, healthRate());
                 default:
                     return I18n.format(container.getHealth() < TileReplicator.MAX_HEALTH
-                            ? "gui.matterrebirth.replicator.upkeep_heal_tip" : "gui.matterrebirth.replicator.upkeep_tip", perDay, life);
+                            ? "gui.matterrebirth.replicator.upkeep_heal_tip" : "gui.matterrebirth.replicator.upkeep_tip", perDay, life, healthRate());
             }
         }
         switch (container.getStatus()) {
@@ -1089,12 +1089,21 @@ public class GuiReplicator extends GuiContainer {
                 && mc.player.inventory.getItemStack().isEmpty();
     }
 
+    /** TODO(релиз): только для автотеста /mrhud — щелчок по кнопке «i», как мышью. */
+    void debugClickInfo() {
+        try {
+            mouseClicked(guiLeft + INFO_X + 5, guiTop + INFO_Y + 5, 0);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** Кнопка «i» под курсором (координаты окна); без HEI её нет. */
     private boolean infoAt(int mx, int my) {
         return infoOn && mx >= INFO_X && mx < INFO_X + 10 && my >= INFO_Y && my < INFO_Y + 10;
     }
 
-    private static String tierName(int tier) {
+    public static String tierName(int tier) {
         switch (tier) {
             case 1: return "LV";
             case 2: return "MV";
@@ -1109,5 +1118,19 @@ public class GuiReplicator extends GuiContainer {
     static String refundLine() {
         int p = dlx.matterrebirth.network.BalanceMessage.refundPercent;
         return p > 0 ? I18n.format("gui.matterrebirth.replicator.refund", p) : I18n.format("gui.matterrebirth.replicator.refund_none");
+    }
+
+    /**
+     * Скорость здоровья готового клона (убывает без питания, растёт с питанием): с полного до гибели cloneLifeMinutes —
+     * 1 ед. за cloneLifeMinutes·3 с (число сервера; по умолчанию 20 минут — «1 ед. в минуту»).
+     */
+    static String healthRate() {
+        int sec = Math.max(1, dlx.matterrebirth.network.BalanceMessage.cloneLifeMinutes) * 60 / TileReplicator.MAX_HEALTH;
+        if (sec == 60) {
+            return I18n.format("matterrebirth.fs.d.heal_rate");
+        }
+        String t = sec < 60 ? I18n.format("matterrebirth.fs.time.s", sec) : sec % 60 == 0
+                ? I18n.format("matterrebirth.fs.time.m", sec / 60) : I18n.format("matterrebirth.fs.time.ms", sec / 60, sec % 60);
+        return I18n.format("matterrebirth.fs.d.loss_rate", t);
     }
 }

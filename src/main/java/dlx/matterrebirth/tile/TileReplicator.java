@@ -175,7 +175,7 @@ public class TileReplicator extends TileEntity implements ITickable {
      * Разделить total по стадиям в пропорции STAGE_SHARE; сумма частей ровно total (остаток от округления вниз
      * достаётся стадиям с наибольшей дробной частью). Наименьшая часть — не меньше 1.
      */
-    static int[] split(int total) {
+    public static int[] split(int total) {
         int[] part = new int[STAGES];
         int[] rem = new int[STAGES];
         int sum = 0;

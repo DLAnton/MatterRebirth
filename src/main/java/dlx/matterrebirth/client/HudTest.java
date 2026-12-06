@@ -10,6 +10,7 @@ import dlx.matterrebirth.mind.CloneWatch;
 import dlx.matterrebirth.mind.OwnerNames;
 import dlx.matterrebirth.network.CloneAlertMessage;
 import dlx.matterrebirth.network.CloneListMessage;
+import dlx.matterrebirth.network.BalanceMessage;
 import dlx.matterrebirth.network.NeuroInfoMessage;
 import dlx.matterrebirth.tile.TileReplicator;
 import ic2.api.item.ElectricItem;
@@ -410,14 +411,22 @@ public final class HudTest {
 
     /** Стопка уведомлений не заходит под подсказку Hwyla (её рисуют поверх HUD); без подсказки — да. */
     private static boolean clearOfTooltip() {
-        float[] r = CloneAlerts.stackRect, t = CloneAlerts.tooltipRect();
+        float[] r = CloneAlerts.stackRect, t = tooltipHud();
         return r != null && (t == null || r[0] >= t[0] + t[2] || r[0] + r[2] <= t[0] || r[1] >= t[1] + t[3] || r[1] + r[3] <= t[1]);
     }
 
     /** Верх стопки на уровне y, а если там подсказка Hwyla — сразу под ней (зазор 4). */
     private static boolean topAt(float[] r, float y) {
-        float[] t = CloneAlerts.tooltipRect();
+        float[] t = tooltipHud();
         return near(r[1], y) || t != null && near(r[1], t[1] + t[3] + 4);
+    }
+
+    /**
+     * Подсказка Hwyla в точках HUD, как стопка уведомлений: Hwyla рисует в точках игры, и при своём масштабе HUD (1 точка
+     * экрана на точку HUD при игре на 4) без перевода сравнение шло бы с подсказкой вчетверо меньше настоящей.
+     */
+    private static float[] tooltipHud() {
+        return HudScale.fromGame(Minecraft.getMinecraft(), CloneAlerts.tooltipRect());
     }
 
     private static boolean at(HelmetHud.Block b, float p) {
@@ -1657,6 +1666,7 @@ public final class HudTest {
                 && CloneAlerts.lastDelay() == 0));
         s.add(pause(300));
         s.add(shot("real_alert_synchronizer", "full"));
+        jeiPages(s);
         s.add(act("machine removed, neuro helmet back (full mode)", () -> {
             removeMachine();
             CloneAlerts.clear();
@@ -1675,6 +1685,101 @@ public final class HudTest {
      * сама заменяет сохранённый ник текущим и шлёт клиентам; образец со старым ником в подсказке показывает текущий;
      * незнакомый UUID — сохранённый ник; ник, присланный сервером, клиент показывает, когда владельца нет в сети.
      */
+    /**
+     * Страницы HEI (PLAN стр. 87, раскадровки jei-storyboard*.html): кнопка «i» в окне настоящей машины открывает раздел
+     * «Репликатор клонов» на второй странице (выращивание; первая — сборка машины); на страницах числа сервера, ничего
+     * не наезжает и не выходит за окно HEI; снимок каждой страницы. Скорость здоровья в подсказках окна — по настройке жизни без питания.
+     */
+    private static void jeiPages(List<Step> s) {
+        s.add(check("health rate in the window tips follows 'life without power': 20 min — 1 per minute, 5 min — 1 per 15 s, 25 min — 1 per 1 min 15 s", () -> {
+            int was = BalanceMessage.cloneLifeMinutes;
+            try {
+                BalanceMessage.cloneLifeMinutes = 20;
+                String m20 = GuiReplicator.healthRate();
+                BalanceMessage.cloneLifeMinutes = 5;
+                String m5 = GuiReplicator.healthRate();
+                BalanceMessage.cloneLifeMinutes = 25;
+                String m25 = GuiReplicator.healthRate();
+                log("health rate: 20 min '" + m20 + "', 5 min '" + m5 + "', 25 min '" + m25 + "'");
+                return m20.equals(I18n.format("matterrebirth.fs.d.heal_rate"))
+                        && m5.equals(I18n.format("matterrebirth.fs.d.loss_rate", I18n.format("matterrebirth.fs.time.s", 15)))
+                        && m25.equals(I18n.format("matterrebirth.fs.d.loss_rate", I18n.format("matterrebirth.fs.time.ms", 1, 15)));
+            } finally {
+                BalanceMessage.cloneLifeMinutes = was;
+            }
+        }));
+        if (!net.minecraftforge.fml.common.Loader.isModLoaded("jei")) {
+            s.add(act("HEI not installed", () -> log("HEI not installed: JEI pages not checked")));
+            return;
+        }
+        s.add(act("open the machine window (server)", () -> server(p -> {
+            BlockPos pos = machinePos;
+            if (pos != null) {
+                p.openGui(MatterRebirth.instance, dlx.matterrebirth.inventory.MRGuiHandler.REPLICATOR, p.world, pos.getX(), pos.getY(), pos.getZ());
+            }
+        })));
+        s.add(until("machine window open", () -> Minecraft.getMinecraft().currentScreen instanceof GuiReplicator, 3000));
+        s.add(pause(300));
+        s.add(act("click 'i' in the machine window", () -> {
+            if (Minecraft.getMinecraft().currentScreen instanceof GuiReplicator) {
+                ((GuiReplicator) Minecraft.getMinecraft().currentScreen).debugClickInfo();
+            }
+        }));
+        s.add(until("HEI opened the Clone Replicator section", () ->
+                dlx.matterrebirth.compat.jei.MRJeiPlugin.REPLICATOR.equals(dlx.matterrebirth.compat.jei.MRJeiPlugin.debugCategory()), 3000));
+        s.add(check("'i' opened page 2 (growing) of " + dlx.matterrebirth.compat.jei.ReplicatorPage.COUNT + ", one page per screen", () -> {
+            String pg = dlx.matterrebirth.compat.jei.MRJeiPlugin.debugPage();
+            log("HEI page " + pg);
+            return ("2/" + dlx.matterrebirth.compat.jei.ReplicatorPage.COUNT).equals(pg);
+        }));
+        s.add(act("HEI previous page (assembly)", dlx.matterrebirth.compat.jei.MRJeiPlugin::debugPreviousPage));
+        String[] names = dlx.matterrebirth.compat.jei.ReplicatorPage.NAMES;
+        for (int i = 0; i < dlx.matterrebirth.compat.jei.ReplicatorPage.COUNT; i++) {
+            final int page = i;
+            if (i > 0) {
+                s.add(act("HEI next page", dlx.matterrebirth.compat.jei.MRJeiPlugin::debugNextPage));
+            }
+            s.add(act("page " + (i + 1) + " not drawn yet", () -> dlx.matterrebirth.compat.jei.ReplicatorPage.debugText[page] = null));
+            s.add(until("page " + (i + 1) + " drawn", () -> dlx.matterrebirth.compat.jei.ReplicatorPage.debugText[page] != null, 2000));
+            s.add(pause(200));
+            s.add(check("HEI page " + (i + 1) + " (" + names[i] + "): server numbers shown, nothing overlaps, fits the HEI window", () -> {
+                String t = dlx.matterrebirth.compat.jei.ReplicatorPage.debugText[page];
+                int bottom = dlx.matterrebirth.compat.jei.ReplicatorPage.debugBottom[page];
+                boolean over = dlx.matterrebirth.compat.jei.ReplicatorPage.debugOverlap[page];
+                log("HEI page " + (page + 1) + ": bottom " + bottom + " of 148, overlap " + over + (over ? " (" + dlx.matterrebirth.compat.jei.ReplicatorPage.debugWhy[page] + ")" : "") + ", text: " + (t == null ? null : t.replace('\n', '|')));
+                if (t == null || over || bottom > 148) {
+                    return false;
+                }
+                switch (names[page]) {
+                    case "assembly":
+                        return t.contains(I18n.format("tile.matterrebirth.replicator.name")) && t.contains("HV")
+                                && (BalanceMessage.maxReplicatorsPerPlayer == 0 || t.contains(String.valueOf(BalanceMessage.maxReplicatorsPerPlayer)));
+                    case "grow":
+                        return t.contains(BalanceMessage.cloneUu + " mB") && t.contains(String.valueOf(BalanceMessage.growEu))
+                                && t.contains(dlx.matterrebirth.compat.jei.ReplicatorPage.minutes(BalanceMessage.cloneGrowMinutes * 1200));
+                    case "life":
+                        return t.contains(String.valueOf(BalanceMessage.lifeEu)) && t.contains(String.valueOf(BalanceMessage.lifeUuPerDay))
+                                && t.contains(String.valueOf(BalanceMessage.holdEu)) && t.contains(NeuroScreen.duration(BalanceMessage.cloneLifeMinutes * 60))
+                                && (BalanceMessage.refundPercent == 0 || t.contains(BalanceMessage.refundPercent + " %"));
+                    case "transfer":
+                        return t.contains(BalanceMessage.xpKeptSynchronizer + " %") && t.contains(BalanceMessage.xpKeptQuantum + " %")
+                                && t.contains(BalanceMessage.awakeningEffects + " %");
+                    default:
+                        return t.contains(I18n.format("jei.matterrebirth.flow.dead"));
+                }
+            }));
+            s.add(shot("jei_" + (i + 1) + "_" + names[i], "full"));
+        }
+        s.add(act("close HEI and the machine window", () -> {
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc.player != null) {
+                mc.player.closeScreen();
+            }
+            mc.displayGuiScreen(null);
+        }));
+        s.add(pause(300));
+    }
+
     private static void ownerNames(List<Step> s) {
         s.add(act("names on the server", () -> server(p -> {
             TileReplicator t = testMachine(p.world);
