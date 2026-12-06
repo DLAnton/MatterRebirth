@@ -232,7 +232,7 @@ public class MRConfig {
 
         @Config.Name("growEu")
         @Config.LangKey("matterrebirth.config.balance.growEu")
-        @Config.Comment("Energy for growth without overclockers, EU/t. 2048 is the replicator's input limit (HV). Applies after re-entering the world.")
+        @Config.Comment("Energy for growth without overclockers, EU/t. The machine takes high voltage (HV, packets up to 512 EU); IC2 transformers raise it. Applies after re-entering the world.")
         @Config.RangeInt(min = 128, max = 2048)
         @Config.RequiresWorldRestart
         public int growEu = 512;

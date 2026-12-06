@@ -60,7 +60,7 @@ public final class HelmetHud {
 
     // размеры в пикселях интерфейса (концепт рисовался при масштабе 4: его пиксели / 4)
     static final int MARGIN = 7;
-    private static final int GAP = 3;
+    static final int GAP = 3;
     private static final int ARMOR_H = 25;
     static final int STRIP_H = 16;
     /** Ширина колонки по концепту; шрифт Minecraft шире концептного, поэтому она растёт под «100%» в каждой ячейке. */
@@ -105,6 +105,8 @@ public final class HelmetHud {
         long startAt;
         /** Верх блока: плавно едет к месту в колонке. */
         float y = -1;
+        /** Место блока в колонке, к которому он едет. */
+        float goal = -1;
 
         Block(String name, long enterDelay, long exitDelay) {
             this.name = name;
@@ -286,7 +288,7 @@ public final class HelmetHud {
             } else {
                 float[] at = separatePlace(player, sw, sh, w, dt);
                 boolean r = at[0] + w / 2F > sw / 2F;
-                STRIP_BLOCK.y = at[1];
+                STRIP_BLOCK.y = STRIP_BLOCK.goal = at[1];
                 draw = () -> drawStrip(mc, at[0], at[1], w, alpha(STRIP_BLOCK));
                 lastStrip = new float[]{at[0], at[1], flyShift(STRIP_BLOCK, at[0], w, sw, r), w};
                 fly(STRIP_BLOCK, at[0], w, sw, r, screen ? () -> { } : draw);
@@ -313,6 +315,7 @@ public final class HelmetHud {
     }
 
     private static void place(Block b, float y, float ease) {
+        b.goal = y;
         if (b.y < 0 || b.p < 0.02F && b.target) {
             b.y = y; // только появляется — сразу на своём месте
         } else {
@@ -357,6 +360,21 @@ public final class HelmetHud {
         if (player != null && HudModes.of(HudModes.hudHelmet(player)) == HudModes.OFF) {
             offStripUntil = Minecraft.getSystemTime() + 3000;
         }
+    }
+
+    /** Видимые блоки колонки доехали до своих мест (после смены пресета или режима они плавно съезжаются). */
+    static boolean columnSettled() {
+        for (Block b : new Block[]{ARMOR_BLOCK, STRIP_BLOCK, ITEM_BLOCK}) {
+            if (b.visible() && b.y != b.goal) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Высота карточки предмета, как её нарисовали в последний раз. */
+    static float itemH() {
+        return itemH;
     }
 
     static float easeInOut(float t) {
@@ -874,8 +892,9 @@ public final class HelmetHud {
 
     /**
      * Minecraft (концепт v4): предмет — в ячейке панели быстрого доступа, с полоской прочности и числом стопки, как рисует
-     * игра; рядом название (цветом редкости, как в подсказке) и строка описания серым; вторая рука — так же ниже. Справа
-     * от колонки текст — слева от ячейки, по правому краю.
+     * игра; рядом название (цветом редкости, как в подсказке) и строка описания серым; вторая рука — так же ниже, ячейки
+     * вплотную, как в панели быстрого доступа: шаг CELL, рамки общие (Антон 06.12). Справа от колонки текст — слева от
+     * ячейки, по правому краю.
      */
     private static float drawItemMc(Minecraft mc, EntityPlayerSP player, float x0, float y0, int w, float a) {
         boolean right = MRConfig.CLIENT.hudSide == MRConfig.HudSide.RIGHT;
@@ -883,24 +902,27 @@ public final class HelmetHud {
         int h = 0;
         if (!main.isEmpty()) {
             List<String> lines = info(player, main, 2);
-            itemRowMc(mc, main, tooltipName(player, main), String.join(" · ", lines), x, y, w, right, a);
+            // над второй рукой: без нижнего чёрного контура, грань между ячейками — серая, как в панели быстрого доступа
+            itemRowMc(mc, main, tooltipName(player, main), String.join(" · ", lines), x, y, w, right, a, 0, off.isEmpty() ? 22 : 21);
             h = HudStyle.CELLS_H;
         }
         if (!off.isEmpty()) {
-            int yy = y + (h > 0 ? h + 2 : 0);
+            int yy = y + (h > 0 ? HudStyle.CELL : 0); // ячейки вплотную: шаг CELL, как в панели быстрого доступа
             List<String> lines = info(player, off, 1);
             lines.add(0, I18n.format("matterrebirth.hud.offhand_short"));
-            itemRowMc(mc, off, tooltipName(player, off), String.join(" · ", lines), x, yy, w, right, a);
+            itemRowMc(mc, off, tooltipName(player, off), String.join(" · ", lines), x, yy, w, right, a, h > 0 ? 1 : 0, h > 0 ? 21 : 22);
             h = yy - y + HudStyle.CELLS_H;
         }
         return Math.max(1, h);
     }
 
-    private static void itemRowMc(Minecraft mc, ItemStack st, String name, String line, int x, int y, int w, boolean right, float a) {
+    /** v0, rows — какие строки текстуры ячейки рисовать (HudStyle.cellRows): вся ячейка — 0 и 22. */
+    private static void itemRowMc(Minecraft mc, ItemStack st, String name, String line, int x, int y, int w, boolean right, float a,
+                                  int v0, int rows) {
         FontRenderer fr = mc.fontRenderer;
         float s = smallScale(mc);
         int cx = right ? x + w - HudStyle.CELL - 2 : x;
-        HudStyle.cells(cx, y, 1, a);
+        HudStyle.cellRows(cx, y, v0, rows, a);
         item(mc, st, cx + 3, y + 3, 16);
         GlStateManager.enableTexture2D();
         mc.getRenderItem().renderItemOverlayIntoGUI(fr, st, cx + 3, y + 3, null); // прочность и число стопки — как у игры

@@ -225,6 +225,25 @@ public final class HudStyle {
         GlStateManager.disableTexture2D();
     }
 
+    /**
+     * Одна ячейка панели быстрого доступа, только строки текстуры v0..v0+h: так две ячейки ставятся друг под другом с общей
+     * гранью, как соседние ячейки панели (у нижней срезан чёрный контур сверху, у верхней — снизу).
+     */
+    static void cellRows(float fx, float fy, int v0, int h, float a) {
+        int x = Math.round(fx), y = Math.round(fy);
+        GlStateManager.enableTexture2D();
+        GlStateManager.enableBlend();
+        GlStateManager.tryBlendFuncSeparate(GlStateManager.SourceFactor.SRC_ALPHA,
+                GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA, GlStateManager.SourceFactor.ONE,
+                GlStateManager.DestFactor.ZERO);
+        GlStateManager.color(1, 1, 1, a);
+        net.minecraft.client.Minecraft.getMinecraft().getTextureManager().bindTexture(WIDGETS);
+        net.minecraft.client.gui.Gui.drawModalRectWithCustomSizedTexture(x, y + v0, 0, v0, CELL, h, 256, 256);
+        net.minecraft.client.gui.Gui.drawModalRectWithCustomSizedTexture(x + CELL, y + v0, 180, v0, 2, h, 256, 256);
+        GlStateManager.color(1, 1, 1, 1);
+        GlStateManager.disableTexture2D();
+    }
+
     /** Текст, как уровень опыта игры: чёрная обводка в четыре стороны, поверх цвет. */
     static void outlined(net.minecraft.client.gui.FontRenderer fr, String t, int x, int y, int rgb, float a) {
         int k = HudDraw.argb(0x000000, a);

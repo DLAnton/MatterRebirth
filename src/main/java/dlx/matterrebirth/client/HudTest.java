@@ -347,8 +347,24 @@ public final class HudTest {
     /** Замер: ms миллисекунд без действий, потом строка «perf steady …» за это время (проход оптимизации). */
     /** Шаг 5: тот же кадр в пресете Minecraft — снимок для сравнения с Glass, затем обратно в Glass. */
     private static void minecraftShot(List<Step> s, String name, String area) {
+        minecraftShot(s, name, area, null);
+    }
+
+    /**
+     * Снимок в облике MINECRAFT. Колонка после смены пресета плавно съезжается (блоки другой высоты), поэтому снимок —
+     * когда она доехала (иначе предмет на снимке наезжает на табло, Антон 06.12); кроме снимка удержания, где важно время,
+     * и снимков всего экрана (уведомления, полноэкранный).
+     * check — проверка раскладки, пока пресет MINECRAFT.
+     */
+    private static void minecraftShot(List<Step> s, String name, String area, Step check) {
         s.add(act("preset Minecraft", () -> MRConfig.CLIENT.hudPreset = MRConfig.HudPreset.MINECRAFT));
         s.add(pause(120));
+        if (!"full".equals(area) && !name.equals("mc_hold_fill")) {
+            s.add(until("Minecraft column settled", HelmetHud::columnSettled, 1500));
+        }
+        if (check != null) {
+            s.add(check);
+        }
         s.add(shot(name, area));
         s.add(act("preset Glass", () -> MRConfig.CLIENT.hudPreset = MRConfig.HudPreset.GLASS));
     }
@@ -591,7 +607,10 @@ public final class HudTest {
         s.add(pause(600));
         s.add(check("full: item card in", () -> at(HelmetHud.ITEM_BLOCK, 1)));
         s.add(shot("full", "left"));
-        minecraftShot(s, "mc_full", "left");
+        minecraftShot(s, "mc_full", "left", check("Minecraft: board, gap, two item cells joined like the hotbar", () -> {
+            float itemTop = HelmetHud.STRIP_BLOCK.y + HelmetHud.stripH() + HelmetHud.GAP;
+            return near(HelmetHud.ITEM_BLOCK.y, itemTop) && near(HelmetHud.itemH(), 2 * HudStyle.CELL + 2);
+        }));
         steady(s, "full HUD", 1500);
         s.add(act("main hand empty", () -> server(p -> hands(p, false, true))));
         s.add(pause(800));
