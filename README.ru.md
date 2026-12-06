@@ -1,11 +1,11 @@
 # Matter Rebirth
 
-<p align="center"><img src="docs/images/logo.gif" width="128" alt="Логотип Matter Rebirth"></p>
+<p align="center"><img src="docs/images/logo.gif" width="160" alt="Логотип Matter Rebirth"></p>
 
 > ### *Не сегодня.*
 > Даже в Хардкоре смерть больше не конец: у вас есть второй шанс. И не один.
 
-**Неофициальный аддон к IndustrialCraft 2 Experimental (Minecraft 1.12.2).** Не связан с командой IC2 и не одобрен ею.
+**Неофициальный аддон для IndustrialCraft 2 Experimental (Minecraft 1.12.2).** Не связан с командой IC2 и не одобрен ею.
 
 [English version](README.md)
 
@@ -60,5 +60,6 @@ mods_dir = C:/path/to/instance/mods
 
 ## Лицензия
 
-Код аддона распространяется по [лицензии MIT](LICENSE).
+Код аддона распространяется по [лицензии MIT](LICENSE). Все текстуры нарисованы с нуля; окно машины и часть эффектов
+берут текстуры IC2 и Minecraft из игры во время работы, в этот проект они не входят.
 IndustrialCraft 2 создан командой IC2 и в этот проект не входит.

@@ -1,6 +1,6 @@
 # Matter Rebirth
 
-<p align="center"><img src="docs/images/logo.gif" width="128" alt="Matter Rebirth logo"></p>
+<p align="center"><img src="docs/images/logo.gif" width="160" alt="Matter Rebirth logo"></p>
 
 > ### *Not today.*
 > Even on Hardcore, death is not the end: you get a second chance. Or more than one.
@@ -60,5 +60,6 @@ mods_dir = C:/path/to/instance/mods
 
 ## License
 
-The code of this addon is released under the [MIT License](LICENSE).
+The code of this addon is released under the [MIT License](LICENSE). All textures are original; the machine GUI and some
+effects use IC2 and Minecraft textures from the game at run time, they are not included in this project.
 IndustrialCraft 2 is made by the IC2 team and is not included in this project.
