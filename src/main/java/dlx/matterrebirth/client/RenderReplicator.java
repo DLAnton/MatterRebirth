@@ -194,9 +194,12 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         double cx = x + 0.5, cy = y + 1, cz = z + 0.5;
         boolean far = detail > 0 && cx * cx + cy * cy + cz * cz > (double) detail * detail;
         CloneRenderer.lite = far || !MRConfig.PERFORMANCE.ledPrint;
+        CloneRenderer.far = far;
         LaserProjectors.far = far;
+        CloneDissolve.shadow = shadowPass();
         RenderDebug.beginCalls();
         CloneRenderer.render(this, te, partialTicks); // клон первым: пузырьки за ним прячутся, стекло и UU ложатся поверх
+        CloneDissolve.renderDust(te, partialTicks); // 5н-1: пыль отката и распада — после клона, до стекла
         long t1 = dbg ? System.nanoTime() : 0;
         LaserProjectors.renderSolid(te, partialTicks); // проекторы и штанги (5з); положения — раз за кадр, здесь
         if (dbg) {
@@ -271,7 +274,8 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         MRConfig.Performance pf = MRConfig.PERFORMANCE;
         RenderDebug.state(null, "config", "performance: cloneShadows " + pf.cloneShadows + ", laserProjectors " + pf.laserProjectors
                 + ", ledPrint " + pf.ledPrint + ", hologram " + pf.hologram + ", detailDistance " + pf.detailDistance + ", deployAnimation "
-                + pf.deployAnimation + ", ringGlow " + pf.ringGlow + "; debug: debugClearGlass " + MRConfig.DEBUG.debugClearGlass);
+                + pf.deployAnimation + ", ringGlow " + pf.ringGlow + ", cloneDissolve " + pf.cloneDissolve + "; debug: debugClearGlass "
+                + MRConfig.DEBUG.debugClearGlass);
         String lang = mc.getLanguageManager().getCurrentLanguage().getLanguageCode();
         if (lang.equals(langChecked)) {
             return;

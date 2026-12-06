@@ -71,7 +71,7 @@ final class CloneRenderer {
     /** Центр площадки в модели машины (1/16 блока), как у кольца пола (было 7,5 по глубине — на полпикселя к лицу, Антон 08.11). */
     static final float CENTER_X = 8, CENTER_Z = 8;
     /** Погибший клон сдвинут назад на столько пикселей клона: середина его наклонённой фигуры — над центром площадки. */
-    private static final float DEAD_SHIFT = 3;
+    static final float DEAD_SHIFT = 3;
     private static final float[] NO_TINT = {1, 1, 1};
     /** Высота погибшего клона для распада, пиксели клона: макушка со вторым слоем скина. */
     private static final float DECAY_TOP = 32.5F;
@@ -94,6 +94,8 @@ final class CloneRenderer {
      * отрисовки) — ставит RenderReplicator перед render.
      */
     static boolean lite;
+    /** 5н: машина дальше detailDistance (выставляет RenderReplicator) — распад вокселями не рисуется. */
+    static boolean far;
     private static int[][] innerVessels, innerNerves;
     /**
      * Органы (stage5b/organvol14.py): грани как у сосудов, c — пиксель палитры 64x1 (по 4 тона на орган). После стадии
@@ -249,6 +251,7 @@ final class CloneRenderer {
     private static void resetMeshes() {
         dropPrebuilds(); // до сброса дерева печати: фоновая работа его читает
         RenderDebug.event(null, "resources reloaded: clone meshes and lists freed, rebuilt on next draw");
+        CloneDissolve.reload();
         RenderDebug.reset();
         innerVessels = innerNerves = innerOrgans = innerVesselsOut = innerNervesOut = null;
         brainBoxes = heartBoxes = null;
@@ -1191,10 +1194,15 @@ final class CloneRenderer {
         if (dead) {
             // бледная копия скина (PaleSkins); распад срезает сверху (в позе до наклона: срез наклонён вместе с телом)
             float clip = left >= 1 ? ALL : left * DECAY_TOP;
-            layer(5, -ALL, clip, slim, skin, NO_TINT, true);
-            drawn("dead skin" + (left < 1 ? " +cut" : ""));
-            if (left < 1) {
-                cut(5, clip, slim, skin, Shimmer.color(te.getWorld()), true); // распад — перелив, как кольца (Антон 14.11)
+            hookReload();
+            if (left < 1 && !dbgGui && CloneDissolve.on() && CloneDissolve.drawBody(te, left, slim, skin, true)) {
+                drawn("dead voxels (5н)"); // 5н-1: распад вокселями рельефным фронтом, тело внутри — объёмом
+            } else {
+                layer(5, -ALL, clip, slim, skin, NO_TINT, true);
+                drawn("dead skin" + (left < 1 ? " +cut" : ""));
+                if (left < 1) {
+                    cut(5, clip, slim, skin, Shimmer.color(te.getWorld()), true); // распад — перелив, как кольца (Антон 14.11)
+                }
             }
         } else {
             hookReload();
@@ -1244,10 +1252,15 @@ final class CloneRenderer {
             } else if (layer == 5) {
                 // кожа — печать снизу вверх со светящимся срезом
                 float clip = f >= 1 ? ALL : f * 32;
-                layer(5, -ALL, clip, slim, skin, NO_TINT, false);
-                drawn("wave skin" + (f < 1 ? " +cut" : ""));
-                if (f < 1) {
-                    cut(5, clip, slim, skin, cutColor(te), false);
+                if (f < 1 && !dbgGui && CloneDissolve.rollback(te) && CloneDissolve.on()
+                        && CloneDissolve.drawBody(te, f, slim, skin, false)) {
+                    drawn("skin rollback voxels (5н)"); // 5н-1: откат кожи — рельефный фронт, воксели уходят пылью
+                } else {
+                    layer(5, -ALL, clip, slim, skin, NO_TINT, false);
+                    drawn("wave skin" + (f < 1 ? " +cut" : ""));
+                    if (f < 1) {
+                        cut(5, clip, slim, skin, cutColor(te), false);
+                    }
                 }
             }
         }
@@ -4247,6 +4260,27 @@ final class CloneRenderer {
         }
     }
 
+
+    // --- 5н: для распада вокселями (CloneDissolve) ---
+
+    /** Грань кожи: углы a, b, d (пиксели клона) с развёрткой (доли картинки), нормаль, размер картинки. */
+    interface FaceOut {
+        void face(float ax, float ay, float az, float au, float av, float bx, float by, float bz, float bu, float bv,
+                  float dx, float dy, float dz, float du, float dv, float nx, float ny, float nz, float texW, float texH);
+    }
+
+    /** Все грани кожи части part (порядок Part: голова, туловище, руки, ноги; оба слоя скина) — без отрисовки. */
+    static void skinFaces(int part, boolean slim, FaceOut out) {
+        Box b = new Box(null, -ALL, ALL, NO_TINT, FACES);
+        b.sink = (ax, ay, az, au, av, bx, by, bz, bu, bv, dx, dy, dz, du, dv, nx, ny, nz, shade, texW, texH)
+                -> out.face(ax, ay, az, au, av, bx, by, bz, bu, bv, dx, dy, dz, du, dv, nx, ny, nz, texW, texH);
+        skin(b, Part.values()[part], slim);
+    }
+
+    /** Поза погибшего для части part (в текущую матрицу). */
+    static void slumpPart(int part) {
+        slump(Part.values()[part]);
+    }
 
     /**
      * Коробка с развёрткой как у ModelBox Minecraft: полоса граней «−x, перед, +x, зад» под верхом и низом.

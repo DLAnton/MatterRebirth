@@ -80,6 +80,13 @@ public class MRConfig {
         @Config.Comment("When the clone replicator is assembled, it unfolds for 6 seconds: slats fold into the casing and uncover the glass, contacts and lamps light up. Off: the machine appears assembled at once.")
         public boolean deployAnimation = true;
 
+        // 5н (Антон 06.12): откат и распад погибшего вокселями рельефным фронтом, снятое уходит светящейся пылью в излучатели;
+        // ресурсоёмко — в «Производительность»; выключено — как раньше: ровный срез с переливом, без пыли
+        @Config.Name("cloneDissolve")
+        @Config.LangKey("matterrebirth.config.performance.cloneDissolve")
+        @Config.Comment("When the clone loses its layers (rollback without power) or a dead clone decays, the body leaves voxel by voxel along an uneven front, and the voxels fly as glowing dust into the emitters (drawn up to detailDistance). Off: a plain shimmering cut, no dust.")
+        public boolean cloneDissolve = true;
+
         // ореол колец рисует отрисовщик машины; с шейдерами может выглядеть иначе — тогда выключить (Антон 08.11);
         // из «Внешнего вида» в «Производительность» (Антон 05.12)
         @Config.Name("ringGlow")
