@@ -363,6 +363,8 @@ public final class CloneDissolve {
         /** Для /mrtest: когда последний раз рисовалось тело вокселями (мс), время распада в этом кадре (нс). */
         long lastDrawMs;
         long frameNs;
+        /** Для /mrtest: сколько секунд прошло по часам пыли (должно идти вровень с настоящими, кроме паузы игры). */
+        double dustClock;
     }
 
     private static final Map<TileReplicator, State> STATES = new WeakHashMap<>();
@@ -612,7 +614,12 @@ public final class CloneDissolve {
      */
     static void renderDust(TileReplicator te, float partialTicks) {
         State s = STATES.get(te);
-        if (s == null || s.dust.isEmpty() || shadow) {
+        if (shadow) {
+            // проход теней шейдерпака идёт перед основным каждый кадр: не трогать часы пыли и итог кадра, иначе
+            // основной проход шагает пыль только на промежуток между проходами и пыль почти не стареет (07.12)
+            return;
+        }
+        if (s == null || s.dust.isEmpty()) {
             if (s != null) {
                 s.dustNs = System.nanoTime();
                 frameDone(s);
@@ -626,6 +633,7 @@ public final class CloneDissolve {
         if (Minecraft.getMinecraft().isGamePaused()) {
             dt = 0;
         }
+        s.dustClock += dt;
         float feet = CloneRenderer.feetPx(te, partialTicks);
         float[][] boxes = bodyBoxes(te, feet, s.dead);
         float hT = s.dead ? feet + S * (LO + te.getDecayLeft(partialTicks) * (HI - LO) - RELIEF) : 1e4F;
@@ -708,6 +716,12 @@ public final class CloneDissolve {
     static long debugLastDraw(TileReplicator te) {
         State s = STATES.get(te);
         return s == null ? 0 : s.lastDrawMs;
+    }
+
+    /** Для /mrtest: часы пыли, с. */
+    static double debugDustClock(TileReplicator te) {
+        State s = STATES.get(te);
+        return s == null ? 0 : s.dustClock;
     }
 
     /** Для /mrtest: сумма возрастов пыли в воздухе (на паузе игры не меняется). */

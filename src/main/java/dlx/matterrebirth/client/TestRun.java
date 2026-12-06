@@ -93,7 +93,8 @@ public final class TestRun {
     private static boolean dissolve, wasDissolve;
     private static String fail;
     private static int peakRoll, peakDecay, spawnMark, builtMark, decaySpawn0, decayTicks, decayDrawn;
-    private static double ageMark;
+    private static double ageMark, clockMark;
+    private static long clockMs;
     private static BlockPos pos;
     private static int dim;
     private static double homeX, homeY, homeZ;
@@ -357,6 +358,25 @@ public final class TestRun {
         return t > 0 && System.currentTimeMillis() - t <= ms;
     }
 
+    /** Начало замера часов пыли (середина шага). */
+    private static void clockMark() {
+        TileReplicator te = machine();
+        clockMark = te == null ? 0 : CloneDissolve.debugDustClock(te);
+        clockMs = System.currentTimeMillis();
+    }
+
+    /**
+     * Часы пыли идут вровень с настоящими (не медленнее 80 %): иначе пыль копится и не гаснет (07.12: проход теней
+     * шейдерпака сбрасывал часы, пыль старела в разы медленнее). Пыль в воздухе всё время замера — откат идёт.
+     */
+    private static void clockCheck(String where) {
+        TileReplicator te = machine();
+        double ran = (te == null ? 0 : CloneDissolve.debugDustClock(te)) - clockMark;
+        double real = (System.currentTimeMillis() - clockMs) / 1000.0;
+        RenderDebug.always(te, String.format("mrtest dissolve: dust clock %.2f s of %.2f s real (%s), dust in air %d", ran, real, where, dust()));
+        expect(ran >= 0.8 * real, String.format("dust ages too slowly (%s): %.2f s of %.2f s real", where, ran, real));
+    }
+
     private static int dust() {
         TileReplicator te = machine();
         return te == null ? 0 : CloneDissolve.debugDust(te);
@@ -380,7 +400,8 @@ public final class TestRun {
             expect(light(BlockReplicator.Light.ROLLBACK), "no rollback 6 s after power off, light " + (machine() == null ? null : machine().getLookLight()));
             expect(drawn(1500), "skin rollback is not drawn with voxels (setting on, player near)");
             expect(spawned() > 0, "no voxel broke off during skin rollback");
-        }));
+            clockCheck("rollback");
+        }).mid(TestRun::clockMark));
         s.add(new Step("dissolve: game paused (Esc) 3 s during rollback", () -> true, () -> mc.displayGuiScreen(new GuiIngameMenu()), 3000,
                 () -> {
                     TileReplicator te = machine();
@@ -417,8 +438,9 @@ public final class TestRun {
                 }));
         s.add(new Step("dissolve: clone shadows on 4 s", () -> drawn(300) || System.currentTimeMillis() - waitStart > 10000, () -> MRConfig.PERFORMANCE.cloneShadows = true, 4000, () -> {
             expect(drawn(1500), "voxels not drawn with clone shadows on");
+            clockCheck("clone shadows on");
             MRConfig.PERFORMANCE.cloneShadows = wasShadows;
-        }));
+        }).mid(TestRun::clockMark));
         s.add(new Step("dissolve: power on 4 s: no new voxels break off, dust drains", () -> true, () -> server("poweron"), 4000, () -> {
             expect(spawned() == spawnMark, "voxels still break off 2-4 s after power returned: " + (spawned() - spawnMark));
             expect(dust() == 0, "dust still in air 4 s after power returned: " + dust());
