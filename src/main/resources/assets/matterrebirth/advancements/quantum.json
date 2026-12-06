@@ -1,0 +1,24 @@
+{
+  "display": {
+    "icon": {
+      "item": "ic2:quantum_helmet",
+      "nbt": "{MatterRebirthNeuroLink:1b}"
+    },
+    "title": {
+      "translate": "advancements.matterrebirth.quantum.title"
+    },
+    "description": {
+      "translate": "advancements.matterrebirth.quantum.description"
+    },
+    "frame": "goal",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "parent": "matterrebirth:rebirth",
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "display": {
+    "icon": {
+      "item": "matterrebirth:blood_sample"
+    },
+    "title": {
+      "translate": "advancements.matterrebirth.blood.title"
+    },
+    "description": {
+      "translate": "advancements.matterrebirth.blood.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "parent": "matterrebirth:root",
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  }
+}

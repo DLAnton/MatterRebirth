@@ -1,0 +1,23 @@
+{
+  "display": {
+    "icon": {
+      "item": "matterrebirth:neuro_synchronizer"
+    },
+    "title": {
+      "translate": "advancements.matterrebirth.sync.title"
+    },
+    "description": {
+      "translate": "advancements.matterrebirth.sync.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "parent": "matterrebirth:twin",
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  }
+}

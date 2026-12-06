@@ -1,6 +1,7 @@
 package dlx.matterrebirth.item;
 
 import dlx.matterrebirth.init.MRContent;
+import dlx.matterrebirth.mind.MRAdvancements;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.init.SoundEvents;
 import net.minecraft.item.ItemStack;
@@ -23,6 +24,7 @@ public class ItemVacuumSyringe extends ItemBase {
         world.playSound(null, player.posX, player.posY, player.posZ, SoundEvents.ITEM_BOTTLE_FILL, SoundCategory.PLAYERS, 0.8F, 1.4F);
         if (!world.isRemote) {
             ItemStack sample = ((ItemBloodSample) MRContent.bloodSample).create(player);
+            MRAdvancements.grant(player, MRAdvancements.BLOOD);
             if (!player.capabilities.isCreativeMode) {
                 held.shrink(1);
             }

@@ -1,0 +1,24 @@
+{
+  "display": {
+    "icon": {
+      "item": "minecraft:skull",
+      "data": 1
+    },
+    "title": {
+      "translate": "advancements.matterrebirth.hardcore.title"
+    },
+    "description": {
+      "translate": "advancements.matterrebirth.hardcore.description"
+    },
+    "frame": "challenge",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": true
+  },
+  "parent": "matterrebirth:rebirth",
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  }
+}

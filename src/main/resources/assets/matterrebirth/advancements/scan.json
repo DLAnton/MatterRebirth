@@ -1,0 +1,24 @@
+{
+  "display": {
+    "icon": {
+      "item": "ic2:te",
+      "data": 64
+    },
+    "title": {
+      "translate": "advancements.matterrebirth.scan.title"
+    },
+    "description": {
+      "translate": "advancements.matterrebirth.scan.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "parent": "matterrebirth:blood",
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  }
+}

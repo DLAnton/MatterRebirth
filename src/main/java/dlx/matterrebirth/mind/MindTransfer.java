@@ -86,6 +86,7 @@ public final class MindTransfer {
             return;
         }
         DeathDrops.Death death = new DeathDrops.Death(player, NeuroLink.isNeuroHelmet(head)); // до перемещения
+        int deathDimension = player.dimension;
         for (TileReplicator machine : candidates(player)) {
             World world = machine.getWorld();
             BlockPos pos = machine.getPos();
@@ -110,6 +111,7 @@ public final class MindTransfer {
                     dim, pos.getX(), pos.getY(), pos.getZ()));
             MatterRebirth.LOG.info("Mind of {} transferred to the clone at {} {} {} ({})",
                     player.getName(), pos.getX(), pos.getY(), pos.getZ(), dim);
+            MRAdvancements.transferred(player, death.quantum, world.provider.getDimension() != deathDimension);
             return;
         }
     }

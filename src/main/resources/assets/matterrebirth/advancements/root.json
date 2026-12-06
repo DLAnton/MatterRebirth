@@ -1,0 +1,30 @@
+{
+  "display": {
+    "icon": {
+      "item": "matterrebirth:vacuum_syringe"
+    },
+    "title": {
+      "translate": "advancements.matterrebirth.root.title"
+    },
+    "description": {
+      "translate": "advancements.matterrebirth.root.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false,
+    "background": "matterrebirth:textures/gui/advancements/backgrounds/replicator.png"
+  },
+  "criteria": {
+    "syringe": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "item": "matterrebirth:vacuum_syringe"
+          }
+        ]
+      }
+    }
+  }
+}

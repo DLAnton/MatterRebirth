@@ -1,0 +1,30 @@
+{
+  "display": {
+    "icon": {
+      "item": "matterrebirth:resonant_crystal"
+    },
+    "title": {
+      "translate": "advancements.matterrebirth.crystal.title"
+    },
+    "description": {
+      "translate": "advancements.matterrebirth.crystal.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "parent": "matterrebirth:scan",
+  "criteria": {
+    "crystal": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "item": "matterrebirth:resonant_crystal"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -6,6 +6,7 @@ import dlx.matterrebirth.chunk.ReplicatorRegistry;
 import dlx.matterrebirth.init.MRConfig;
 import dlx.matterrebirth.init.MRContent;
 import dlx.matterrebirth.inventory.MRGuiHandler;
+import dlx.matterrebirth.mind.MRAdvancements;
 import dlx.matterrebirth.tile.TileReplicator;
 import dlx.matterrebirth.tile.TileReplicatorUpper;
 import ic2.api.tile.IWrenchable;
@@ -155,6 +156,7 @@ public class BlockReplicator extends Block implements IWrenchable {
             if (placer instanceof EntityPlayer) {
                 ((TileReplicator) te).setOwner((EntityPlayer) placer);
                 registry.add(placer.getUniqueID(), world.provider.getDimension(), lower);
+                MRAdvancements.grant((EntityPlayer) placer, MRAdvancements.CRADLE);
             }
         }
         world.playSound(null, lower.up(), SoundEvents.BLOCK_PISTON_EXTEND, SoundCategory.BLOCKS, 0.6F, 1.4F);

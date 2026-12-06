@@ -7,6 +7,7 @@ import dlx.matterrebirth.init.MRContent;
 import dlx.matterrebirth.item.ItemBloodSample;
 import dlx.matterrebirth.item.NeuroLink;
 import dlx.matterrebirth.mind.CloneWatch;
+import dlx.matterrebirth.mind.MRAdvancements;
 import dlx.matterrebirth.mind.OwnerNames;
 import dlx.matterrebirth.network.CloneAlertMessage;
 import dlx.matterrebirth.network.CloneListMessage;
@@ -201,6 +202,7 @@ public final class HudTest {
         MRConfig.CLIENT.alertPosition = MRConfig.AlertPosition.TOP_CENTER;
         MRConfig.CLIENT.alertSeconds = 2; // короче прогон: карточка живёт 0,5 + 0,25 + 2 + 0,25 с
         CloneAlerts.clear();
+        MRAdvancements.debugMute = true; // машина, шлем и клон теста — не достижения игрока
         lastActionBar = "";
         checks = failed = shotNo = 0;
         steps = plan();
@@ -298,6 +300,28 @@ public final class HudTest {
             }
             if (t > timeoutMs) {
                 fail(name + ": timeout " + timeoutMs + " ms");
+                return true;
+            }
+            return false;
+        });
+    }
+
+    /**
+     * Проверка места стопки уведомлений рядом с подсказкой Hwyla. Подсказка зависит от того, что под прицелом (мимо
+     * прошёл моб — подсказка сменилась или пропала), и стопка за ней плавно переезжает; поэтому до 1 с ждём, пока
+     * стопка доедет, и пишем в журнал, если ждать пришлось.
+     */
+    private static Step settled(String name, BooleanSupplier c) {
+        return new Step("check " + name, t -> {
+            if (c.getAsBoolean()) {
+                checks++;
+                log("PASS " + name + (t > 0 ? " (stack settled after " + t + " ms: Hwyla tooltip changed)" : "")
+                        + " [" + HelmetHud.debugState() + ", " + CloneAlerts.debugState() + "]");
+                return true;
+            }
+            if (t > 1000) {
+                checks++;
+                fail(name);
                 return true;
             }
             return false;
@@ -510,28 +534,28 @@ public final class HudTest {
         s.add(pause(150));
         s.add(shot("alert_card", "full"));
         minecraftShot(s, "mc_alert_card", "full");
-        s.add(check("alert top level with the HUD column, clear of it", () -> {
+        s.add(settled("alert top level with the HUD column, clear of it", () -> {
             float[] r = CloneAlerts.stackRect, col = HelmetHud.columnRect;
             return r != null && col != null && topAt(r, HelmetHud.MARGIN) && r[0] >= col[0] + col[2];
         }));
-        s.add(check("alert clear of the Hwyla tooltip", HudTest::clearOfTooltip));
+        s.add(settled("alert clear of the Hwyla tooltip", HudTest::clearOfTooltip));
         s.add(until("alert gone", () -> CloneAlerts.shown() == 0, 4500));
         s.add(alert("three kinds + one queued", CloneWatch.HEALTH, CloneWatch.DEAD, CloneWatch.LINK_LOST, CloneWatch.ROLLBACK));
         s.add(check("3 shown, 1 queued", () -> CloneAlerts.shown() == 3 && CloneAlerts.queued() == 1));
         s.add(pause(900));
         s.add(shot("alert_stack3", "full"));
         minecraftShot(s, "mc_alert_stack3", "full");
-        s.add(check("stack of 3 clear of the Hwyla tooltip", HudTest::clearOfTooltip));
+        s.add(settled("stack of 3 clear of the Hwyla tooltip", HudTest::clearOfTooltip));
         s.add(alertPlace(MRConfig.AlertPosition.TOP_LEFT));
         s.add(alert("top left", CloneWatch.DEAD));
         s.add(until("alert card in", CloneAlerts::lastIn, 1500));
         s.add(pause(100));
         s.add(shot("alert_top_left", "full"));
-        s.add(check("top left: beside the column, same top", () -> {
+        s.add(settled("top left: beside the column, same top", () -> {
             float[] r = CloneAlerts.stackRect, col = HelmetHud.columnRect;
             return r != null && col != null && near(r[0], col[0] + col[2] + 4) && topAt(r, col[1]);
         }));
-        s.add(check("top left: clear of the Hwyla tooltip", HudTest::clearOfTooltip));
+        s.add(settled("top left: clear of the Hwyla tooltip", HudTest::clearOfTooltip));
         s.add(alertPlace(MRConfig.AlertPosition.TOP_RIGHT));
         s.add(alert("top right", CloneWatch.LINK_LOST));
         s.add(until("alert card in", CloneAlerts::lastIn, 1500));
@@ -611,7 +635,7 @@ public final class HudTest {
         s.add(pause(300));
         s.add(check("alert without strip: card in after 300 ms", CloneAlerts::lastIn));
         s.add(shot("alert_hud_off", "full"));
-        s.add(check("HUD off: alert clear of the Hwyla tooltip", HudTest::clearOfTooltip));
+        s.add(settled("HUD off: alert clear of the Hwyla tooltip", HudTest::clearOfTooltip));
         s.add(act("alerts cleared", CloneAlerts::clear));
         s.add(press("hold", 1200));
         // шаг 4г: HUD выключен — на место брони вылетает одна строка и заливается
@@ -698,7 +722,7 @@ public final class HudTest {
             s.add(until("alert card in", CloneAlerts::lastIn, 1500));
             s.add(pause(150));
             s.add(shot("hud_scale" + hs, "full"));
-            s.add(check("HUD scale " + hs + ": alert beside the column, same top", () -> {
+            s.add(settled("HUD scale " + hs + ": alert beside the column, same top", () -> {
                 float[] r = CloneAlerts.stackRect, col = HelmetHud.columnRect;
                 return r != null && col != null && topAt(r, HelmetHud.MARGIN) && r[0] >= col[0] + col[2];
             }));
@@ -740,7 +764,7 @@ public final class HudTest {
         s.add(until("alert card in", CloneAlerts::lastIn, 1500));
         s.add(pause(100));
         s.add(shot("separate_alert_top_left", "full"));
-        s.add(check("separate, top left: beside the IC2 HUD and the strip", () -> {
+        s.add(settled("separate, top left: beside the IC2 HUD and the strip", () -> {
             float[] r = CloneAlerts.stackRect, ic2 = Ic2HudBounds.rect(), st = HelmetHud.stripRect;
             return r != null && ic2 != null && st != null && near(r[0], Math.max(ic2[0] + ic2[2], st[0] + st[2]) + 4)
                     && topAt(r, HelmetHud.MARGIN) && clearOfTooltip();
@@ -1611,6 +1635,7 @@ public final class HudTest {
             CloneListMessage.Entry e = machineEntry();
             return e != null && e.stage >= TileReplicator.STAGES && e.status == TileReplicator.Status.READY.ordinal();
         }, 5000));
+        advancements(s); // готовый клон своей крови — для «Двойника»
         s.add(pause(1500));
         s.add(act("alerts cleared, power off (server)", () -> {
             CloneAlerts.clear();
@@ -1685,6 +1710,273 @@ public final class HudTest {
      * сама заменяет сохранённый ник текущим и шлёт клиентам; образец со старым ником в подсказке показывает текущий;
      * незнакомый UUID — сохранённый ник; ник, присланный сервером, клиент показывает, когда владельца нет в сети.
      */
+
+    // --- достижения (PLAN стр. 88, Антон 06.12) ---
+
+    /** Какие из 12 были у игрока до проверки (null — проверка не начиналась или уже вернула всё). */
+    private static java.util.Set<String> advHad;
+    private static Boolean advAnnounce;
+    private static volatile boolean advDone;
+    private static volatile boolean advFlag;
+    private static volatile String advTree;
+    private static volatile boolean advTreeOk;
+    private static volatile int advReady;
+    private static volatile String advGot;
+
+    /** Ожидаемое дерево: ключ → родитель, рамка (раскадровка achievements-storyboard.html). */
+    private static final String[][] ADV_TREE = {
+            {"root", null, "TASK"}, {"blood", "root", "TASK"}, {"scan", "blood", "TASK"}, {"crystal", "scan", "TASK"},
+            {"cradle", "crystal", "TASK"}, {"twin", "cradle", "GOAL"}, {"sync", "twin", "TASK"},
+            {"rebirth", "sync", "GOAL"}, {"quantum", "rebirth", "GOAL"}, {"anchor", "rebirth", "CHALLENGE"},
+            {"hardcore", "rebirth", "CHALLENGE"}, {"backup", "twin", "TASK"}};
+
+    /**
+     * Достижения: дерево и значки на сервере, выдача из событий мода (готовый клон, перенос, шлем на голову), вкладка
+     * в окне достижений (снимок). Прогресс игрока до проверки запоминается и в конце возвращается как был; сообщения
+     * в чат на время проверки выключены, всплывашки убираются.
+     */
+    private static void advancements(List<Step> s) {
+        s.add(act("advancements: progress noted, chat announcements off, test grants on (server)", () -> {
+            advDone = false;
+            server(p -> {
+                java.util.Set<String> had = new java.util.HashSet<>();
+                for (String k : MRAdvancements.ALL) {
+                    if (MRAdvancements.has(p, k)) {
+                        had.add(k);
+                    }
+                }
+                advHad = had;
+                net.minecraft.world.GameRules rules = p.world.getGameRules();
+                advAnnounce = rules.getBoolean("announceAdvancements");
+                rules.setOrCreateGameRule("announceAdvancements", "false");
+                advTree = advTree(p);
+                MRAdvancements.debugMute = false;
+                for (String k : MRAdvancements.ALL) {
+                    MRAdvancements.revoke(p, k);
+                }
+                advReady = MRAdvancements.readyClones(p.getUniqueID());
+                MRAdvancements.cloneReady(p.getUniqueID());
+                MRAdvancements.transferred(p, true, true);
+                advGot = advGot(p);
+                advHead = p.getItemStackFromSlot(EntityEquipmentSlot.HEAD).copy(); // свой режим HUD у шлема в NBT
+                p.setItemStackToSlot(EntityEquipmentSlot.HEAD, ItemStack.EMPTY); // «На связи» — через смену шлема
+                advDone = true;
+            });
+        }));
+        s.add(until("advancements: server part done", () -> advDone, 3000));
+        s.add(check("advancements: 12 in one chain (syringe ... transfer, three transfer challenges, 'Plan B' after 'Double'), "
+                + "frames and item icons as in the storyboard, only 'Hardcore' hidden, background found", () -> {
+            log("advancements tree: " + advTree);
+            boolean bg = false;
+            try {
+                Minecraft.getMinecraft().getResourceManager().getResource(new net.minecraft.util.ResourceLocation(
+                        MatterRebirth.MOD_ID, "textures/gui/advancements/backgrounds/replicator.png"));
+                bg = true;
+            } catch (java.io.IOException e) {
+                log("advancements: background not found: " + e);
+            }
+            return advTreeOk && bg;
+        }));
+        s.add(check("advancements: title and description of all 12 in ru and en", () -> {
+            java.util.Set<String> ru = langKeys("ru_ru"), en = langKeys("en_us");
+            List<String> missing = new ArrayList<>();
+            for (String k : MRAdvancements.ALL) {
+                for (String part : new String[]{"title", "description"}) {
+                    String key = "advancements.matterrebirth." + k + "." + part;
+                    if (!ru.contains(key)) {
+                        missing.add("ru " + key);
+                    }
+                    if (!en.contains(key)) {
+                        missing.add("en " + key);
+                    }
+                }
+            }
+            log("advancements: missing texts " + missing);
+            return missing.isEmpty();
+        }));
+        s.add(check("advancements: a ready clone of your blood gives 'Double', one clone is not 'Plan B'; a transfer gives "
+                + "'Not Today', with the quantum neuro helmet 'Quantum Mind', into another dimension 'Across Dimensions', "
+                + "'Hardcore' only in a Hardcore world", () -> {
+            boolean hardcore = Minecraft.getMinecraft().world.getWorldInfo().isHardcoreModeEnabled();
+            log("advancements: ready clones " + advReady + ", granted " + advGot + ", hardcore world " + hardcore);
+            String want = "twin rebirth quantum anchor" + (hardcore ? " hardcore" : "");
+            return advReady == 1 && want.equals(advGot);
+        }));
+        s.add(pause(300)); // тик с пустой головой: игра сравнивает снаряжение раз в тик
+        s.add(act("the same neuro helmet back on the head (server)", () -> server(p -> p.setItemStackToSlot(EntityEquipmentSlot.HEAD,
+                advHead.isEmpty() ? helmet(true) : advHead))));
+        s.add(until("advancements: putting on the neuro helmet gives 'Linked'", () -> {
+            server(p -> advFlag = MRAdvancements.has(p, MRAdvancements.SYNC));
+            return advFlag;
+        }, 3000));
+        s.add(act("all 12 for the tab picture (server)", () -> server(p -> {
+            for (String k : MRAdvancements.ALL) {
+                MRAdvancements.grant(p, k);
+            }
+        })));
+        s.add(pause(700));
+        s.add(act("advancements screen, Matter Rebirth tab", () -> {
+            Minecraft mc = Minecraft.getMinecraft();
+            net.minecraft.client.multiplayer.ClientAdvancementManager m = mc.player.connection.getAdvancementManager();
+            mc.displayGuiScreen(new net.minecraft.client.gui.advancements.GuiScreenAdvancements(m));
+            net.minecraft.advancements.Advancement root = m.getAdvancementList().getAdvancement(MRAdvancements.id("root"));
+            if (root != null) {
+                m.setSelectedTab(root, true);
+            }
+        }));
+        s.add(pause(500));
+        s.add(check("advancements screen: the client has all 12 with translated titles, our tab is open", () -> {
+            Minecraft mc = Minecraft.getMinecraft();
+            net.minecraft.advancements.AdvancementList list = mc.player.connection.getAdvancementManager().getAdvancementList();
+            List<String> bad = new ArrayList<>();
+            for (String k : MRAdvancements.ALL) {
+                net.minecraft.advancements.Advancement a = list.getAdvancement(MRAdvancements.id(k));
+                String title = a == null || a.getDisplay() == null ? null : a.getDisplay().getTitle().getUnformattedText();
+                if (title == null || title.startsWith("advancements.")) {
+                    bad.add(k + "=" + title);
+                }
+            }
+            log("advancements screen: " + mc.currentScreen + ", untranslated or missing " + bad);
+            mc.getToastGui().clear();
+            return bad.isEmpty() && mc.currentScreen instanceof net.minecraft.client.gui.advancements.GuiScreenAdvancements;
+        }));
+        s.add(pause(100));
+        s.add(shot("advancements_tab", "full"));
+        s.add(act("advancements screen closed, progress as before the test (server)", () -> {
+            Minecraft.getMinecraft().displayGuiScreen(null);
+            restoreAdvancements();
+        }));
+        s.add(pause(700));
+        s.add(act("toasts cleared", () -> Minecraft.getMinecraft().getToastGui().clear()));
+        s.add(until("advancements: progress as before the test", () -> {
+            server(p -> advFlag = advHad == null && advGot(p).equals(advExpect));
+            return advFlag;
+        }, 3000));
+    }
+
+    /** Шлем с головы на время проверки «На связи» — возвращается он же (в нём режим HUD). */
+    private static volatile ItemStack advHead = ItemStack.EMPTY;
+
+    /** Что должно быть получено после возврата (как до проверки), по порядку ALL. */
+    private static volatile String advExpect = "";
+
+    /** Вернуть игроку прогресс, как до проверки, и правило чата (сервер); проверка не начиналась — ничего. */
+    private static void restoreAdvancements() {
+        java.util.Set<String> had = advHad;
+        Boolean announce = advAnnounce;
+        if (had == null) {
+            return;
+        }
+        StringBuilder expect = new StringBuilder();
+        for (String k : MRAdvancements.ALL) {
+            if (had.contains(k)) {
+                expect.append(expect.length() > 0 ? " " : "").append(k);
+            }
+        }
+        advExpect = expect.toString();
+        server(p -> {
+            MRAdvancements.debugMute = false;
+            for (String k : MRAdvancements.ALL) {
+                if (had.contains(k)) {
+                    MRAdvancements.grant(p, k);
+                } else {
+                    MRAdvancements.revoke(p, k);
+                }
+            }
+            MRAdvancements.debugMute = steps != null;
+            if (announce != null) {
+                p.world.getGameRules().setOrCreateGameRule("announceAdvancements", String.valueOf(announce));
+            }
+            log("advancements restored: had " + had + ", now " + advGot(p));
+            advHad = null;
+            advAnnounce = null;
+        });
+    }
+
+    /** Полученные из 12, через пробел, по порядку ALL. */
+    private static String advGot(EntityPlayerMP p) {
+        StringBuilder b = new StringBuilder();
+        for (String k : MRAdvancements.ALL) {
+            if (MRAdvancements.has(p, k)) {
+                b.append(b.length() > 0 ? " " : "").append(k);
+            }
+        }
+        return b.toString();
+    }
+
+    /** Сверка дерева достижений на сервере с ADV_TREE; итог — в advTreeOk, отчёт — строкой. */
+    private static String advTree(EntityPlayerMP p) {
+        net.minecraft.advancements.AdvancementManager mgr = p.getServer().getAdvancementManager();
+        List<String> bad = new ArrayList<>();
+        StringBuilder b = new StringBuilder();
+        for (String[] row : ADV_TREE) {
+            net.minecraft.advancements.Advancement a = mgr.getAdvancement(MRAdvancements.id(row[0]));
+            if (a == null || a.getDisplay() == null) {
+                bad.add(row[0] + " missing");
+                continue;
+            }
+            net.minecraft.advancements.DisplayInfo d = a.getDisplay();
+            String parent = a.getParent() == null ? null : a.getParent().getId().getPath();
+            ItemStack icon = d.getIcon();
+            b.append(row[0]).append('<').append(parent).append(' ').append(d.getFrame()).append(d.isHidden() ? " hidden" : "")
+                    .append(' ').append(icon.getItem().getRegistryName()).append(':').append(icon.getMetadata()).append("; ");
+            if (!java.util.Objects.equals(parent, row[1])) {
+                bad.add(row[0] + " parent " + parent);
+            }
+            if (!d.getFrame().name().equals(row[2])) {
+                bad.add(row[0] + " frame " + d.getFrame());
+            }
+            if (d.isHidden() != "hardcore".equals(row[0])) {
+                bad.add(row[0] + " hidden " + d.isHidden());
+            }
+            if (!advIcon(row[0], icon)) {
+                bad.add(row[0] + " icon " + icon);
+            }
+            if (row[1] == null && d.getBackground() == null) {
+                bad.add("root without background");
+            }
+            if (("root".equals(row[0]) || "crystal".equals(row[0])) != a.getCriteria().values().stream()
+                    .anyMatch(c -> c.getCriterionInstance().getId().getPath().equals("inventory_changed"))) {
+                bad.add(row[0] + " criteria " + a.getCriteria().keySet());
+            }
+        }
+        advTreeOk = bad.isEmpty();
+        return b + "problems " + bad;
+    }
+
+    private static boolean advIcon(String key, ItemStack icon) {
+        switch (key) {
+            case "root":
+                return icon.getItem() == MRContent.vacuumSyringe;
+            case "blood":
+                return icon.getItem() == MRContent.bloodSample;
+            case "scan":
+                return ItemStack.areItemsEqual(icon, IC2Items.getItem("te", "scanner"));
+            case "crystal":
+                return icon.getItem() == MRContent.resonantCrystal;
+            case "cradle":
+                return icon.getItem() == net.minecraft.item.Item.getItemFromBlock(MRContent.replicatorCasing);
+            case "twin": {
+                net.minecraftforge.fluids.FluidStack f = net.minecraftforge.fluids.FluidUtil.getFluidContained(icon);
+                return f != null && f.getFluid() != null && "ic2uu_matter".equals(f.getFluid().getName());
+            }
+            case "sync":
+                return icon.getItem() == MRContent.neuroSynchronizer;
+            case "rebirth":
+                return icon.getItem() == net.minecraft.init.Items.SKULL && icon.getMetadata() == 3;
+            case "quantum":
+                return NeuroLink.isNeuroHelmet(icon);
+            case "anchor":
+                return icon.getItem() == MRContent.dimensionalAnchor;
+            case "hardcore":
+                return icon.getItem() == net.minecraft.init.Items.SKULL && icon.getMetadata() == 1;
+            case "backup":
+                return ItemStack.areItemsEqual(icon, IC2Items.getItem("te", "pattern_storage"));
+            default:
+                return false;
+        }
+    }
+
     /**
      * Страницы HEI (PLAN стр. 87, раскадровки jei-storyboard*.html): кнопка «i» в окне настоящей машины открывает раздел
      * «Репликатор клонов» на второй странице (выращивание; первая — сборка машины); на страницах числа сервера, ничего
@@ -2195,6 +2487,8 @@ public final class HudTest {
         NeuroScreen.testInfo = false;
         tracked = null;
         removeMachine(); // прогон остановили посреди сцены настоящей машины
+        restoreAdvancements(); // и посреди проверки достижений — тоже
+        MRAdvancements.debugMute = false;
         if (mc.currentScreen instanceof net.minecraft.client.gui.GuiIngameMenu) {
             mc.displayGuiScreen(null);
         }

@@ -1,0 +1,24 @@
+{
+  "display": {
+    "icon": {
+      "item": "ic2:fluid_cell",
+      "nbt": "{Fluid:{FluidName:\"ic2uu_matter\",Amount:1000}}"
+    },
+    "title": {
+      "translate": "advancements.matterrebirth.twin.title"
+    },
+    "description": {
+      "translate": "advancements.matterrebirth.twin.description"
+    },
+    "frame": "goal",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "parent": "matterrebirth:cradle",
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  }
+}

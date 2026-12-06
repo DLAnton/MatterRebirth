@@ -9,6 +9,7 @@ import dlx.matterrebirth.init.MRContent;
 import dlx.matterrebirth.inventory.ReplicatorAutomation;
 import dlx.matterrebirth.inventory.ReplicatorInventory;
 import dlx.matterrebirth.item.ItemBloodSample;
+import dlx.matterrebirth.mind.MRAdvancements;
 import dlx.matterrebirth.mind.OwnerNames;
 import dlx.matterrebirth.uu.BloodPatterns;
 import ic2.api.item.ElectricItem;
@@ -1119,6 +1120,7 @@ public class TileReplicator extends TileEntity implements ITickable {
                     status = Status.READY;
                     health = MAX_HEALTH;
                     lifeUu = 0;
+                    MRAdvancements.cloneReady(getPatternOwner());
                 }
                 break;
             case "pause":
@@ -1590,6 +1592,9 @@ public class TileReplicator extends TileEntity implements ITickable {
             }
             debug(stage >= STAGES ? "clone ready" : "stage " + stage + " grown, next stage " + (stage + 1));
             sync(); // новая стадия на клиент (окно, позже модель)
+            if (stage >= STAGES) {
+                MRAdvancements.cloneReady(getPatternOwner()); // «Двойник», «Запасной план»
+            }
         } else {
             markSaveDirty();
         }
@@ -2191,6 +2196,8 @@ public class TileReplicator extends TileEntity implements ITickable {
             // начинается кнопкой «начать рост» (замечание Антона 07.11: иначе стадия стартовала сразу и стрелки блокировались)
             paused = true;
             sync();
+            // шаблон из хранилища — значит, кровь записана сканером (и в мирах, где это было до достижений)
+            MRAdvancements.grantOnline(ItemBloodSample.getOwnerId(chosen), MRAdvancements.SCAN);
         }
     }
 

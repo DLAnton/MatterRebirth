@@ -1,0 +1,23 @@
+{
+  "display": {
+    "icon": {
+      "item": "matterrebirth:dimensional_anchor"
+    },
+    "title": {
+      "translate": "advancements.matterrebirth.anchor.title"
+    },
+    "description": {
+      "translate": "advancements.matterrebirth.anchor.description"
+    },
+    "frame": "challenge",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "parent": "matterrebirth:rebirth",
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  }
+}
