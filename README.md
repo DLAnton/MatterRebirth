@@ -26,14 +26,24 @@ you open your eyes inside it, a little dizzy, and step out to take your things b
 
 ![Items: Vacuum Syringe, Blood Sample, Resonant Mixture, Resonant Crystal, Neurosynchronizer, Quantum Neural Helmet, Interdimensional Anchor](docs/images/items.gif)
 
-> **Work in progress.** The mod is not released yet and there is no download. A Wiki with every detail
-> of the machine, rebirth and settings will come with the release.
+> **Work in progress.** The mod is not released yet and there is no download.
+
+## Documentation
+
+Everything about the machine, rebirth and settings is in the **[Wiki](https://github.com/DLAnton/MatterRebirth/wiki)**:
+
+* [Clone Replicator](https://github.com/DLAnton/MatterRebirth/wiki/Clone-Replicator): getting started, growth stages, upkeep, slots and protection
+* [Death and rebirth](https://github.com/DLAnton/MatterRebirth/wiki/Death-and-Rebirth): what happens when you die
+* [Neural Link](https://github.com/DLAnton/MatterRebirth/wiki/Neural-Link): headset and helmet, alerts, the helmet HUD and the full-screen Neural Link
+* [Advancements](https://github.com/DLAnton/MatterRebirth/wiki/Advancements): a tab of its own, 12 advancements
+* [Configuration](https://github.com/DLAnton/MatterRebirth/wiki/Configuration): every config option
+* [Compatibility](https://github.com/DLAnton/MatterRebirth/wiki/Compatibility): required and optional mods
 
 ## Requirements
 
 IndustrialCraft 2 Experimental 2.8.222-ex112 or newer on Forge 1.12.2 with MixinBooter (Cleanroom already has it).
 **Tested on Cleanroom** 0.6.13, also together with Actinium.
-Works with JEI / HEI, CoFH Core (Soulbound items) and Hwyla.
+Works with JEI / HEI, CoFH Core (Soulbound items) and Hwyla. The full list is on the [Compatibility](https://github.com/DLAnton/MatterRebirth/wiki/Compatibility) page.
 
 ## Building
 
