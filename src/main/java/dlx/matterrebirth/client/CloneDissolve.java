@@ -86,6 +86,10 @@ public final class CloneDissolve {
     }
 
     private static final Map<String, Mesh> MESHES = new HashMap<>();
+    /** TODO(релиз): для /mrtest dissolve — сколько раз собирались сетки, худший кадр распада (без кадров сборки), нс. */
+    static int dbgBuilt;
+    static long dbgWorstNs, dbgFrames, dbgSumNs;
+    private static boolean builtThisFrame;
     private static final long REBUILD_MS = 5000;
 
     /** Освободить всё (перезагрузка ресурсов). */
@@ -144,6 +148,8 @@ public final class CloneDissolve {
             }
         }
         m = build(px, size[0], size[1], slim);
+        dbgBuilt++;
+        builtThisFrame = true;
         m.built = now;
         m.pixels = px != null;
         MESHES.put(key, m);
@@ -354,6 +360,9 @@ public final class CloneDissolve {
         final List<Dust> dust = new ArrayList<>();
         long dustNs;
         int spawned;
+        /** Для /mrtest: когда последний раз рисовалось тело вокселями (мс), время распада в этом кадре (нс). */
+        long lastDrawMs;
+        long frameNs;
     }
 
     private static final Map<TileReplicator, State> STATES = new WeakHashMap<>();
@@ -380,6 +389,7 @@ public final class CloneDissolve {
         if (skin == null) {
             return false;
         }
+        long t0 = System.nanoTime();
         Mesh m = mesh(skin, slim);
         State s = state(te);
         if (s.dead != dead || s.mesh != m) {
@@ -482,6 +492,10 @@ public final class CloneDissolve {
             OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
         }
         GlStateManager.color(1, 1, 1, 1);
+        if (!shadow) {
+            s.lastDrawMs = System.currentTimeMillis();
+        }
+        s.frameNs += System.nanoTime() - t0;
         if (RenderDebug.on()) {
             RenderDebug.state(te, "dissolve", (dead ? "decay" : "skin rollback") + " voxels: front " + (int) (f * 100) + "%, glow keys "
                     + (ke - kf) + ", rate " + String.format("%.4f/s", s.rate) + ", dust in air " + s.dust.size() + ", spawned " + s.spawned);
@@ -601,9 +615,11 @@ public final class CloneDissolve {
         if (s == null || s.dust.isEmpty() || shadow) {
             if (s != null) {
                 s.dustNs = System.nanoTime();
+                frameDone(s);
             }
             return;
         }
+        long t0 = System.nanoTime();
         long now = System.nanoTime();
         float dt = s.dustNs == 0 ? 0 : Math.min(0.1F, (now - s.dustNs) / 1e9F);
         s.dustNs = now;
@@ -661,6 +677,49 @@ public final class CloneDissolve {
         GlStateManager.enableLighting();
         GlStateManager.enableTexture2D();
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
+        s.frameNs += System.nanoTime() - t0;
+        frameDone(s);
+    }
+
+    /** Итог кадра распада для /mrtest: худший и средний (кадры со сборкой сеток не в счёт). */
+    private static void frameDone(State s) {
+        if (s.frameNs > 0 && !shadow) {
+            if (!builtThisFrame) {
+                dbgWorstNs = Math.max(dbgWorstNs, s.frameNs);
+                dbgSumNs += s.frameNs;
+                dbgFrames++;
+            }
+        }
+        s.frameNs = 0;
+        builtThisFrame = false;
+    }
+
+    /** Для /mrtest: пыли в воздухе, всего оторвалось вокселей, когда последний раз рисовалось тело вокселями (мс, 0 — никогда). */
+    static int debugDust(TileReplicator te) {
+        State s = STATES.get(te);
+        return s == null ? 0 : s.dust.size();
+    }
+
+    static int debugSpawned(TileReplicator te) {
+        State s = STATES.get(te);
+        return s == null ? 0 : s.spawned;
+    }
+
+    static long debugLastDraw(TileReplicator te) {
+        State s = STATES.get(te);
+        return s == null ? 0 : s.lastDrawMs;
+    }
+
+    /** Для /mrtest: сумма возрастов пыли в воздухе (на паузе игры не меняется). */
+    static double debugAgeSum(TileReplicator te) {
+        State s = STATES.get(te);
+        double a = 0;
+        if (s != null) {
+            for (Dust d : s.dust) {
+                a += d.age;
+            }
+        }
+        return a;
     }
 
     private static float[] mixWhite(int rgb, float k) {
