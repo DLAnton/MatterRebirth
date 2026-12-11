@@ -216,12 +216,6 @@ public class MRConfig {
         @Config.Comment("DEBUG, will be removed before release: replicator runs this many of its own ticks per game tick (growth, keeping, rollback). 1 = normal.")
         @Config.RangeInt(min = 1, max = 100)
         public int debugReplicatorSpeed = 1;
-
-        // TODO(релиз): ОТЛАДКА — убрать перед выпуском (просьба Антона 21.11: на время проверок клона). Стекло и UU камеры не рисуются
-        @Config.Name("debugClearGlass")
-        @Config.LangKey("matterrebirth.config.debug.debugClearGlass")
-        @Config.Comment("DEBUG, will be removed before release: the clone replicator chamber is drawn without glass and UU-matter, so the clone is seen clearly.")
-        public boolean debugClearGlass = false;
     }
 
     /**
@@ -343,7 +337,7 @@ public class MRConfig {
             }
             // перенесённые настройки: значение игрока — на новое место (05.12: отладка — в свою группу)
             String[][] moved = {{"general", "debugLog", "debug"}, {"general", "debugReplicatorSpeed", "debug"},
-                    {"client", "debugClearGlass", "debug"}, {"general", "bloodSampleUu", "balance"},
+                    {"general", "bloodSampleUu", "balance"},
                     {"client", "ringGlow", "performance"},
                     {"general", "maxReplicatorsPerPlayer", "balance"}};
             java.util.List<String> kept = new java.util.ArrayList<>();

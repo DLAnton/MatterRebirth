@@ -3,7 +3,6 @@ package dlx.matterrebirth.client;
 import dlx.matterrebirth.MatterRebirth;
 import dlx.matterrebirth.block.BlockReplicator;
 import dlx.matterrebirth.tile.TileReplicator;
-import dlx.matterrebirth.init.MRConfig;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.block.model.IBakedModel;
@@ -21,7 +20,6 @@ import java.util.List;
  * Модель репликатора по слоям отрисовки (этап 5а). Непрозрачный слой — корпус. Полупрозрачный слой (как ванильное
  * цветное стекло, так его понимают и шейдеры) — стекло (текстура replicator_glass). С 5н-6 (Антон 06.12) жидкой UU в
  * камере нет: колба — одно стекло. Вне отрисовки чанка (трещины слома) слоя нет — отдаются корпус и стекло.
- * Отладка (TODO(релиз), Антон 21.11): с настройкой debugClearGlass стекла нет совсем — клона видно без колбы.
  * 5и: стекло — одна грань на сторону в модели нижней части, на всю высоту камеры (5..28,5), и при развёртывании тоже
  * (стоит с самого начала, Антон 29.11). Пока машина закрыта (DEPLOY), нет граней поясов, где
  * ходят крышки пазов: у верхней части — лицевая грань плиты крышки (y 14..16), у нижней — боковые грани основания
@@ -38,16 +36,12 @@ public class ReplicatorBakedModel extends BakedModelWrapper<IBakedModel> {
         List<BakedQuad> all = originalModel.getQuads(state, side, rand);
         BlockRenderLayer layer = MinecraftForgeClient.getRenderLayer();
         boolean translucent = layer == BlockRenderLayer.TRANSLUCENT;
-        boolean clear = MRConfig.DEBUG.debugClearGlass; // TODO(релиз): отладка, убрать
         boolean deploy = state != null && state.getPropertyKeys().contains(BlockReplicator.DEPLOY) && state.getValue(BlockReplicator.DEPLOY);
         if (state != null && !deploy && state.getPropertyKeys().contains(BlockReplicator.DEPLOY)) {
             TileReplicator.openModelBuilds++; // 5и: чанк с обычной моделью собран (смена фазы развёртывания)
         }
         List<BakedQuad> out = new ArrayList<>(all.size());
         for (BakedQuad quad : all) {
-            if (clear && isGlass(quad)) {
-                continue;
-            }
             if (deploy && isCoverBand(state, quad)) {
                 continue;
             }
