@@ -533,7 +533,7 @@ public final class TestRun {
         return s / 60 + ":" + String.format("%02d", s % 60);
     }
 
-    /** Полоска прогресса вверху экрана, пока идёт прогон. */
+    /** Полоска прогресса в правом нижнем углу экрана, пока идёт прогон. */
     @SubscribeEvent
     public static void onOverlay(RenderGameOverlayEvent.Post event) {
         if (event.getType() != RenderGameOverlayEvent.ElementType.ALL || steps == null) {
@@ -546,7 +546,9 @@ public final class TestRun {
         String head = "mrtest " + Math.min(index + 1, steps.size()) + "/" + steps.size() + "  " + (int) (pr * 100) + "%  " + time(el)
                 + (pr > 0.05F ? "  ~" + time((long) (el * (1 - pr) / pr)) + " left" : "");
         String name = index < steps.size() ? (holding ? "" : "waiting: ") + steps.get(index).name : "";
-        int w = 182, x = (event.getResolution().getScaledWidth() - w) / 2, y = 4;
+        // правый нижний угол (Антон 12.12): вверху по центру полоска закрывала машину
+        int w = Math.max(182, font.getStringWidth(head) + 2);
+        int x = event.getResolution().getScaledWidth() - w - 8, y = event.getResolution().getScaledHeight() - 28 - 6;
         Gui.drawRect(x - 3, y - 2, x + w + 3, y + 28, 0x90000000);
         font.drawStringWithShadow(head, x + (w - font.getStringWidth(head)) / 2F, y, 0xFFFFFF);
         Gui.drawRect(x, y + 11, x + w, y + 16, 0xFF404040);
