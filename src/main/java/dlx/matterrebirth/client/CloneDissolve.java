@@ -35,7 +35,8 @@ import java.util.WeakHashMap;
  * Кожа — 4 вокселя на тексель скина (оба слоя; прозрачные тексели второго слоя пропускаются), каждый на своём месте
  * поверхности, вровень с ней внутрь. У погибшего под кожей — решётка вокселей по пикселю модели (тело уходит объёмом).
  * Ключ вокселя (RevealMesh) — доля стадии (или остаток распада), при которой он уходит: высота с объёмным шумом ±RELIEF.
- * Сетки собираются раз на скин (по картинке скина: какие тексели непрозрачны), держатся до перезагрузки ресурсов.
+ * Сетки собираются раз на скин (по картинке скина: какие тексели непрозрачны), держатся до перезагрузки ресурсов;
+ * 5н-1+: считаются в фоновом потоке и грузятся в списки OpenGL порциями, до готовности тело рисуется ровным срезом.
  * Пыль считается на клиенте в координатах модели машины (1/16 блока, лицо — z = 0) по реальному времени, без пакетов.
  * Настройка «Производительность → Распад вокселями» (cloneDissolve); дальше detailDistance — как раньше, ровным срезом.
  */
@@ -83,23 +84,74 @@ public final class CloneDissolve {
         long built;
         /** Картинка скина была прочитана (иначе — все тексели второго слоя; пересобрать, когда скин загрузится). */
         boolean pixels;
+        /** Расчёт не удался: пустая сетка, тело рисуется ровным срезом (повтор через REBUILD_MS). */
+        boolean failed;
+        /** Кусочки по частям, пока списки OpenGL загружаются порциями (потом null). */
+        RevealMesh.Builder[] bs;
+        /** Расчёт в фоне, нс. */
+        long cpuNs;
+    }
+
+    /**
+     * 5н-1+ (Антон 09.12): сетка, которая считается в фоне (воксели и кусочки, без OpenGL — поток CloneRenderer.PRE) и
+     * затем загружается в списки OpenGL порциями по ~2 мс за кадр. Раньше всё собиралось одним кадром (64–75 мс).
+     */
+    private static final class Work {
+        java.util.concurrent.Future<Mesh> fu;
+        /** Посчитанная сетка (списки ещё грузятся); null — расчёт идёт. */
+        Mesh mesh;
+        boolean pixels;
+        long startNs;
     }
 
     private static final Map<String, Mesh> MESHES = new HashMap<>();
-    /** TODO(релиз): для /mrtest dissolve — сколько раз собирались сетки, худший кадр распада (без кадров сборки), нс. */
-    static int dbgBuilt;
-    static long dbgWorstNs, dbgFrames, dbgSumNs;
-    private static boolean builtThisFrame;
+    /** Сетки в работе по ключу скина (только поток отрисовки). */
+    private static final Map<String, Work> WORK = new HashMap<>();
+    /** Поколение: F3+T его меняет, работа прежнего поколения, не начавшись, ничего не считает. */
+    private static volatile int gen;
+    /**
+     * TODO(релиз): для /mrtest dissolve — сколько сеток стало готово, худший кадр распада (вместе с порциями загрузки
+     * списков), нс; расчёт в фоне, число порций загрузки и самая долгая порция.
+     */
+    static int dbgBuilt, dbgSlices;
+    static long dbgWorstNs, dbgFrames, dbgSumNs, dbgCpuNs, dbgMaxSliceNs;
+    /** Как часто проверять, не загрузилась ли картинка скина (сетка без неё — все тексели второго слоя). */
     private static final long REBUILD_MS = 5000;
 
-    /** Освободить всё (перезагрузка ресурсов). */
+    private static void free(Mesh m) {
+        for (int p = 0; p < m.parts.length; p++) {
+            if (m.parts[p] != null) {
+                m.parts[p].delete();
+                m.parts[p] = null;
+            }
+        }
+        if (m.bs != null) {
+            for (RevealMesh.Builder b : m.bs) {
+                b.discard(); // загруженные заранее списки
+            }
+            m.bs = null;
+        }
+    }
+
+    /** Освободить всё (перезагрузка ресурсов): фоновые работы — дождаться и забыть. */
     static void reload() {
-        for (Mesh m : MESHES.values()) {
-            for (RevealMesh r : m.parts) {
-                if (r != null) {
-                    r.delete();
+        gen++;
+        for (Work w : WORK.values()) {
+            Mesh m = w.mesh;
+            if (m == null) {
+                try {
+                    m = w.fu.get();
+                } catch (Exception ignored) {
+                    // работа не удалась: освобождать нечего
                 }
             }
+            if (m != null) {
+                free(m);
+            }
+        }
+        WORK.clear();
+        for (Mesh m : MESHES.values()) {
+            free(m);
         }
         MESHES.clear();
         SLUMP.clear();
@@ -127,35 +179,143 @@ public final class CloneDissolve {
         return out;
     }
 
+    /**
+     * Сетка скина, готовая к показу, или null — ещё считается в фоне или грузит списки (вызывающий рисует ровный срез).
+     * Каждый вызов двигает работу: готовый расчёт — порция списков OpenGL (одна на кадр, общая с сетками стадий).
+     */
     private static Mesh mesh(CloneSkins.Skin skin, boolean slim) {
         String key = skin.texture + (slim ? "#slim" : "");
         Mesh m = MESHES.get(key);
+        Work w = WORK.get(key);
+        if (w != null) {
+            Mesh ready = advance(key, w);
+            if (ready != null) {
+                m = ready;
+            }
+            return m;
+        }
         long now = System.currentTimeMillis();
         if (m != null && (m.pixels || now - m.built < REBUILD_MS)) {
             return m;
         }
-        long t0 = System.nanoTime();
+        // картинку скина (OpenGL) читает поток отрисовки, до постановки работы
         int[] size = new int[2];
         int[] px = pixels(skin.texture, size);
+        if (m != null) {
+            m.built = now;
+            if (px == null && !m.failed) {
+                return m; // картинки всё ещё нет: то же самое не пересобирать
+            }
+        }
         if (px == null) {
             size[0] = size[1] = 64;
         }
-        if (m != null) {
-            for (RevealMesh r : m.parts) {
-                if (r != null) {
-                    r.delete();
+        int w0 = size[0], h0 = size[1], g = gen;
+        Work nw = new Work();
+        nw.pixels = px != null;
+        nw.startNs = System.nanoTime();
+        nw.fu = CloneRenderer.PRE.submit(() -> {
+            if (g != gen) {
+                return null; // F3+T до начала
+            }
+            long t = System.nanoTime();
+            Mesh r = compute(px, w0, h0, slim);
+            r.cpuNs = System.nanoTime() - t;
+            return r;
+        });
+        WORK.put(key, nw);
+        return m;
+    }
+
+    /** Двинуть работу: расчёт готов — порция списков; всё загружено — сетка в MESHES (прежняя освобождается). */
+    private static Mesh advance(String key, Work w) {
+        if (w.mesh == null) {
+            if (!w.fu.isDone()) {
+                return null;
+            }
+            try {
+                w.mesh = w.fu.get();
+            } catch (Exception e) {
+                dlx.matterrebirth.MatterRebirth.LOG.warn("dissolve voxel mesh {} failed: {}", key, e.toString());
+            }
+            if (w.mesh == null) { // не удалась или прежнее поколение: забыть, следующий вызов поставит заново (не чаще REBUILD_MS)
+                WORK.remove(key);
+                Mesh old = MESHES.get(key);
+                if (old != null) {
+                    old.built = System.currentTimeMillis();
+                } else {
+                    Mesh stub = new Mesh(); // пустая: тело рисуется ровным срезом, повтор через REBUILD_MS
+                    stub.fv = stub.x = stub.y = stub.z = stub.nx = stub.ny = stub.nz = stub.sz = new float[0];
+                    stub.part = new int[0];
+                    stub.inner = new boolean[0];
+                    stub.built = System.currentTimeMillis();
+                    stub.failed = true;
+                    MESHES.put(key, stub);
                 }
+                return null;
             }
         }
-        m = build(px, size[0], size[1], slim);
+        Mesh m = w.mesh;
+        if (!CloneRenderer.stageSlot()) {
+            return null; // порция этого кадра уже была (другая машина, сетки стадий, проход теней)
+        }
+        long left = CloneRenderer.STAGE_BUDGET;
+        boolean all = true;
+        for (RevealMesh.Builder b : m.bs) {
+            long t = System.nanoTime();
+            if (!b.stage(left)) {
+                all = false;
+                break;
+            }
+            left -= System.nanoTime() - t;
+            if (left <= 0) {
+                for (RevealMesh.Builder c : m.bs) {
+                    all &= c.staged() != null && c.staged().compiled();
+                }
+                break;
+            }
+        }
+        if (!all) {
+            return null;
+        }
+        int slices = 0;
+        long max = 0;
+        for (int p = 0; p < 6; p++) {
+            RevealMesh r = m.bs[p].build(); // уже загружена: только отдаёт
+            m.parts[p] = r;
+            slices += r.slices;
+            max = Math.max(max, r.maxSlice);
+        }
+        m.bs = null;
+        m.built = System.currentTimeMillis();
+        m.pixels = w.pixels;
+        WORK.remove(key);
+        Mesh old = MESHES.put(key, m);
+        if (old != null) {
+            free(old);
+        }
         dbgBuilt++;
-        builtThisFrame = true;
-        m.built = now;
-        m.pixels = px != null;
-        MESHES.put(key, m);
-        RenderDebug.event(null, String.format("built dissolve voxels %s%s: %d skin + %d body voxels, %.1f ms", skin.texture,
-                slim ? " slim" : "", m.skinCount, m.fv.length - m.skinCount, (System.nanoTime() - t0) / 1e6));
+        dbgCpuNs += m.cpuNs;
+        dbgSlices += slices;
+        dbgMaxSliceNs = Math.max(dbgMaxSliceNs, max);
+        RenderDebug.event(null, String.format("built dissolve voxels %s: %d skin + %d body voxels, background cpu %.1f ms, "
+                        + "lists loaded in %d slices, longest %.1f ms, ready %.0f ms after request%s", key, m.skinCount,
+                m.fv.length - m.skinCount, m.cpuNs / 1e6, slices, max / 1e6, (System.nanoTime() - w.startNs) / 1e6,
+                w.pixels ? "" : " (skin image not loaded yet)"));
         return m;
+    }
+
+    /**
+     * Прогрев (кожа растёт, погибший ещё цел): сетка считается и грузится заранее, чтобы к началу отката или распада
+     * была готова. Дёшево: готовая — один поиск в таблице.
+     */
+    static void prepare(TileReplicator te, CloneSkins.Skin skin, boolean slim) {
+        if (skin == null || shadow || !on()) {
+            return;
+        }
+        long t0 = System.nanoTime();
+        mesh(skin, slim);
+        state(te).frameNs += System.nanoTime() - t0;
     }
 
     /** Воксель (до сортировки). */
@@ -165,7 +325,8 @@ public final class CloneDissolve {
         boolean inner;
     }
 
-    private static Mesh build(int[] px, int w, int h, boolean slim) {
+    /** Расчёт сетки без OpenGL (фоновый поток): воксели, ключи, кусочки по частям. */
+    private static Mesh compute(int[] px, int w, int h, boolean slim) {
         float[][] boxes = slim ? CloneRenderer.MUSCLE_BOXES_SLIM : CloneRenderer.MUSCLE_BOXES;
         List<V> all = new ArrayList<>();
         for (int p = 0; p < 6; p++) {
@@ -286,9 +447,7 @@ public final class CloneDissolve {
             m.inner[i] = vx.inner;
             cube(bs[vx.part], RevealMesh.key(vx.fv), vx);
         }
-        for (int p = 0; p < 6; p++) {
-            m.parts[p] = bs[p].build();
-        }
+        m.bs = bs;
         return m;
     }
 
@@ -392,8 +551,12 @@ public final class CloneDissolve {
             return false;
         }
         long t0 = System.nanoTime();
-        Mesh m = mesh(skin, slim);
         State s = state(te);
+        Mesh m = shadow ? MESHES.get(skin.texture + (slim ? "#slim" : "")) : mesh(skin, slim);
+        if (m == null || m.failed) { // сетка ещё считается в фоне или грузит списки: этот кадр — ровный срез
+            s.frameNs += System.nanoTime() - t0;
+            return false;
+        }
         if (s.dead != dead || s.mesh != m) {
             s.dead = dead;
             s.mesh = m;
@@ -689,17 +852,14 @@ public final class CloneDissolve {
         frameDone(s);
     }
 
-    /** Итог кадра распада для /mrtest: худший и средний (кадры со сборкой сеток не в счёт). */
+    /** Итог кадра распада для /mrtest: худший и средний (с 5н-1+ — вместе с порциями загрузки списков сеток). */
     private static void frameDone(State s) {
         if (s.frameNs > 0 && !shadow) {
-            if (!builtThisFrame) {
-                dbgWorstNs = Math.max(dbgWorstNs, s.frameNs);
-                dbgSumNs += s.frameNs;
-                dbgFrames++;
-            }
+            dbgWorstNs = Math.max(dbgWorstNs, s.frameNs);
+            dbgSumNs += s.frameNs;
+            dbgFrames++;
         }
         s.frameNs = 0;
-        builtThisFrame = false;
     }
 
     /** Для /mrtest: пыли в воздухе, всего оторвалось вокселей, когда последний раз рисовалось тело вокселями (мс, 0 — никогда). */

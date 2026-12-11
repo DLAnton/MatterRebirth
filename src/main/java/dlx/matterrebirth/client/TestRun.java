@@ -91,6 +91,9 @@ public final class TestRun {
     private static boolean holding, midDone;
     /** /mrtest dissolve: режим, причина провала из проверки шага, замеры. */
     private static boolean dissolve, wasDissolve;
+    /** /mrtest dissolve (5н-1+): сколько сеток было готово к началу прогона; предел худшего кадра распада, нс. */
+    private static int builtStart;
+    private static final long WORST_FRAME_NS = 8_000_000;
     private static String fail;
     private static int peakRoll, peakDecay, spawnMark, builtMark, decaySpawn0, decayTicks, decayDrawn;
     private static double ageMark, clockMark;
@@ -205,6 +208,9 @@ public final class TestRun {
         fail = null;
         peakRoll = peakDecay = decayTicks = decayDrawn = 0;
         CloneDissolve.dbgWorstNs = CloneDissolve.dbgSumNs = CloneDissolve.dbgFrames = 0;
+        CloneDissolve.dbgCpuNs = CloneDissolve.dbgMaxSliceNs = 0;
+        CloneDissolve.dbgSlices = 0;
+        builtStart = CloneDissolve.dbgBuilt;
         MRConfig.DEBUG.debugLog = true;
         MRConfig.DEBUG.debugReplicatorSpeed = speed;
         steps = dissolve ? planDissolve() : plan();
@@ -456,6 +462,10 @@ public final class TestRun {
                     "decay drawn with voxels only " + decayDrawn + " of " + decayTicks + " ticks");
             expect(made > 1000, "too few voxels broke off during decay: " + made);
             expect(dust() == 0, "dust still in air 4 s after decay: " + dust());
+            // 5н-1+: сетки считаются в фоне и грузятся порциями — кадры с загрузкой больше не исключаются из замера
+            expect(CloneDissolve.dbgBuilt > builtStart, "no voxel mesh became ready during the run");
+            expect(CloneDissolve.dbgWorstNs < WORST_FRAME_NS, String.format("dissolve frame worst %.2f ms, limit %.0f ms (mesh "
+                    + "lists must load in slices)", CloneDissolve.dbgWorstNs / 1e6, WORST_FRAME_NS / 1e6));
         }));
         return s;
     }
@@ -647,10 +657,12 @@ public final class TestRun {
         if (dissolve) {
             MRConfig.PERFORMANCE.cloneDissolve = wasDissolve;
             long n = Math.max(1, CloneDissolve.dbgFrames);
-            RenderDebug.always(machine(), String.format("mrtest dissolve summary: meshes built %d, peak dust rollback %d, decay %d, "
-                            + "voxels broke off %d, dissolve frame worst %.2f ms, avg %.3f ms over %d frames (mesh build frames excluded)",
-                    CloneDissolve.dbgBuilt, peakRoll, peakDecay, spawned(), CloneDissolve.dbgWorstNs / 1e6, CloneDissolve.dbgSumNs / 1e6 / n,
-                    CloneDissolve.dbgFrames));
+            RenderDebug.always(machine(), String.format("mrtest dissolve summary: meshes built %d (background cpu %.1f ms, lists in "
+                            + "%d slices, longest %.2f ms), peak dust rollback %d, decay %d, voxels broke off %d, dissolve frame "
+                            + "worst %.2f ms, avg %.3f ms over %d frames (mesh list slices included)",
+                    CloneDissolve.dbgBuilt - builtStart, CloneDissolve.dbgCpuNs / 1e6, CloneDissolve.dbgSlices,
+                    CloneDissolve.dbgMaxSliceNs / 1e6, peakRoll, peakDecay, spawned(), CloneDissolve.dbgWorstNs / 1e6,
+                    CloneDissolve.dbgSumNs / 1e6 / n, CloneDissolve.dbgFrames));
         }
         RenderDebug.always(machine(), "mrtest finished: " + why + "; config restored");
         MRConfig.DEBUG.debugLog = wasLog;

@@ -1195,6 +1195,9 @@ final class CloneRenderer {
             // бледная копия скина (PaleSkins); распад срезает сверху (в позе до наклона: срез наклонён вместе с телом)
             float clip = left >= 1 ? ALL : left * DECAY_TOP;
             hookReload();
+            if (left >= 1 && !dbgGui) {
+                CloneDissolve.prepare(te, skin, slim); // 5н-1+: сетки распада — заранее, пока тело цело
+            }
             if (left < 1 && !dbgGui && CloneDissolve.on() && CloneDissolve.drawBody(te, left, slim, skin, true)) {
                 drawn("dead voxels (5н)"); // 5н-1: распад вокселями рельефным фронтом, тело внутри — объёмом
             } else {
@@ -1252,6 +1255,9 @@ final class CloneRenderer {
             } else if (layer == 5) {
                 // кожа — печать снизу вверх со светящимся срезом
                 float clip = f >= 1 ? ALL : f * 32;
+                if (!dbgGui && !CloneDissolve.rollback(te)) {
+                    CloneDissolve.prepare(te, skin, slim); // 5н-1+: сетки отката кожи — заранее, пока кожа растёт
+                }
                 if (f < 1 && !dbgGui && CloneDissolve.rollback(te) && CloneDissolve.on()
                         && CloneDissolve.drawBody(te, f, slim, skin, false)) {
                     drawn("skin rollback voxels (5н)"); // 5н-1: откат кожи — рельефный фронт, воксели уходят пылью
@@ -2706,11 +2712,21 @@ final class CloneRenderer {
     /** Когда в последний раз грузились списки заранее (одна порция на кадр, а не на каждую машину). */
     private static long lastStage;
     /** Порция загрузки списков заранее за кадр, нс. */
-    private static final long STAGE_BUDGET = 2_000_000;
+    static final long STAGE_BUDGET = 2_000_000;
+
+    /** Занять порцию загрузки списков этого кадра (5н-1+: сетки распада делят её с сетками стадий); false — уже занята. */
+    static boolean stageSlot() {
+        long now = System.nanoTime();
+        if (now - lastStage < 6_000_000) {
+            return false;
+        }
+        lastStage = now;
+        return true;
+    }
 
     private static final String PRE_NAME = "Matter Rebirth clone mesh prebuild";
     /** Один фоновый поток низкого приоритета: работы по очереди, без OpenGL. */
-    private static final java.util.concurrent.ExecutorService PRE = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+    static final java.util.concurrent.ExecutorService PRE = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, PRE_NAME);
         t.setDaemon(true);
         t.setPriority(Thread.MIN_PRIORITY);
