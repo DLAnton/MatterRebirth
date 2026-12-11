@@ -115,6 +115,12 @@ public final class CloneDissolve {
      */
     static int dbgBuilt, dbgSlices;
     static long dbgWorstNs, dbgFrames, dbgSumNs, dbgCpuNs, dbgMaxSliceNs;
+    /** Из чего сложился худший кадр распада (12.12: первый прогон 5н-1+ — разовый кадр 13,46 мс, журнал не знал, чей). */
+    static String dbgWorstWhat = "";
+    /** Части текущего кадра, нс: чтение картинки скина, порция списков (обнуляет frameDone). */
+    private static long fPixelsNs, fListsNs;
+    /** Кадр распада дольше этого — строка «slow dissolve frame» в журнал. */
+    private static final long SLOW_FRAME_NS = 4_000_000;
     /** Как часто проверять, не загрузилась ли картинка скина (сетка без неё — все тексели второго слоя). */
     private static final long REBUILD_MS = 5000;
 
@@ -200,7 +206,9 @@ public final class CloneDissolve {
         }
         // картинку скина (OpenGL) читает поток отрисовки, до постановки работы
         int[] size = new int[2];
+        long tp = System.nanoTime();
         int[] px = pixels(skin.texture, size);
+        fPixelsNs += System.nanoTime() - tp;
         if (m != null) {
             m.built = now;
             if (px == null && !m.failed) {
@@ -259,7 +267,7 @@ public final class CloneDissolve {
         if (!CloneRenderer.stageSlot()) {
             return null; // порция этого кадра уже была (другая машина, сетки стадий, проход теней)
         }
-        long left = CloneRenderer.STAGE_BUDGET;
+        long left = CloneRenderer.STAGE_BUDGET, tl = System.nanoTime();
         boolean all = true;
         for (RevealMesh.Builder b : m.bs) {
             long t = System.nanoTime();
@@ -275,6 +283,7 @@ public final class CloneDissolve {
                 break;
             }
         }
+        fListsNs += System.nanoTime() - tl;
         if (!all) {
             return null;
         }
@@ -315,7 +324,10 @@ public final class CloneDissolve {
         }
         long t0 = System.nanoTime();
         mesh(skin, slim);
-        state(te).frameNs += System.nanoTime() - t0;
+        State s = state(te);
+        long d = System.nanoTime() - t0;
+        s.frameNs += d;
+        s.meshNs += d;
     }
 
     /** Воксель (до сортировки). */
@@ -522,6 +534,9 @@ public final class CloneDissolve {
         /** Для /mrtest: когда последний раз рисовалось тело вокселями (мс), время распада в этом кадре (нс). */
         long lastDrawMs;
         long frameNs;
+        /** Части кадра, нс (журнал худшего кадра): сетка (картинка скина, списки), тело, шаг пыли, отрисовка пыли; оторвалось за кадр. */
+        long meshNs, bodyNs, stepNs, dustDrawNs;
+        int frameSpawn;
         /** Для /mrtest: сколько секунд прошло по часам пыли (должно идти вровень с настоящими, кроме паузы игры). */
         double dustClock;
     }
@@ -553,10 +568,13 @@ public final class CloneDissolve {
         long t0 = System.nanoTime();
         State s = state(te);
         Mesh m = shadow ? MESHES.get(skin.texture + (slim ? "#slim" : "")) : mesh(skin, slim);
+        long t1 = System.nanoTime();
+        s.meshNs += t1 - t0;
         if (m == null || m.failed) { // сетка ещё считается в фоне или грузит списки: этот кадр — ровный срез
-            s.frameNs += System.nanoTime() - t0;
+            s.frameNs += t1 - t0;
             return false;
         }
+        int spawned0 = s.spawned;
         if (s.dead != dead || s.mesh != m) {
             s.dead = dead;
             s.mesh = m;
@@ -660,7 +678,10 @@ public final class CloneDissolve {
         if (!shadow) {
             s.lastDrawMs = System.currentTimeMillis();
         }
-        s.frameNs += System.nanoTime() - t0;
+        long t2 = System.nanoTime();
+        s.frameNs += t2 - t0;
+        s.bodyNs += t2 - t1;
+        s.frameSpawn += s.spawned - spawned0;
         if (RenderDebug.on()) {
             RenderDebug.state(te, "dissolve", (dead ? "decay" : "skin rollback") + " voxels: front " + (int) (f * 100) + "%, glow keys "
                     + (ke - kf) + ", rate " + String.format("%.4f/s", s.rate) + ", dust in air " + s.dust.size() + ", spawned " + s.spawned);
@@ -785,7 +806,7 @@ public final class CloneDissolve {
         if (s == null || s.dust.isEmpty()) {
             if (s != null) {
                 s.dustNs = System.nanoTime();
-                frameDone(s);
+                frameDone(te, s);
             }
             return;
         }
@@ -802,6 +823,8 @@ public final class CloneDissolve {
         float hT = s.dead ? feet + S * (LO + te.getDecayLeft(partialTicks) * (HI - LO) - RELIEF) : 1e4F;
         int shimmer = Shimmer.color(te.getWorld());
         step(s, dt, feet, boxes, hT);
+        long tStep = System.nanoTime();
+        s.stepNs += tStep - t0;
 
         float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240, 240);
@@ -848,18 +871,40 @@ public final class CloneDissolve {
         GlStateManager.enableLighting();
         GlStateManager.enableTexture2D();
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
-        s.frameNs += System.nanoTime() - t0;
-        frameDone(s);
+        long tEnd = System.nanoTime();
+        s.frameNs += tEnd - t0;
+        s.dustDrawNs += tEnd - tStep;
+        frameDone(te, s);
     }
 
-    /** Итог кадра распада для /mrtest: худший и средний (с 5н-1+ — вместе с порциями загрузки списков сеток). */
-    private static void frameDone(State s) {
+    /**
+     * Итог кадра распада для /mrtest: худший и средний (с 5н-1+ — вместе с порциями загрузки списков сеток). Худший и
+     * каждый кадр дольше SLOW_FRAME_NS — с раскладкой по частям: журнал должен называть виновника сам.
+     */
+    private static void frameDone(TileReplicator te, State s) {
         if (s.frameNs > 0 && !shadow) {
+            boolean worst = s.frameNs > dbgWorstNs;
+            if (worst || s.frameNs > SLOW_FRAME_NS) {
+                String what = String.format("%.2f ms = mesh %.2f (skin image read %.2f, list slice %.2f) + body %.2f + dust step "
+                                + "%.2f + dust draw %.2f; dust in air %d, broke off this frame %d, %s", s.frameNs / 1e6, s.meshNs / 1e6,
+                        fPixelsNs / 1e6, fListsNs / 1e6, s.bodyNs / 1e6, s.stepNs / 1e6, s.dustDrawNs / 1e6, s.dust.size(),
+                        s.frameSpawn, s.dead ? "decay" : "skin");
+                if (worst) {
+                    dbgWorstWhat = what;
+                }
+                if (s.frameNs > SLOW_FRAME_NS) {
+                    RenderDebug.event(te, "slow dissolve frame: " + what);
+                }
+            }
             dbgWorstNs = Math.max(dbgWorstNs, s.frameNs);
             dbgSumNs += s.frameNs;
             dbgFrames++;
         }
-        s.frameNs = 0;
+        if (!shadow) {
+            s.frameNs = s.meshNs = s.bodyNs = s.stepNs = s.dustDrawNs = 0;
+            s.frameSpawn = 0;
+            fPixelsNs = fListsNs = 0;
+        }
     }
 
     /** Для /mrtest: пыли в воздухе, всего оторвалось вокселей, когда последний раз рисовалось тело вокселями (мс, 0 — никогда). */

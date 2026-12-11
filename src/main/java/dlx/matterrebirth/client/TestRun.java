@@ -210,6 +210,7 @@ public final class TestRun {
         CloneDissolve.dbgWorstNs = CloneDissolve.dbgSumNs = CloneDissolve.dbgFrames = 0;
         CloneDissolve.dbgCpuNs = CloneDissolve.dbgMaxSliceNs = 0;
         CloneDissolve.dbgSlices = 0;
+        CloneDissolve.dbgWorstWhat = "";
         builtStart = CloneDissolve.dbgBuilt;
         MRConfig.DEBUG.debugLog = true;
         MRConfig.DEBUG.debugReplicatorSpeed = speed;
@@ -464,8 +465,8 @@ public final class TestRun {
             expect(dust() == 0, "dust still in air 4 s after decay: " + dust());
             // 5н-1+: сетки считаются в фоне и грузятся порциями — кадры с загрузкой больше не исключаются из замера
             expect(CloneDissolve.dbgBuilt > builtStart, "no voxel mesh became ready during the run");
-            expect(CloneDissolve.dbgWorstNs < WORST_FRAME_NS, String.format("dissolve frame worst %.2f ms, limit %.0f ms (mesh "
-                    + "lists must load in slices)", CloneDissolve.dbgWorstNs / 1e6, WORST_FRAME_NS / 1e6));
+            expect(CloneDissolve.dbgWorstNs < WORST_FRAME_NS, String.format("dissolve frame worst over the %.0f ms limit: %s",
+                    WORST_FRAME_NS / 1e6, CloneDissolve.dbgWorstWhat));
         }));
         return s;
     }
@@ -663,6 +664,7 @@ public final class TestRun {
                     CloneDissolve.dbgBuilt - builtStart, CloneDissolve.dbgCpuNs / 1e6, CloneDissolve.dbgSlices,
                     CloneDissolve.dbgMaxSliceNs / 1e6, peakRoll, peakDecay, spawned(), CloneDissolve.dbgWorstNs / 1e6,
                     CloneDissolve.dbgSumNs / 1e6 / n, CloneDissolve.dbgFrames));
+            RenderDebug.always(machine(), "mrtest dissolve worst frame: " + CloneDissolve.dbgWorstWhat);
         }
         RenderDebug.always(machine(), "mrtest finished: " + why + "; config restored");
         MRConfig.DEBUG.debugLog = wasLog;
