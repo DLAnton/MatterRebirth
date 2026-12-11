@@ -307,7 +307,8 @@ public final class CloneDissolve {
         dbgCpuNs += m.cpuNs;
         dbgSlices += slices;
         dbgMaxSliceNs = Math.max(dbgMaxSliceNs, max);
-        RenderDebug.event(null, String.format("built dissolve voxels %s: %d skin + %d body voxels, background cpu %.1f ms, "
+        // мимо ограничения частоты: после F3+T строка терялась среди сотен строк пересборки (прогон 12.12)
+        RenderDebug.always(null, String.format("built dissolve voxels %s: %d skin + %d body voxels, background cpu %.1f ms, "
                         + "lists loaded in %d slices, longest %.1f ms, ready %.0f ms after request%s", key, m.skinCount,
                 m.fv.length - m.skinCount, m.cpuNs / 1e6, slices, max / 1e6, (System.nanoTime() - w.startNs) / 1e6,
                 w.pixels ? "" : " (skin image not loaded yet)"));

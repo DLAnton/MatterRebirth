@@ -77,6 +77,8 @@ public final class HudTest {
         final Act act;
         /** Снимок всего экрана: полоску прогресса перед ним прячем, чтобы её не было на снимке. */
         boolean wholeScreen;
+        /** Снимок правого края экрана: полоска прогресса (правый нижний угол) перед ним тоже прячется. */
+        boolean rightEdge;
 
         Step(String name, Act act) {
             this.name = name;
@@ -430,6 +432,7 @@ public final class HudTest {
             shotMs += (System.nanoTime() - t0) / 1_000_000L; // игра стоит, пока пишется снимок: замеры времени это вычитают
         });
         st.wholeScreen = "full".equals(area);
+        st.rightEdge = "right".equals(area);
         return st;
     }
 
@@ -2460,8 +2463,8 @@ public final class HudTest {
     }
 
     /**
-     * Полоска прогресса вверху по центру (Антон 03.12), как у /mrtest. Снимки колонки HUD берут край экрана, полоска на них
-     * не попадает; незадолго до снимка всего экрана (за 3 шага) она прячется.
+     * Полоска прогресса в правом нижнем углу (Антон 12.12: «все прогрессбары тестов пусть будут там»), как у /mrtest.
+     * Снимки левой колонки HUD её не захватывают; незадолго до снимка всего экрана или правого края (за 3 шага) она прячется.
      */
     @SubscribeEvent
     public static void onOverlay(RenderGameOverlayEvent.Post event) {
@@ -2470,7 +2473,7 @@ public final class HudTest {
         }
         for (int i = index; i < steps.size() && i <= index + 3; i++) { // прячем только незадолго до снимка
             if (steps.get(i).name.startsWith("shot ")) {
-                if (steps.get(i).wholeScreen) {
+                if (steps.get(i).wholeScreen || steps.get(i).rightEdge) {
                     return;
                 }
                 break;
@@ -2483,7 +2486,8 @@ public final class HudTest {
         String head = "mrhud " + Math.min(index + 1, n) + "/" + n + "  " + (int) (pr * 100) + "%  "
                 + (Minecraft.getSystemTime() - runStart) / 1000 + " s";
         String name = index < n ? steps.get(index).name : "";
-        int w = 182, x = (event.getResolution().getScaledWidth() - w) / 2, y = 4;
+        int w = Math.max(182, font.getStringWidth(head) + 2);
+        int x = event.getResolution().getScaledWidth() - w - 8, y = event.getResolution().getScaledHeight() - 28 - 6;
         Gui.drawRect(x - 3, y - 2, x + w + 3, y + 28, 0x90000000);
         font.drawStringWithShadow(head, x + (w - font.getStringWidth(head)) / 2F, y, 0xFFFFFF);
         Gui.drawRect(x, y + 11, x + w, y + 16, 0xFF404040);

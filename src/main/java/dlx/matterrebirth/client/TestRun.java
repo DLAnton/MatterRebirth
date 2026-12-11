@@ -546,7 +546,7 @@ public final class TestRun {
         String head = "mrtest " + Math.min(index + 1, steps.size()) + "/" + steps.size() + "  " + (int) (pr * 100) + "%  " + time(el)
                 + (pr > 0.05F ? "  ~" + time((long) (el * (1 - pr) / pr)) + " left" : "");
         String name = index < steps.size() ? (holding ? "" : "waiting: ") + steps.get(index).name : "";
-        // правый нижний угол (Антон 12.12): вверху по центру полоска закрывала машину
+        // правый нижний угол (Антон 12.12: «все прогрессбары тестов пусть будут там»)
         int w = Math.max(182, font.getStringWidth(head) + 2);
         int x = event.getResolution().getScaledWidth() - w - 8, y = event.getResolution().getScaledHeight() - 28 - 6;
         Gui.drawRect(x - 3, y - 2, x + w + 3, y + 28, 0x90000000);
