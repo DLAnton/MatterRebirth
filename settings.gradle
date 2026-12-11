@@ -23,3 +23,16 @@ plugins {
 // Due to an IntelliJ bug, this has to be done
 // rootProject.name = archives_base_name
 rootProject.name = rootProject.projectDir.getName()
+
+// Optional: keep Gradle's build output outside the project folder. Useful when the project lives in a
+// cloud-synced folder (OneDrive etc.) that replaces freshly written class files with placeholders and breaks the build.
+// Set `build_dir` in local.properties (not committed), e.g. build_dir = C:/GradleBuild/MatterRebirth
+def mrLocalProps = new Properties()
+def mrLocalPropsFile = new File(rootDir, 'local.properties')
+if (mrLocalPropsFile.exists()) {
+    mrLocalPropsFile.withReader('UTF-8') { mrLocalProps.load(it) }
+}
+def mrBuildDir = mrLocalProps.getProperty('build_dir')?.trim()
+if (mrBuildDir) {
+    gradle.beforeProject { p -> p.layout.buildDirectory.set(new File(mrBuildDir)) }
+}
