@@ -257,6 +257,7 @@ final class CloneRenderer {
         brainBoxes = heartBoxes = null;
         frontRange = null; // зависит от сердца и органов
         java.util.Arrays.fill(TREE, null); // дерево печати — от текстур и json
+        java.util.Arrays.fill(TREE_MAT, null);
         for (byte[][] k : HOLO_KEYS) {
             k[0] = k[1] = null;
         }
@@ -1270,6 +1271,10 @@ final class CloneRenderer {
                 }
             }
         }
+        if (!dead && !dbgGui) {
+            // 5н-2: откат стадий 0–4 — воксели, которые сняла обратная волна, улетают пылью к излучателям
+            CloneDissolve.stageDust(te, growing && st < 5 && CloneDissolve.rollback(te) ? st : -1, f);
+        }
         GlStateManager.enableCull();
         GlStateManager.enableLighting();
         if (dbg) {
@@ -2275,8 +2280,44 @@ final class CloneRenderer {
      * то есть только если иначе не дойти), делённая на самую длинную. Поэтому новый воксель
      * всегда растёт от напечатанного, а не появляется отдельно там, где ближе к началу по прямой.
      */
-    private static final float TREE_X0 = -8.5F, TREE_Y0 = -0.5F, TREE_Z0 = -4.5F; // руки мышц — до x ±8
-    private static final int TREE_NX = 68, TREE_NY = 132, TREE_NZ = 36, TREE_N = TREE_NX * TREE_NY * TREE_NZ;
+    static final float TREE_X0 = -8.5F, TREE_Y0 = -0.5F, TREE_Z0 = -4.5F; // руки мышц — до x ±8
+    static final int TREE_NX = 68, TREE_NY = 132, TREE_NZ = 36, TREE_N = TREE_NX * TREE_NY * TREE_NZ;
+    /**
+     * 5н-2: вещество слоя по виду волны на сетке дерева (какие клетки заняты его вокселями) — для пыли отката: что
+     * отрывается и что стоит на пути. Собирается вместе с деревом, сбрасывается с ним.
+     */
+    private static final java.util.BitSet[] TREE_MAT = new java.util.BitSet[7];
+
+    /**
+     * 5н-2. Данные слоя стадии st (0–4) для пыли отката: [0] — ключи клеток слоя (byte[], сетка дерева), [1] — его
+     * вещество (BitSet), дальше — вещество слоёв нижних стадий (всё, что уже напечатано и стоит). null — дерево печати
+     * не собрано. Массивы после сборки не меняются: можно читать из фонового потока.
+     */
+    static Object[] dustInput(int st) {
+        if (!treeDone || st < 0 || st > 4) {
+            return null;
+        }
+        int w = STAGE_LAYER[st];
+        if (TREE[w] == null || TREE_MAT[w] == null) {
+            return null;
+        }
+        Object[] r = new Object[2 + st];
+        r[0] = TREE[w];
+        r[1] = TREE_MAT[w];
+        for (int i = 0; i < st; i++) {
+            java.util.BitSet m = TREE_MAT[STAGE_LAYER[i]];
+            if (m == null) {
+                return null;
+            }
+            r[2 + i] = m;
+        }
+        return r;
+    }
+
+    /** 5н-2: ключ фронта слоя на доле f (−1 — слоя ещё нет), как у сеток волны. */
+    static int frontKey(float f) {
+        return revealed(f);
+    }
     private static final int TREE_AIR = 40;
     /**
      * Шаг фронта — 1/2 пикселя (20 единиц пути, шаг к соседу — 10): воксели печатаются слоями по два, у клеток одного
@@ -2374,6 +2415,10 @@ final class CloneRenderer {
             TREE[ORGAN_WAVE] = tree("organs", organs, vessels, heartX, heartY, heartZ, info);
             TREE[SKELETON_WAVE] = tree("skeleton", bones, null, 0, 18, -2, info);
             TREE[MUSCLE_WAVE] = muscleTree(info);
+            TREE_MAT[NERVE_WAVE] = nerves;
+            TREE_MAT[VESSEL_WAVE] = vessels;
+            TREE_MAT[ORGAN_WAVE] = organs;
+            TREE_MAT[SKELETON_WAVE] = bones;
             for (int w : STAGE_LAYER) {
                 holoKeys(w); // 5м: сетка голограммы
             }
@@ -2383,6 +2428,7 @@ final class CloneRenderer {
         } catch (RuntimeException e) {
             treeDone = true; // не пересобирать на каждом кадре: до перезагрузки ресурсов — прежние формулы
             java.util.Arrays.fill(TREE, null);
+            java.util.Arrays.fill(TREE_MAT, null);
             for (byte[][] k : HOLO_KEYS) {
                 k[0] = k[1] = null;
             }
@@ -2593,6 +2639,7 @@ final class CloneRenderer {
             }
         }
         byte[] t = treeKeys("muscles", mat, null, dist, info);
+        TREE_MAT[MUSCLE_WAVE] = mat;
         float[][] win = new float[6][];
         for (int p = 0; p < 6; p++) {
             int lo = 255, hi = 0;

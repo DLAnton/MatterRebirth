@@ -161,6 +161,16 @@ public final class CloneDissolve {
         }
         MESHES.clear();
         SLUMP.clear();
+        if (flowFu != null) {
+            try {
+                flowFu.get(); // читает вещество слоёв дерева печати: дождаться до его сброса
+            } catch (Exception ignored) {
+                // прежнее поколение
+            }
+            flowFu = null;
+        }
+        flowCur = null;
+        flowBad = -1;
     }
 
     /** Наборы сетки: кожа (с текстурой скина), свечение фронта (сложением), объём погибшего по сторонам (цветом). */
@@ -536,7 +546,9 @@ public final class CloneDissolve {
         long lastDrawMs;
         long frameNs;
         /** Части кадра, нс (журнал худшего кадра): сетка (картинка скина, списки), тело, шаг пыли, отрисовка пыли; оторвалось за кадр. */
-        long meshNs, bodyNs, glowNs, stepNs, dustDrawNs;
+        long meshNs, bodyNs, glowNs, stepNs, dustDrawNs, stageNs;
+        /** 5н-2: стадия, у которой идёт откат (−1 — нет), ключ её фронта в прошлом кадре, сколько оторвалось и сколько без пути. */
+        int stStage = -1, stTop, stSpawned, stHidden;
         int frameSpawn;
         /** Для /mrtest: сколько секунд прошло по часам пыли (должно идти вровень с настоящими, кроме паузы игры). */
         double dustClock;
@@ -709,6 +721,10 @@ public final class CloneDissolve {
         float x, y, z, nx, ny, nz, sz, age, b0;
         float[] r = new float[6];
         boolean down, ret, inner, pale;
+        /** 5н-2, пыль отката стадии: поле путей, клетка, следующая клетка (−1 — выбрать), место в пикселях клона, ускорение, ключ фронта. */
+        Flow fl;
+        int cell, next = -1, top;
+        float px, py, pz, q = 1;
     }
 
     /** Поза погибшего по частям: матрица (по столбцам) из CloneRenderer.slump, считается один раз. */
@@ -888,9 +904,9 @@ public final class CloneDissolve {
         if (s.frameNs > 0 && !shadow) {
             boolean worst = s.frameNs > dbgWorstNs;
             if (worst || s.frameNs > SLOW_FRAME_NS) {
-                String what = String.format("%.2f ms = mesh %.2f (skin image read %.2f, list slice %.2f) + body %.2f (front glow %.2f) + dust step "
+                String what = String.format("%.2f ms = mesh %.2f (skin image read %.2f, list slice %.2f) + body %.2f (front glow %.2f) + stage dust %.2f + dust step "
                                 + "%.2f + dust draw %.2f; dust in air %d, broke off this frame %d, %s", s.frameNs / 1e6, s.meshNs / 1e6,
-                        fPixelsNs / 1e6, fListsNs / 1e6, s.bodyNs / 1e6, s.glowNs / 1e6, s.stepNs / 1e6, s.dustDrawNs / 1e6, s.dust.size(),
+                        fPixelsNs / 1e6, fListsNs / 1e6, s.bodyNs / 1e6, s.glowNs / 1e6, s.stageNs / 1e6, s.stepNs / 1e6, s.dustDrawNs / 1e6, s.dust.size(),
                         s.frameSpawn, s.dead ? "decay" : "skin");
                 if (worst) {
                     dbgWorstWhat = what;
@@ -904,7 +920,7 @@ public final class CloneDissolve {
             dbgFrames++;
         }
         if (!shadow) {
-            s.frameNs = s.meshNs = s.bodyNs = s.glowNs = s.stepNs = s.dustDrawNs = 0;
+            s.frameNs = s.meshNs = s.bodyNs = s.glowNs = s.stageNs = s.stepNs = s.dustDrawNs = 0;
             s.frameSpawn = 0;
             fPixelsNs = fListsNs = 0;
         }
@@ -988,6 +1004,22 @@ public final class CloneDissolve {
         for (int i = s.dust.size() - 1; i >= 0; i--) {
             Dust d = s.dust.get(i);
             float left = dt;
+            if (d.fl != null) { // 5н-2: по полю путей к излучателю, в обход напечатанного
+                d.top = d.fl.st == s.stStage ? s.stTop : -1;
+                while (left > 1e-6F) {
+                    float h = Math.min(SUB_DT, left);
+                    left -= h;
+                    flowStep(d, h);
+                    d.age += h;
+                }
+                d.x = CloneRenderer.CENTER_X - S * d.px;
+                d.y = feet + S * d.py;
+                d.z = CloneRenderer.CENTER_Z - S * d.pz;
+                if (d.age >= LIFE || !d.ret && d.age > d.b0 + 0.3F) {
+                    s.dust.remove(i);
+                }
+                continue;
+            }
             while (left > 1e-6F) {
                 float h = Math.min(SUB_DT, left);
                 left -= h;
@@ -1040,7 +1072,14 @@ public final class CloneDissolve {
         o[2] = d.z;
         if (ch > 0 || a > 0.2F) {
             float k = a - 0.2F, ang = d.r[5] * 6.283F + ch * 1.571F;
-            if (k > 0) {
+            if (k > 0 && d.fl != null) { // крошка — не дальше препятствия: занято — остаётся у частицы
+                float ex = (float) Math.cos(ang) * 0.3F * k, ez = (float) Math.sin(ang) * 0.3F * k, ey = (ch - 1.5F) * 0.15F * k;
+                if (d.fl.open(d.px - ex / S, d.py + ey / S, d.pz - ez / S, d.top)) {
+                    o[0] += ex;
+                    o[1] += ey;
+                    o[2] += ez;
+                }
+            } else if (k > 0) {
                 o[0] += (float) Math.cos(ang) * 0.55F * k;
                 o[2] += (float) Math.sin(ang) * 0.55F * k;
                 o[1] += (ch - 1.5F) * 0.25F * k;
@@ -1110,6 +1149,395 @@ public final class CloneDissolve {
         buf.pos(cx, cy, cz).color(r, g, b, 1F).endVertex();
         buf.pos(dx, dy, dz).color(r, g, b, 1F).endVertex();
     }
+
+    // =================================================================================================================
+    // 5н-2. Пыль отката стадий 0–4 (нервы, сосуды, органы, скелет, мышцы)
+    // =================================================================================================================
+
+    /**
+     * Сетка путей: клетки 1/4 пикселя клона (как воксели печати и сетка дерева печати CloneRenderer.TREE) на всю камеру.
+     * Правила частиц — PLAN 5н-14 (Антон 11.12): препятствие — каждый напечатанный воксель (нижние стадии — всегда, свой
+     * слой — пока не снят), путь — по полю расстояний от излучателей (обход в ширину по свободным клеткам), частица
+     * идёт от клетки к клетке и угол занятой клетки не срезает; нет пути — не летит.
+     */
+    private static final int FN_X = 72, FN_Y = 144, FN_Z = 72, FN = FN_X * FN_Y * FN_Z;
+    private static final float F_X0 = -9F, F_Y0 = -2.5F, F_Z0 = -9F, CELL = 0.25F;
+    /** Сдвиг сетки дерева печати в сетке путей, клетки. */
+    private static final int T_OX = Math.round((CloneRenderer.TREE_X0 - F_X0) * 4), T_OY = Math.round((CloneRenderer.TREE_Y0 - F_Y0) * 4),
+            T_OZ = Math.round((CloneRenderer.TREE_Z0 - F_Z0) * 4);
+    private static final char FAR = 0xFFFF;
+    /** Ступни над началом модели машины без покачивания, пиксели машины (CloneRenderer.FEET). */
+    private static final float FEET_PX = 3.5F;
+    private static final int[] F_OFF = {1, -1, FN_X, -FN_X, FN_X * FN_Z, -FN_X * FN_Z};
+
+    /** Поле путей слоя стадии st. После расчёта не меняется. */
+    static final class Flow {
+        final int st;
+        /** Стоит всегда: напечатанное нижними стадиями и всё вне камеры. */
+        final boolean[] wall = new boolean[FN];
+        /** Воксель своего слоя: ключ + 1 (0 — нет); занят, пока ключ не выше фронта. */
+        final char[] own = new char[FN];
+        /** Шагов до излучателя потолка и до кольца пола (FAR — пути нет). */
+        final char[] dTop = new char[FN], dBot = new char[FN];
+        /** Клетки своего слоя по ключам. */
+        final int[][] byKey = new int[RevealMesh.KEYS][];
+        int cells, lower, noPath;
+        long cpuNs;
+
+        Flow(int st) {
+            this.st = st;
+        }
+
+        /** Свободна ли клетка при фронте top. */
+        boolean free(int c, int top) {
+            return !wall[c] && (own[c] == 0 || own[c] - 1 > top);
+        }
+
+        /** Свободно ли место (пиксели клона) при фронте top. */
+        boolean open(float x, float y, float z, int top) {
+            int i = (int) Math.floor((x - F_X0) * 4), j = (int) Math.floor((y - F_Y0) * 4), k = (int) Math.floor((z - F_Z0) * 4);
+            return i > 0 && j > 0 && k > 0 && i < FN_X - 1 && j < FN_Y - 1 && k < FN_Z - 1 && free((j * FN_Z + k) * FN_X + i, top);
+        }
+    }
+
+    private static Flow flowCur;
+    private static java.util.concurrent.Future<Flow> flowFu;
+    private static int flowBad = -1;
+    /** Для /mrtest: сколько полей путей посчитано. */
+    static int dbgFlows;
+
+    /** Поле путей стадии st: готовое или null — считается в фоне (поток сеток), пыль появится, когда будет готово. */
+    private static Flow flow(int st) {
+        if (flowCur != null && flowCur.st == st) {
+            return flowCur;
+        }
+        if (flowFu != null) {
+            if (!flowFu.isDone()) {
+                return null;
+            }
+            Flow r = null;
+            try {
+                r = flowFu.get();
+            } catch (Exception e) {
+                flowBad = st;
+                dlx.matterrebirth.MatterRebirth.LOG.warn("rollback dust flow of stage {} failed: {}", st, e.toString());
+            }
+            flowFu = null;
+            if (r != null) {
+                flowCur = r;
+                dbgFlows++;
+                RenderDebug.always(null, String.format("built rollback dust flow of stage %d: %d layer cells (%d with no way out), %d "
+                        + "cells of lower stages, background cpu %.1f ms", r.st, r.cells, r.noPath, r.lower, r.cpuNs / 1e6));
+                if (r.st == st) {
+                    return r;
+                }
+            }
+        }
+        if (flowBad == st) {
+            return null;
+        }
+        Object[] in = CloneRenderer.dustInput(st);
+        if (in == null) {
+            return null;
+        }
+        int g = gen;
+        flowFu = CloneRenderer.PRE.submit(() -> g != gen ? null : computeFlow(st, in));
+        return null;
+    }
+
+    /** Расчёт поля путей без OpenGL (фоновый поток). */
+    private static Flow computeFlow(int st, Object[] in) {
+        long t0 = System.nanoTime();
+        Flow fl = new Flow(st);
+        int tnx = CloneRenderer.TREE_NX, tnz = CloneRenderer.TREE_NZ;
+        // камера: всё, что вне её (и край сетки), — стена
+        int jLo = FN_Y, jHi = -1;
+        for (int j = 0; j < FN_Y; j++) {
+            float my = FEET_PX + S * (F_Y0 + (j + 0.5F) * CELL);
+            boolean yIn = j > 0 && j < FN_Y - 1 && my > CH_Y0 && my < CH_Y1;
+            if (yIn) {
+                jLo = Math.min(jLo, j);
+                jHi = Math.max(jHi, j);
+            }
+            for (int k = 0; k < FN_Z; k++) {
+                float mz = CloneRenderer.CENTER_Z - S * (F_Z0 + (k + 0.5F) * CELL);
+                boolean zIn = k > 0 && k < FN_Z - 1 && mz > CH_Z0 && mz < CH_Z1;
+                for (int i = 0; i < FN_X; i++) {
+                    float mx = CloneRenderer.CENTER_X - S * (F_X0 + (i + 0.5F) * CELL);
+                    if (!(yIn && zIn && i > 0 && i < FN_X - 1 && mx > CH_X0 && mx < CH_X1)) {
+                        fl.wall[(j * FN_Z + k) * FN_X + i] = true;
+                    }
+                }
+            }
+        }
+        // напечатанное нижними стадиями
+        for (int a = 2; a < in.length; a++) {
+            java.util.BitSet m = (java.util.BitSet) in[a];
+            for (int c = m.nextSetBit(0); c >= 0; c = m.nextSetBit(c + 1)) {
+                int f = toFlow(c, tnx, tnz);
+                if (!fl.wall[f]) {
+                    fl.wall[f] = true;
+                    fl.lower++;
+                }
+            }
+        }
+        // свой слой: клетка, где уже стоит нижняя стадия, остаётся стеной (воксель в толще напечатанного не летит)
+        byte[] keys = (byte[]) in[0];
+        java.util.BitSet mat = (java.util.BitSet) in[1];
+        int[] count = new int[RevealMesh.KEYS];
+        for (int c = mat.nextSetBit(0); c >= 0; c = mat.nextSetBit(c + 1)) {
+            int f = toFlow(c, tnx, tnz);
+            if (!fl.wall[f]) {
+                int key = keys[c] & 255;
+                fl.own[f] = (char) (key + 1);
+                count[key]++;
+                fl.cells++;
+            }
+        }
+        for (int key = 0; key < RevealMesh.KEYS; key++) {
+            fl.byKey[key] = new int[count[key]];
+            count[key] = 0;
+        }
+        for (int f = 0; f < FN; f++) {
+            if (fl.own[f] != 0) {
+                int key = fl.own[f] - 1;
+                fl.byKey[key][count[key]++] = f;
+            }
+        }
+        // излучатели: ядро на потолке (у оси) и кольцо на полу
+        int[] queue = new int[FN];
+        float ring = RING_R / S;
+        for (int pass = 0; pass < 2; pass++) {
+            char[] d = pass == 0 ? fl.dTop : fl.dBot;
+            Arrays.fill(d, FAR);
+            int n = 0, j = pass == 0 ? jHi : jLo;
+            if (j >= 0 && j < FN_Y) {
+                for (int k = 1; k < FN_Z - 1; k++) {
+                    for (int i = 1; i < FN_X - 1; i++) {
+                        int c = (j * FN_Z + k) * FN_X + i;
+                        float x = F_X0 + (i + 0.5F) * CELL, z = F_Z0 + (k + 0.5F) * CELL, r = (float) Math.sqrt(x * x + z * z);
+                        if (!fl.wall[c] && fl.own[c] == 0 && (pass == 0 ? r <= 1.5F : Math.abs(r - ring) <= 0.6F)) {
+                            d[c] = 0;
+                            queue[n++] = c;
+                        }
+                    }
+                }
+            }
+            // обход в ширину: свободная клетка — только из свободной; клетка своего слоя — из свободной или из клетки
+            // слоя с ключом не меньше (та снимается не позже), поэтому путь частицы идёт только по уже снятому
+            for (int head = 0; head < n; head++) {
+                int c = queue[head], oc = fl.own[c], dc = d[c] + 1;
+                if (dc >= FAR) {
+                    continue;
+                }
+                for (int o : F_OFF) {
+                    int m = c + o;
+                    if (fl.wall[m] || d[m] != FAR) {
+                        continue;
+                    }
+                    int om = fl.own[m];
+                    if (om == 0 ? oc != 0 : oc != 0 && oc < om) {
+                        continue;
+                    }
+                    d[m] = (char) dc;
+                    queue[n++] = m;
+                }
+            }
+        }
+        for (int f = 0; f < FN; f++) {
+            if (fl.own[f] != 0 && fl.dTop[f] == FAR && fl.dBot[f] == FAR) {
+                fl.noPath++;
+            }
+        }
+        fl.cpuNs = System.nanoTime() - t0;
+        return fl;
+    }
+
+    /** Клетка сетки дерева печати → клетка сетки путей. */
+    private static int toFlow(int c, int tnx, int tnz) {
+        int i = c % tnx, k = c / tnx % tnz, j = c / (tnx * tnz);
+        return ((j + T_OY) * FN_Z + (k + T_OZ)) * FN_X + (i + T_OX);
+    }
+
+    /**
+     * Откат стадии st (0–4; −1 — отката нет) на доле f: воксели слоя, которые фронт прошёл с прошлого кадра (обратная
+     * волна печати их сняла), отрываются пылью. Вызывает отрисовщик клона каждый кадр, в основном проходе и в тенях.
+     */
+    static void stageDust(TileReplicator te, int st, float f) {
+        if (shadow) {
+            return;
+        }
+        State s = STATES.get(te);
+        if (st < 0 || !on()) {
+            if (s != null) {
+                s.stStage = -1;
+            }
+            return;
+        }
+        long t0 = System.nanoTime();
+        if (s == null) {
+            s = state(te);
+        }
+        Flow fl = flow(st);
+        int top = CloneRenderer.frontKey(f);
+        boolean same = s.stStage == st;
+        int prev = s.stTop;
+        s.stStage = st;
+        s.stTop = top;
+        // первый кадр, фронт стоит или идёт вперёд, скачок (загрузка) — без пыли
+        if (fl != null && same && top < prev && prev - top <= 24 && !Minecraft.getMinecraft().isGamePaused()) {
+            int made = 0;
+            float feet = CloneRenderer.feetPx(te, Minecraft.getMinecraft().getRenderPartialTicks());
+            for (int key = prev; key > top && key >= 0; key--) {
+                for (int c : fl.byKey[key]) {
+                    if (made >= MAX_SPAWN || s.dust.size() >= MAX_DUST) {
+                        break;
+                    }
+                    Dust d = new Dust();
+                    for (int k = 0; k < 6; k++) {
+                        d.r[k] = RND.nextFloat();
+                    }
+                    int i = c % FN_X, k = c / FN_X % FN_Z, j = c / (FN_X * FN_Z);
+                    d.px = F_X0 + (i + 0.5F) * CELL;
+                    d.py = F_Y0 + (j + 0.5F) * CELL;
+                    d.pz = F_Z0 + (k + 0.5F) * CELL;
+                    // низ клона — в кольцо пола, верх — в потолок (как у кожи); нет пути туда — в другой излучатель
+                    d.down = d.r[5] < smooth((13 + 1.8F / S - d.py) / (3.6F / S));
+                    if ((d.down ? fl.dBot : fl.dTop)[c] == FAR) {
+                        d.down = !d.down;
+                    }
+                    int steps = (d.down ? fl.dBot : fl.dTop)[c];
+                    if (steps == FAR) {
+                        s.stHidden++; // заперт напечатанным: не летит
+                        continue;
+                    }
+                    d.fl = fl;
+                    d.cell = c;
+                    d.top = top;
+                    // не успевает долететь за жизнь — быстрее, с пределом
+                    float tl = LIFE - 0.5F, reach = (d.down ? 1.6F * tl + 1.8F * tl * tl : 2 * tl + 2.4F * tl * tl) / S;
+                    d.q = clamp(steps * CELL / reach, 1, 3);
+                    d.x = CloneRenderer.CENTER_X - S * d.px;
+                    d.y = feet + S * d.py;
+                    d.z = CloneRenderer.CENTER_Z - S * d.pz;
+                    d.sz = S * CELL;
+                    d.ret = d.r[2] < REFUND;
+                    d.b0 = 0.45F + 1.3F * d.r[4];
+                    s.dust.add(d);
+                    made++;
+                }
+            }
+            s.spawned += made;
+            s.stSpawned += made;
+            s.frameSpawn += made;
+        }
+        long dt = System.nanoTime() - t0;
+        s.frameNs += dt;
+        s.stageNs += dt;
+        if (RenderDebug.on()) {
+            RenderDebug.state(te, "stage dust", "stage " + st + " rollback: front key " + top / 8 * 8 + "+, flow " + (fl == null ? "pending"
+                    : "ready") + ", broke off " + s.stSpawned / 50 * 50 + "+, no way out " + s.stHidden);
+        }
+    }
+
+    /** Шаг частицы по полю путей на h секунд: от центра клетки к центру соседней с меньшим расстоянием до излучателя. */
+    private static void flowStep(Dust d, float h) {
+        Flow fl = d.fl;
+        char[] dist = d.down ? fl.dBot : fl.dTop;
+        float a = d.age + h / 2;
+        float move = (d.down ? 1.6F + 0.6F * d.r[0] + 3.6F * a : 2 + 0.6F * d.r[0] + 4.8F * a) / S * d.q * h;
+        while (move > 1e-5F) {
+            if (d.next < 0) {
+                if (dist[d.cell] == 0) { // у излучателя: возвращённая гаснет, остальные догорают
+                    if (d.ret) {
+                        d.age = Math.max(d.age, LIFE - 0.3F);
+                    } else {
+                        d.b0 = Math.min(d.b0, d.age);
+                    }
+                    return;
+                }
+                d.next = pick(fl, dist, d);
+                if (d.next < 0) { // путь закрылся (питание вернулось, слой снова растёт): догорает на месте
+                    d.ret = false;
+                    d.b0 = Math.min(d.b0, d.age);
+                    return;
+                }
+            }
+            int c = d.next, i = c % FN_X, k = c / FN_X % FN_Z, j = c / (FN_X * FN_Z);
+            float dx = F_X0 + (i + 0.5F) * CELL - d.px, dy = F_Y0 + (j + 0.5F) * CELL - d.py, dz = F_Z0 + (k + 0.5F) * CELL - d.pz;
+            float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (len <= move) {
+                d.px += dx;
+                d.py += dy;
+                d.pz += dz;
+                move -= len;
+                d.cell = c;
+                d.next = -1;
+            } else {
+                float t = move / len;
+                d.px += dx * t;
+                d.py += dy * t;
+                d.pz += dz * t;
+                move = 0;
+            }
+        }
+    }
+
+    /**
+     * Следующая клетка пути: из 18 соседей (по оси и по диагонали в плоскости) свободная с наименьшим расстоянием до
+     * излучателя, меньшим нынешнего. По диагонали — только если свободны обе клетки по осям (угол занятой не срезается).
+     * Равные — вразнобой по частице, чтобы пыль не шла одной ниткой. −1 — некуда.
+     */
+    private static int pick(Flow fl, char[] dist, Dust d) {
+        int c = d.cell, best = -1, bestD = dist[c], ties = 0, top = d.top;
+        int seed = (int) (d.r[1] * 1024) + c;
+        for (int a = 0; a < 6; a++) {
+            int m = c + F_OFF[a];
+            boolean fm = fl.free(m, top);
+            if (fm && dist[m] <= bestD && dist[m] != FAR) {
+                if (dist[m] < bestD) {
+                    bestD = dist[m];
+                    best = m;
+                    ties = 1;
+                } else if (best >= 0 && (seed + ++ties * 31) % ties == 0) {
+                    best = m;
+                }
+            }
+            if (!fm) {
+                continue;
+            }
+            for (int b = a + 1; b < 6; b++) {
+                if (b / 2 == a / 2) {
+                    continue; // та же ось
+                }
+                int n = c + F_OFF[b], m2 = m + F_OFF[b];
+                // по диагонали — только если она короче двух шагов по осям (на 2 ближе к излучателю)
+                if (!fl.free(n, top) || !fl.free(m2, top) || dist[m2] == FAR || dist[m2] > bestD || dist[m2] + 2 > dist[c]) {
+                    continue;
+                }
+                if (dist[m2] < bestD) {
+                    bestD = dist[m2];
+                    best = m2;
+                    ties = 1;
+                } else if (best >= 0 && (seed + ++ties * 31) % ties == 0) {
+                    best = m2;
+                }
+            }
+        }
+        return best;
+    }
+
+    /** Для /mrtest: сколько вокселей оторвалось при откате стадий и сколько не полетело (заперты напечатанным). */
+    static int debugStageSpawned(TileReplicator te) {
+        State s = STATES.get(te);
+        return s == null ? 0 : s.stSpawned;
+    }
+
+    static int debugStageHidden(TileReplicator te) {
+        State s = STATES.get(te);
+        return s == null ? 0 : s.stHidden;
+    }
+
 
     // =================================================================================================================
     // Мелочи

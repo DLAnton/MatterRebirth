@@ -92,7 +92,7 @@ public final class TestRun {
     /** /mrtest dissolve: режим, причина провала из проверки шага, замеры. */
     private static boolean dissolve, wasDissolve;
     /** /mrtest dissolve (5н-1+): сколько сеток было готово к началу прогона; предел худшего кадра распада, нс. */
-    private static int builtStart;
+    private static int builtStart, stageMark;
     private static final long WORST_FRAME_NS = 8_000_000;
     private static String fail;
     private static int peakRoll, peakDecay, spawnMark, builtMark, decaySpawn0, decayTicks, decayDrawn;
@@ -389,6 +389,11 @@ public final class TestRun {
         return te == null ? 0 : CloneDissolve.debugDust(te);
     }
 
+    private static int stageSpawned() {
+        TileReplicator te = machine();
+        return te == null ? 0 : CloneDissolve.debugStageSpawned(te);
+    }
+
     private static int spawned() {
         TileReplicator te = machine();
         return te == null ? 0 : CloneDissolve.debugSpawned(te);
@@ -400,7 +405,30 @@ public final class TestRun {
         Minecraft mc = Minecraft.getMinecraft();
         Runnable none = () -> {
         };
-        s.add(new Step("dissolve: clone at skin 85%, growing 1.5 s", () -> true, () -> server("skin"), 1500,
+        // 5н-2: откат стадий 0–4 — воксели слоя, снятые обратной волной, улетают пылью по полю путей
+        for (int n = 0; n < TileReplicator.STAGES - 1; n++) {
+            int stage = n;
+            s.add(new Step("dissolve: clone at stage " + n + " 85%, growing 1.5 s", () -> true, () -> {
+                server("poweron");
+                server("stage" + stage);
+            }, 1500, () -> expect(machine() != null && machine().getStage() == stage,
+                    "clone is not at stage " + stage + ": stage " + (machine() == null ? -1 : machine().getStage()))));
+            s.add(new Step("dissolve: power off, stage " + n + " rollback 5 s", () -> true, () -> {
+                stageMark = stageSpawned();
+                server("poweroff");
+            }, 5000, () -> {
+                TileReplicator te = machine();
+                int made = stageSpawned() - stageMark;
+                RenderDebug.always(te, "mrtest dissolve: stage " + stage + " rollback: voxels broke off " + made + ", no way out "
+                        + (te == null ? 0 : CloneDissolve.debugStageHidden(te)) + " (total), dust in air " + dust());
+                expect(light(BlockReplicator.Light.ROLLBACK), "no rollback of stage " + stage + " 5 s after power off");
+                expect(made > 0, "no voxel broke off during rollback of stage " + stage);
+            }));
+        }
+        s.add(new Step("dissolve: clone at skin 85%, growing 1.5 s", () -> true, () -> {
+            server("poweron");
+            server("skin");
+        }, 1500,
                 () -> expect(machine() != null && machine().getStage() == TileReplicator.STAGES - 1,
                         "clone is not at the skin stage: stage " + (machine() == null ? -1 : machine().getStage()))));
         s.add(new Step("dissolve: power off, skin rollback 6 s", () -> true, () -> server("poweroff"), 6000, () -> {
@@ -666,6 +694,9 @@ public final class TestRun {
                     CloneDissolve.dbgBuilt - builtStart, CloneDissolve.dbgCpuNs / 1e6, CloneDissolve.dbgSlices,
                     CloneDissolve.dbgMaxSliceNs / 1e6, peakRoll, peakDecay, spawned(), CloneDissolve.dbgWorstNs / 1e6,
                     CloneDissolve.dbgSumNs / 1e6 / n, CloneDissolve.dbgFrames));
+            TileReplicator tm = machine();
+            RenderDebug.always(tm, "mrtest dissolve stages 0-4: voxels broke off " + stageSpawned() + ", no way out "
+                    + (tm == null ? 0 : CloneDissolve.debugStageHidden(tm)) + ", dust flows built " + CloneDissolve.dbgFlows);
             RenderDebug.always(machine(), "mrtest dissolve worst frame: " + CloneDissolve.dbgWorstWhat);
         }
         RenderDebug.always(machine(), "mrtest finished: " + why + "; config restored");

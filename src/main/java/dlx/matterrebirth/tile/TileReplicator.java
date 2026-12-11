@@ -1117,6 +1117,11 @@ public class TileReplicator extends TileEntity implements ITickable {
                 debug("test: deploy restarted");
                 break;
             case "restart":
+            case "stage0": // /mrtest dissolve (5н-2): клон сразу на стадии N, 85 %, всё оплачено
+            case "stage1":
+            case "stage2":
+            case "stage3":
+            case "stage4":
             case "skin": // /mrtest dissolve (5н-1): клон сразу на коже 85 %, всё оплачено
             case "ready": // HudTest: сразу готовый клон (сцена настоящей машины)
                 stage = 0;
@@ -1139,6 +1144,12 @@ public class TileReplicator extends TileEntity implements ITickable {
                 debugNoInput = false;
                 debugNoUu = false;
                 debugSupply = true;
+                if (what.startsWith("stage")) {
+                    stage = what.charAt(5) - '0';
+                    progress = stageTotal() * 0.85;
+                    paid = 1;
+                    status = Status.GROWING;
+                }
                 if ("skin".equals(what)) {
                     stage = STAGES - 1;
                     progress = stageTotal() * 0.85;
