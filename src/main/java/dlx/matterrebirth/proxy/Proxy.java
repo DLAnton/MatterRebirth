@@ -55,6 +55,14 @@ public class Proxy {
     public void tickDeploy(dlx.matterrebirth.tile.TileReplicator te) {
     }
 
+    /** Звуки машины: гул, треск лазеров, откат (только клиент, каждый тик машины). */
+    public void tickMachineSound(dlx.matterrebirth.tile.TileReplicator te) {
+    }
+
+    /** Тревога у машины (только клиент). */
+    public void playMachineAlarm(dlx.matterrebirth.tile.TileReplicator te) {
+    }
+
     /** Ник игрока из списка игроков клиента (Tab), если он в сети; на сервере null. */
     @javax.annotation.Nullable
     public String onlineName(java.util.UUID id) {

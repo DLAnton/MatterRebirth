@@ -23,7 +23,7 @@ import java.util.Set;
 public class ConfigGuiFactory implements IModGuiFactory {
 
     /** Порядок разделов по именам категорий в файле; незнакомый раздел — перед отладкой. */
-    private static final List<String> ORDER = Arrays.asList("general", "balance", "client", "performance");
+    private static final List<String> ORDER = Arrays.asList("general", "balance", "client", "sound", "performance");
     private static final String LAST = "debug";
 
     @Override

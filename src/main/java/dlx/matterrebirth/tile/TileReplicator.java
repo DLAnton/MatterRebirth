@@ -494,6 +494,7 @@ public class TileReplicator extends TileEntity implements ITickable {
         if (world.isRemote) {
             refreshDeployPhase();
             MatterRebirth.proxy.tickDeploy(this);
+            MatterRebirth.proxy.tickMachineSound(this);
             // пузырьки от площадки, пока идёт рост и в баке есть UU (идея Антона 08.11); всплывшие доживают и без роста
             MatterRebirth.proxy.tickBubbles(world, pos, bubbles, getLookLight() == BlockReplicator.Light.GROW && getLookUu());
             tickShownGrowth();
@@ -723,7 +724,8 @@ public class TileReplicator extends TileEntity implements ITickable {
      * Облик для клиентов одним числом: биты 0–2 цвет колец, 3 есть UU, 4 есть энергия, 5–7 выращенных стадий,
      * 8–12 здоровье готового клона, 13–14 и 15–16 лампочки EU и UU (euLamp, uuLamp), 17 — есть текущая стадия
      * (шаблон выбран, рост начат, клон не готов и не погиб): её деление на экранчике горит цветом колец;
-     * 18 — откат (срез клона переливается, 5г), 19 — в слоте стоит якорь (планки экранчика).
+     * 18 — откат (срез клона переливается, 5г), 19 — в слоте стоит якорь (планки экранчика), 20 — гул машины
+     * (machineHums).
      */
     private int computeLook() {
         int l = computeLight().ordinal();
@@ -749,7 +751,29 @@ public class TileReplicator extends TileEntity implements ITickable {
         if (!inventory.getStackInSlot(ReplicatorInventory.ANCHOR).isEmpty()) {
             l |= 1 << 19;
         }
+        if (machineHums()) {
+            l |= 1 << 20;
+        }
         return l;
+    }
+
+    /**
+     * Гул машины (звуки, Антон 06.12): машина гудит, пока тратит энергию на работу — растит, удерживает выращенные
+     * слои или поддерживает жизнь готового клона (в том числе на паузе, в «Нужно UU», «Мало EU», «Диапаузе»,
+     * «Перегрузке»). Пустая камера ничего не держит — тишина; без питания (откат, «Нет питания») гул глохнет.
+     */
+    private boolean machineHums() {
+        Status s = shownStatus();
+        return euUseKind() != EU_USE_NONE && s != Status.NO_POWER && s != Status.ROLLBACK && s != Status.DEAD;
+    }
+
+    /** Облик уже пришёл с сервера (до этого все getLook* — «ничего»). */
+    public boolean isLookKnown() {
+        return look >= 0;
+    }
+
+    public boolean getLookHum() {
+        return look >= 0 && (look & (1 << 20)) != 0;
     }
 
     /** Новый облик уходит клиентам, когда продержался LOOK_DELAY тиков (первый — сразу). */
@@ -963,8 +987,8 @@ public class TileReplicator extends TileEntity implements ITickable {
     }
 
     /**
-     * Событие блока на клиенте: тревога звучит через звуковую систему IC2 (её громкость и дальность из настроек IC2),
-     * звуком остановки машин IC2. На сервере событие только подтверждается, чтобы ушло клиентам рядом.
+     * Событие блока на клиенте: тревога звучит у машины (свой звук, MachineSounds). На сервере событие только
+     * подтверждается, чтобы ушло клиентам рядом.
      */
     @Override
     public boolean receiveClientEvent(int id, int type) {
@@ -977,10 +1001,9 @@ public class TileReplicator extends TileEntity implements ITickable {
         return true;
     }
 
-    /** Тревога у машины (только на клиенте): звук остановки машин IC2 через звуковую систему IC2. */
+    /** Тревога у машины (только на клиенте): один цикл 3 с — три импульса сирены в соль с эхом цеха (Антон 06.12). */
     private void playAlarm() {
-        ic2.core.IC2.audioManager.playOnce(this, ic2.core.audio.PositionSpec.Center, "Machines/InterruptOne.ogg", true,
-                ic2.core.IC2.audioManager.getDefaultVolume());
+        MatterRebirth.proxy.playMachineAlarm(this);
     }
 
     /**
