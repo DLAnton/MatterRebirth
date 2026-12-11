@@ -356,8 +356,6 @@ public class TileReplicator extends TileEntity implements ITickable {
      */
     private static final int ROLLBACK_SHOW = 20;
     private int rollbackShown;
-    /** Пузырьки в камере (только клиент): двигает ProxyClient.tickBubbles, рисует RenderReplicator. */
-    private final List<float[]> bubbles = new ArrayList<>();
 
     /*
      * 5и: развёртывание при сборке (раскадровка «Рождение клона», Антон 29.11). Сервер запоминает время мира сборки и
@@ -495,8 +493,6 @@ public class TileReplicator extends TileEntity implements ITickable {
             refreshDeployPhase();
             MatterRebirth.proxy.tickDeploy(this);
             MatterRebirth.proxy.tickMachineSound(this);
-            // пузырьки от площадки, пока идёт рост и в баке есть UU (идея Антона 08.11); всплывшие доживают и без роста
-            MatterRebirth.proxy.tickBubbles(world, pos, bubbles, getLookLight() == BlockReplicator.Light.GROW && getLookUu());
             tickShownGrowth();
             tickHologram();
             if (decay > 0) {
@@ -854,10 +850,6 @@ public class TileReplicator extends TileEntity implements ITickable {
     /** В слоте якоря стоит якорь. */
     public boolean getLookAnchor() {
         return look >= 0 && (look & (1 << 19)) != 0;
-    }
-
-    public List<float[]> getBubbles() {
-        return bubbles;
     }
 
     // --- 5и: развёртывание ---

@@ -9,8 +9,6 @@ import dlx.matterrebirth.network.CloneListMessage;
 import dlx.matterrebirth.network.MRNetwork;
 import dlx.matterrebirth.network.NeuroInfoMessage;
 import dlx.matterrebirth.recipe.MRRecipes;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.world.World;
 import net.minecraftforge.fml.common.network.NetworkRegistry;
 
 import java.util.List;
@@ -45,10 +43,6 @@ public class Proxy {
 
     /** Сводка и сведения полноэкранной «Нейросвязи» (только клиент). */
     public void onNeuroInfo(NeuroInfoMessage.Summary summary, @javax.annotation.Nullable NeuroInfoMessage.Details details) {
-    }
-
-    /** Пузырьки UU в камере репликатора (только клиент; на сервере ничего). */
-    public void tickBubbles(World world, BlockPos pos, List<float[]> bubbles, boolean spawn) {
     }
 
     /** 5и: пар из швов при развёртывании машины (только клиент). */

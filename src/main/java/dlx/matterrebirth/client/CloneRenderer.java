@@ -67,7 +67,7 @@ final class CloneRenderer {
      * Ступни: клон парит в 1,5 пикселя над полом колодца (пол — 2/16 блока), покачивание: размах и период в тиках
      * (5д: ±0,5 пикселя, заметнее прежнего; подобрать в игре).
      */
-    private static final float FEET = 3.5F / 16, BOB = 0.5F / 16, BOB_TICKS = 80;
+    private static final float FEET = 3.5F / 16;
     /** Центр площадки в модели машины (1/16 блока), как у кольца пола (было 7,5 по глубине — на полпикселя к лицу, Антон 08.11). */
     static final float CENTER_X = 8, CENTER_Z = 8;
     /** Погибший клон сдвинут назад на столько пикселей клона: середина его наклонённой фигуры — над центром площадки. */
@@ -363,7 +363,7 @@ final class CloneRenderer {
 
     /**
      * Нарисовать клона. Вызывается отрисовщиком машины в координатах модели (1/16 блока, лицо машины — z = 0),
-     * до пузырьков и до полупрозрачного слоя (стекло и UU ложатся поверх).
+     * до полупрозрачного слоя (стекло ложится поверх).
      */
     static void render(RenderReplicator renderer, TileReplicator te, float partialTicks) {
         boolean dead = te.isDecaying();
@@ -1134,10 +1134,13 @@ final class CloneRenderer {
     /** Масштаб клона: пиксель клона в пикселях модели машины. */
     static final float SCALE = HEIGHT * 16 / 32;
 
-    /** Подъём ступней над началом модели машины, пиксели модели: FEET и покачивание BOB (одно на render и лучи). */
+    /**
+     * Подъём ступней над началом модели машины, пиксели модели. 5н-10 (Антон 08.12): клон не покачивается — покачивание
+     * осталось от жидкой UU в колбе, теперь тело неподвижно держит поле, и воксели, пути пыли и концы лучей совпадают
+     * без подгонки.
+     */
     static float feetPx(TileReplicator te, float partialTicks) {
-        float time = te.getWorld().getTotalWorldTime() % 24000 + partialTicks + (te.getPos().hashCode() & 63);
-        return (FEET + BOB * (float) Math.sin(Math.PI * 2 * time / BOB_TICKS)) * 16;
+        return FEET * 16;
     }
 
     /**

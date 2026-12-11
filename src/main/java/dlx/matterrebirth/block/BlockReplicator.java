@@ -71,17 +71,15 @@ public class BlockReplicator extends Block implements IWrenchable {
     }
 
     /*
-     * Облик машины (этап 5а, решения Антона 08.11). Свойства LIGHT и UU не хранятся в блоке: их даёт машина
-     * (getActualState), значит смена вида не трогает мир, только перерисовку. Стекло всегда светлое; пока в баке есть UU,
-     * камера заполнена почти прозрачной жидкой материей IC2 — частью модели в полупрозрачном слое (ReplicatorBakedModel).
+     * Облик машины (этап 5а, решения Антона 08.11). Свойство LIGHT не хранится в блоке: его даёт машина
+     * (getActualState), значит смена вида не трогает мир, только перерисовку. Стекло всегда светлое. С 5н-6 жидкой UU
+     * в камере нет (свойства UU у блока тоже): о UU в баке говорят «заряженные» излучатели, их рисует RenderReplicator.
      */
 
     /** Цвет колец пола и излучателя: как цвет строки состояния окна. */
     public static final PropertyEnum<Light> LIGHT = PropertyEnum.create("light", Light.class);
-    /** В баке есть UU: камера за стеклом заполнена UU. */
-    public static final PropertyBool UU = PropertyBool.create("uu");
     /**
-     * 5и: идёт развёртывание, закрытая модель — без UU и без полосы грани, где ходит крышка паза (её рисует
+     * 5и: идёт развёртывание, закрытая модель — без полосы грани, где ходит крышка паза (её рисует
      * ReplicatorDeploy); стекло на месте. Тоже только от машины (getActualState), в мире не хранится.
      */
     public static final PropertyBool DEPLOY = PropertyBool.create("deploy");
@@ -113,7 +111,7 @@ public class BlockReplicator extends Block implements IWrenchable {
         setSoundType(SoundType.METAL);
         setHarvestLevel("pickaxe", 1);
         setDefaultState(blockState.getBaseState().withProperty(FACING, EnumFacing.NORTH).withProperty(PART, Part.LOWER)
-                .withProperty(LIGHT, Light.OFF).withProperty(UU, false).withProperty(DEPLOY, false));
+                .withProperty(LIGHT, Light.OFF).withProperty(DEPLOY, false));
     }
 
     /**
@@ -341,7 +339,7 @@ public class BlockReplicator extends Block implements IWrenchable {
 
     @Override
     protected BlockStateContainer createBlockState() {
-        return new BlockStateContainer(this, FACING, PART, LIGHT, UU, DEPLOY);
+        return new BlockStateContainer(this, FACING, PART, LIGHT, DEPLOY);
     }
 
     // --- облик (этап 5а) ---
@@ -359,7 +357,7 @@ public class BlockReplicator extends Block implements IWrenchable {
         return te instanceof TileReplicator ? (TileReplicator) te : null;
     }
 
-    /** Цвет колец и UU в камере берутся у машины (у обеих частей — у нижней). */
+    /** Цвет колец берётся у машины (у обеих частей — у нижней). */
     @Override
     public IBlockState getActualState(IBlockState state, IBlockAccess world, BlockPos pos) {
         TileReplicator te = lowerTile(state, world, pos);
@@ -367,8 +365,7 @@ public class BlockReplicator extends Block implements IWrenchable {
             return state;
         }
         boolean closed = te.getDeployPhase() == 1; // 5и: пока машина закрыта, кольца погашены
-        return state.withProperty(LIGHT, closed ? Light.OFF : te.getLookLight()).withProperty(UU, te.getLookUu())
-                .withProperty(DEPLOY, closed);
+        return state.withProperty(LIGHT, closed ? Light.OFF : te.getLookLight()).withProperty(DEPLOY, closed);
     }
 
     /** Обе части слабо светятся, пока кольца горят. */
@@ -404,8 +401,8 @@ public class BlockReplicator extends Block implements IWrenchable {
     }
 
     /**
-     * Корпус рисуется в непрозрачном слое, стекло и UU в камере — в полупрозрачном (как ванильное цветное стекло и вода:
-     * так их понимают и шейдеры). Какие грани в каком слое, решает модель ReplicatorBakedModel (по текстуре).
+     * Корпус рисуется в непрозрачном слое, стекло камеры — в полупрозрачном (как ванильное цветное стекло: так его
+     * понимают и шейдеры). Какие грани в каком слое, решает модель ReplicatorBakedModel (по текстуре).
      */
     @Override
     public boolean canRenderInLayer(IBlockState state, BlockRenderLayer layer) {

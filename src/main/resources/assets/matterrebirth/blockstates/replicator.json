@@ -68,10 +68,6 @@
         }
       }
     },
-    "uu": {
-      "false": {},
-      "true": {}
-    },
     "deploy": {
       "true": {},
       "false": {}
