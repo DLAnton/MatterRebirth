@@ -535,7 +535,7 @@ public final class CloneDissolve {
         long lastDrawMs;
         long frameNs;
         /** Части кадра, нс (журнал худшего кадра): сетка (картинка скина, списки), тело, шаг пыли, отрисовка пыли; оторвалось за кадр. */
-        long meshNs, bodyNs, stepNs, dustDrawNs;
+        long meshNs, bodyNs, glowNs, stepNs, dustDrawNs;
         int frameSpawn;
         /** Для /mrtest: сколько секунд прошло по часам пыли (должно идти вровень с настоящими, кроме паузы игры). */
         double dustClock;
@@ -633,6 +633,7 @@ public final class CloneDissolve {
             }
             GlStateManager.popMatrix();
         }
+        long tg = System.nanoTime();
         // фронт: воксели, которые фронт уже прошёл, светятся переливом на месте (сложением поверх своих граней)
         if (ke > kf) {
             OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240, 240);
@@ -681,6 +682,7 @@ public final class CloneDissolve {
         long t2 = System.nanoTime();
         s.frameNs += t2 - t0;
         s.bodyNs += t2 - t1;
+        s.glowNs += t2 - tg;
         s.frameSpawn += s.spawned - spawned0;
         if (RenderDebug.on()) {
             RenderDebug.state(te, "dissolve", (dead ? "decay" : "skin rollback") + " voxels: front " + (int) (f * 100) + "%, glow keys "
@@ -885,9 +887,9 @@ public final class CloneDissolve {
         if (s.frameNs > 0 && !shadow) {
             boolean worst = s.frameNs > dbgWorstNs;
             if (worst || s.frameNs > SLOW_FRAME_NS) {
-                String what = String.format("%.2f ms = mesh %.2f (skin image read %.2f, list slice %.2f) + body %.2f + dust step "
+                String what = String.format("%.2f ms = mesh %.2f (skin image read %.2f, list slice %.2f) + body %.2f (front glow %.2f) + dust step "
                                 + "%.2f + dust draw %.2f; dust in air %d, broke off this frame %d, %s", s.frameNs / 1e6, s.meshNs / 1e6,
-                        fPixelsNs / 1e6, fListsNs / 1e6, s.bodyNs / 1e6, s.stepNs / 1e6, s.dustDrawNs / 1e6, s.dust.size(),
+                        fPixelsNs / 1e6, fListsNs / 1e6, s.bodyNs / 1e6, s.glowNs / 1e6, s.stepNs / 1e6, s.dustDrawNs / 1e6, s.dust.size(),
                         s.frameSpawn, s.dead ? "decay" : "skin");
                 if (worst) {
                     dbgWorstWhat = what;
@@ -901,7 +903,7 @@ public final class CloneDissolve {
             dbgFrames++;
         }
         if (!shadow) {
-            s.frameNs = s.meshNs = s.bodyNs = s.stepNs = s.dustDrawNs = 0;
+            s.frameNs = s.meshNs = s.bodyNs = s.glowNs = s.stepNs = s.dustDrawNs = 0;
             s.frameSpawn = 0;
             fPixelsNs = fListsNs = 0;
         }
