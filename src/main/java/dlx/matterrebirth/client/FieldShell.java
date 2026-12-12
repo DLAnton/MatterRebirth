@@ -290,8 +290,6 @@ final class FieldShell {
         boolean tearMode;
     }
 
-    /** Доля широкого свечения у кромки, когда саму кромку рисует тонкая линия. */
-    static final float WIDE_GLOW = 0.3F;
     private static final float[] COS = new float[1024];
 
     static {
@@ -309,14 +307,14 @@ final class FieldShell {
      * видна). Камера — в координатах оболочки. Возвращает число видимых вершин.
      */
     int shade(Look k, float camX, float camY, float camZ, int[] out) {
-        return shade(k, camX, camY, camZ, out, null);
+        return shade(k, camX, camY, camZ, out, null, null);
     }
 
     /**
      * То же, но с расстоянием до кромки в sd (минус — за кромкой, скрыто): цвет считается и у скрытых вершин рядом с
      * кромкой — край проводит текстура-профиль по sd для каждого пикселя, а не сетка по вершинам.
      */
-    int shade(Look k, float camX, float camY, float camZ, int[] out, float[] sd) {
+    int shade(Look k, float camX, float camY, float camZ, int[] out, float[] sd, int[] glowOut) {
         int seen = 0;
         float form = k.form, diss = k.diss, t = k.time;
         float edge = 0.12F + k.soft * 0.5F, dissGain = 1 - k.soft * 0.6F;
@@ -338,6 +336,9 @@ final class FieldShell {
             }
             if (d < 0 && (sd == null || d < -1.5F)) {
                 out[i] = 0;
+                if (glowOut != null) {
+                    glowOut[i] = 0;
+                }
                 continue;
             }
             float x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
@@ -357,7 +358,13 @@ final class FieldShell {
                 glow += (float) Math.exp(-fd * fd / 0.12F) * k.fglow;
             }
             if (sd != null) {
-                glow *= WIDE_GLOW; // у самой кромки горит тонкая линия из текстуры-профиля, широкое свечение — лишь подложка
+                // свечение кромки рисует текстура-профиль для каждого пикселя (та же формула exp(−d²/0,12)); здесь — его
+                // цвет в вершине: состояние поля со спектром по углу взгляда, как в раскадровке
+                float gk = (diss >= 0 && (form < 0 || dd <= fd) ? dissGain : k.fglow) * k.op * 255;
+                int gr = (int) (((k.r + (sr - k.r) * 0.6F) * 0.9F + 0.25F) * gk), gg = (int) (((k.g + (sg - k.g) * 0.6F) * 0.9F + 0.25F) * gk),
+                        gb = (int) (((k.b + (sb - k.b) * 0.6F) * 0.9F + 0.25F) * gk);
+                glowOut[i] = 0xFF000000 | (gb > 255 ? 255 : gb) << 16 | (gg > 255 ? 255 : gg) << 8 | (gr > 255 ? 255 : gr);
+                glow = 0;
             }
             if (glow > 0) {
                 r += ((k.r + (sr - k.r) * 0.6F) * 0.9F + 0.25F) * glow;
@@ -373,11 +380,4 @@ final class FieldShell {
         return seen;
     }
 
-    /** Цвет тонкой линии по самой кромке (цвет состояния, чуть к белому), сила gain: r, g, b в out. */
-    static void edgeColor(Look k, float gain, float[] out) {
-        float m = k.op * gain * (k.diss >= 0 ? 1 - k.soft * 0.6F : k.fglow);
-        out[0] = Math.min(1, (k.r * 0.75F + 0.3F) * m);
-        out[1] = Math.min(1, (k.g * 0.75F + 0.3F) * m);
-        out[2] = Math.min(1, (k.b * 0.75F + 0.3F) * m);
-    }
 }
