@@ -38,7 +38,7 @@ public class NeuroHelmetSprite extends TextureAtlasSprite {
         try (IResource ic2 = manager.getResource(source)) {
             ByteArrayOutputStream png = new ByteArrayOutputStream();
             ImageIO.write(NeuroEye.recolor(TextureUtil.readBufferedImage(ic2.getInputStream()), false), "png", png);
-            IResource resource = new UuChamberSprite.Translucent(ic2, png.toByteArray());
+            IResource resource = new PatchedResource(ic2, png.toByteArray());
             loadSprite(PngSizeInfo.makeFromResource(resource), resource.getMetadata("animation") != null);
             loadSpriteFrames(resource, Minecraft.getMinecraft().gameSettings.mipmapLevels + 1);
             return false;

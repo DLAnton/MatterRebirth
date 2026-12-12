@@ -353,7 +353,11 @@ final class LaserProjectors {
         }
         s.prevStage = te.getStage();
         boolean moving = !snap && s.still < MOVE_HOLD;
-        boolean want = wantOut(te, moving);
+        // 5н-2 (раскадровка «Распад клона»): при откате печати нет — лучей нет, проекторы уходят в гнёзда; ткань
+        // рассыпается сама. С выключенным «Распад вокселями» — как до 5н (лучи цвета отката).
+        boolean idleRollback = MRConfig.PERFORMANCE.cloneDissolve
+                && (te.getLookLight() == BlockReplicator.Light.ROLLBACK || te.getLookRollback());
+        boolean want = wantOut(te, moving) && !idleRollback;
         if (want) {
             s.offFor = 0;
             if (!s.out) {
@@ -376,7 +380,8 @@ final class LaserProjectors {
         // лучи — пока рост или откат по облику, а также пока линия идёт (облик ещё не пришёл): цвет по откату
         boolean rollback = light == BlockReplicator.Light.ROLLBACK || te.getLookRollback();
         // дальше подробной отрисовки лучей нет: проекторы стоят снаружи, поиск вокселей и проверка лучей не считаются
-        boolean beams = !far && (light == BlockReplicator.Light.GROW || light == BlockReplicator.Light.ROLLBACK || moving);
+        boolean beams = !far && !idleRollback
+                && (light == BlockReplicator.Light.GROW || light == BlockReplicator.Light.ROLLBACK || moving);
         s.beamRgb = rollback ? Shimmer.color(te.getWorld()) : -1;
         boolean calib = s.out && s.since < CALIB_END; // калибровка: фиксированные 0,6 с после выдвижения
         float t = (te.getWorld().getTotalWorldTime() + partialTicks) / 20F;
@@ -591,7 +596,7 @@ final class LaserProjectors {
                         }
                     }
                     // конец луча, как он рисуется в этот кадр: стоит ли он на месте, пока линия роста движется.
-                    // Точное равенство: верная цель качается вместе с клоном (BOB) и хоть немного, но сдвигается,
+                    // Точное равенство: верная цель идёт за линией роста и хоть немного, но сдвигается,
                     // а залипший луч держит одну и ту же точку в координатах машины
                     if (p.show && st0ok && !paused && moving) {
                         boolean same = p.st[0] == st0x && p.st[1] == st0y && p.st[2] == st0z;

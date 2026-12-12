@@ -38,6 +38,12 @@ import java.util.function.BooleanSupplier;
  * без питания с мышц до нервов (с паузой игры и F3+T на откате), снова рост до готового клона. Каждый шаг — строка
  * «mrtest step» в журнале; Claude читает журнал. /mrtest [скорость 1–16, по умолчанию 4] — запуск, /mrtest stop — стоп.
  * На время прогона включён журнал (debugLog) и ускорение машины; настройки потом возвращаются.
+ * <p>
+ * /mrtest dissolve [скорость] (5н-1, Антон 07.12: «Нужны автотесты»): клон сразу на коже, откат кожи вокселями без
+ * питания — пауза игры, F3+T, выключенная настройка, отход, тени, возврат питания; потом гибель и распад до конца.
+ * Каждый шаг сам проверяет итог (рисуется ли распад вокселями, отрываются ли воксели, замирает ли пыль на паузе, гаснет
+ * ли после возврата питания, пересобираются ли сетки после F3+T) и останавливает прогон с причиной (FAILED); в конце —
+ * строка «mrtest dissolve summary» с пиком пыли и временем кадра распада.
  */
 public final class TestRun {
 
@@ -49,6 +55,8 @@ public final class TestRun {
         /** Сколько держать шаг, мс (0 — сразу дальше), и что сделать в конце. */
         final long holdMs;
         final Runnable end;
+        /** Посередине выдержки (для проверок «до/после»), может быть null. */
+        Runnable mid;
 
         Step(String name, BooleanSupplier when, Runnable start, long holdMs, Runnable end) {
             this.name = name;
@@ -56,6 +64,11 @@ public final class TestRun {
             this.start = start;
             this.holdMs = holdMs;
             this.end = end;
+        }
+
+        Step mid(Runnable r) {
+            mid = r;
+            return this;
         }
     }
 
@@ -73,7 +86,18 @@ public final class TestRun {
     private static float lastPlace = -1;
     private static long lastMove;
     private static final long STALL_MS = 30 * 1000;
-    private static boolean holding;
+    /** /mrtest dissolve: сколько ждать пересборки вокселей после F3+T (сама перезагрузка — несколько секунд). */
+    private static final long RELOAD_WAIT_MS = 30 * 1000;
+    private static boolean holding, midDone;
+    /** /mrtest dissolve: режим, причина провала из проверки шага, замеры. */
+    private static boolean dissolve, wasDissolve;
+    /** /mrtest dissolve (5н-1+): сколько сеток было готово к началу прогона; предел худшего кадра распада, нс. */
+    private static int builtStart, stageMark;
+    private static final long WORST_FRAME_NS = 8_000_000;
+    private static String fail;
+    private static int peakRoll, peakDecay, spawnMark, builtMark, decaySpawn0, decayTicks, decayDrawn;
+    private static double ageMark, clockMark;
+    private static long clockMs;
     private static BlockPos pos;
     private static int dim;
     private static double homeX, homeY, homeZ;
@@ -103,7 +127,7 @@ public final class TestRun {
 
         @Override
         public String getUsage(ICommandSender sender) {
-            return "/mrtest [speed 1-16] | /mrtest stop";
+            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest stop";
         }
 
         @Override
@@ -123,13 +147,21 @@ public final class TestRun {
                 return;
             }
             int speed = 4;
-            if (args.length > 0) {
+            int a0 = 0;
+            dissolve = args.length > 0 && "dissolve".equals(args[0]);
+            if (dissolve) {
+                a0 = 1;
+            }
+            if (args.length > a0) {
                 try {
-                    speed = Math.max(1, Math.min(16, Integer.parseInt(args[0])));
+                    speed = Math.max(1, Math.min(16, Integer.parseInt(args[a0])));
                 } catch (NumberFormatException e) {
                     say(getUsage(sender));
                     return;
                 }
+            }
+            if (dissolve) {
+                speed = Math.min(speed, 4); // откат кожи с ~88 % должен пережить все шаги (при x4 ~53 с, шаги ~30 с); рост 1,5 с не успевает до готового
             }
             start(speed);
         }
@@ -171,15 +203,24 @@ public final class TestRun {
         wasLed = MRConfig.PERFORMANCE.ledPrint;
         wasLasers = MRConfig.PERFORMANCE.laserProjectors;
         wasShadows = MRConfig.PERFORMANCE.cloneShadows;
+        wasDissolve = MRConfig.PERFORMANCE.cloneDissolve;
+        MRConfig.PERFORMANCE.cloneDissolve = true;
+        fail = null;
+        peakRoll = peakDecay = decayTicks = decayDrawn = 0;
+        CloneDissolve.dbgWorstNs = CloneDissolve.dbgSumNs = CloneDissolve.dbgFrames = 0;
+        CloneDissolve.dbgCpuNs = CloneDissolve.dbgMaxSliceNs = 0;
+        CloneDissolve.dbgSlices = 0;
+        CloneDissolve.dbgWorstWhat = "";
+        builtStart = CloneDissolve.dbgBuilt;
         MRConfig.DEBUG.debugLog = true;
         MRConfig.DEBUG.debugReplicatorSpeed = speed;
-        steps = plan();
+        steps = dissolve ? planDissolve() : plan();
         index = 0;
         holding = false;
         waitStart = runStart = lastMove = System.currentTimeMillis();
         shown = 0;
         lastPlace = -1;
-        RenderDebug.always(te, "mrtest started: speed x" + speed + ", " + steps.size() + " steps, player at "
+        RenderDebug.always(te, "mrtest" + (dissolve ? " dissolve" : "") + " started: speed x" + speed + ", " + steps.size() + " steps, player at "
                 + String.format("%.1f %.1f %.1f", homeX, homeY, homeZ) + ", config before: debugLog " + wasLog
                 + ", ledPrint " + wasLed + ", laserProjectors " + wasLasers + ", cloneShadows " + wasShadows
                 + ", detailDistance " + MRConfig.PERFORMANCE.detailDistance);
@@ -310,6 +351,175 @@ public final class TestRun {
         return s;
     }
 
+    /** Проверка шага /mrtest dissolve: не выполнено — запомнить причину (onTick остановит прогон). */
+    private static void expect(boolean ok, String why) {
+        if (!ok && fail == null) {
+            fail = why;
+        }
+    }
+
+    /** Тело рисовалось вокселями не позже ms назад. */
+    private static boolean drawn(long ms) {
+        TileReplicator te = machine();
+        long t = te == null ? 0 : CloneDissolve.debugLastDraw(te);
+        return t > 0 && System.currentTimeMillis() - t <= ms;
+    }
+
+    /** Начало замера часов пыли (середина шага). */
+    private static void clockMark() {
+        TileReplicator te = machine();
+        clockMark = te == null ? 0 : CloneDissolve.debugDustClock(te);
+        clockMs = System.currentTimeMillis();
+    }
+
+    /**
+     * Часы пыли идут вровень с настоящими (не медленнее 80 %): иначе пыль копится и не гаснет (07.12: проход теней
+     * шейдерпака сбрасывал часы, пыль старела в разы медленнее). Пыль в воздухе всё время замера — откат идёт.
+     */
+    private static void clockCheck(String where) {
+        TileReplicator te = machine();
+        double ran = (te == null ? 0 : CloneDissolve.debugDustClock(te)) - clockMark;
+        double real = (System.currentTimeMillis() - clockMs) / 1000.0;
+        RenderDebug.always(te, String.format("mrtest dissolve: dust clock %.2f s of %.2f s real (%s), dust in air %d", ran, real, where, dust()));
+        expect(ran >= 0.8 * real, String.format("dust ages too slowly (%s): %.2f s of %.2f s real", where, ran, real));
+    }
+
+    private static int dust() {
+        TileReplicator te = machine();
+        return te == null ? 0 : CloneDissolve.debugDust(te);
+    }
+
+    private static int stageSpawned() {
+        TileReplicator te = machine();
+        return te == null ? 0 : CloneDissolve.debugStageSpawned(te);
+    }
+
+    private static int spawned() {
+        TileReplicator te = machine();
+        return te == null ? 0 : CloneDissolve.debugSpawned(te);
+    }
+
+    /** 5н-1: откат кожи и распад погибшего вокселями (раскадровка «Распад клона»). */
+    private static List<Step> planDissolve() {
+        List<Step> s = new ArrayList<>();
+        Minecraft mc = Minecraft.getMinecraft();
+        Runnable none = () -> {
+        };
+        // 5н-2: откат стадий 0–4 — воксели слоя, снятые обратной волной, улетают пылью по полю путей
+        for (int n = 0; n < TileReplicator.STAGES - 1; n++) {
+            int stage = n;
+            s.add(new Step("dissolve: clone at stage " + n + " 85%, growing 1.5 s", () -> true, () -> {
+                server("poweron");
+                server("stage" + stage);
+            }, 1500, () -> expect(machine() != null && machine().getStage() == stage,
+                    "clone is not at stage " + stage + ": stage " + (machine() == null ? -1 : machine().getStage()))));
+            s.add(new Step("dissolve: power off, stage " + n + " rollback 5 s", () -> true, () -> {
+                stageMark = stageSpawned();
+                server("poweroff");
+            }, 5000, () -> {
+                TileReplicator te = machine();
+                int made = stageSpawned() - stageMark;
+                RenderDebug.always(te, "mrtest dissolve: stage " + stage + " rollback: voxels broke off " + made + ", no way out "
+                        + (te == null ? 0 : CloneDissolve.debugStageHidden(te)) + " (total), dust in air " + dust());
+                expect(light(BlockReplicator.Light.ROLLBACK), "no rollback of stage " + stage + " 5 s after power off");
+                expect(made > 0, "no voxel broke off during rollback of stage " + stage);
+            }));
+        }
+        s.add(new Step("dissolve: clone at skin 85%, growing 1.5 s", () -> true, () -> {
+            server("poweron");
+            server("skin");
+        }, 1500,
+                () -> expect(machine() != null && machine().getStage() == TileReplicator.STAGES - 1,
+                        "clone is not at the skin stage: stage " + (machine() == null ? -1 : machine().getStage()))));
+        s.add(new Step("dissolve: power off, skin rollback 6 s", () -> true, () -> server("poweroff"), 6000, () -> {
+            expect(light(BlockReplicator.Light.ROLLBACK), "no rollback 6 s after power off, light " + (machine() == null ? null : machine().getLookLight()));
+            expect(drawn(1500), "skin rollback is not drawn with voxels (setting on, player near)");
+            expect(spawned() > 0, "no voxel broke off during skin rollback");
+            clockCheck("rollback");
+        }).mid(TestRun::clockMark));
+        s.add(new Step("dissolve: game paused (Esc) 3 s during rollback", () -> true, () -> mc.displayGuiScreen(new GuiIngameMenu()), 3000,
+                () -> {
+                    TileReplicator te = machine();
+                    double a = te == null ? 0 : CloneDissolve.debugAgeSum(te);
+                    expect(Math.abs(a - ageMark) < 1e-6, String.format("dust moved while the game was paused: ages %.3f -> %.3f", ageMark, a));
+                    mc.displayGuiScreen(null);
+                }).mid(() -> {
+                    TileReplicator te = machine();
+                    ageMark = te == null ? 0 : CloneDissolve.debugAgeSum(te);
+                    RenderDebug.always(te, "mrtest dissolve: dust in air while paused " + dust());
+                }));
+        // F3+T держит игру несколько секунд (у Антона ~6 с) без тиков и кадров: часы идут, а пересборки ещё нет —
+        // поэтому не фиксированная выдержка, а ожидание пересборки и первой отрисовки (не дольше RELOAD_WAIT_MS)
+        s.add(new Step("dissolve: F3+T during rollback", () -> true, () -> {
+            builtMark = CloneDissolve.dbgBuilt;
+            mc.scheduleResourcesRefresh();
+        }, 0, none));
+        s.add(new Step("dissolve: voxels rebuilt and drawn after F3+T, 2 s",
+                () -> CloneDissolve.dbgBuilt > builtMark && drawn(300) || System.currentTimeMillis() - waitStart > RELOAD_WAIT_MS,
+                () -> RenderDebug.always(machine(), "mrtest dissolve: redrawn " + (System.currentTimeMillis() - waitStart) + " ms after F3+T"),
+                2000, () -> {
+                    expect(CloneDissolve.dbgBuilt > builtMark, "voxel meshes were not rebuilt " + RELOAD_WAIT_MS / 1000 + " s after F3+T");
+                    expect(drawn(1500), "voxels not drawn after F3+T");
+                }));
+        s.add(new Step("dissolve: setting 'voxel dissolve' off 4 s", () -> true, () -> MRConfig.PERFORMANCE.cloneDissolve = false, 4000,
+                () -> {
+                    expect(!drawn(3000), "voxels still drawn with the setting off");
+                    MRConfig.PERFORMANCE.cloneDissolve = true;
+                }));
+        s.add(new Step("dissolve: player 48 blocks away 4 s (beyond detail distance)", () -> true, () -> teleport(homeX + 48, homeY, homeZ), 4000,
+                () -> {
+                    expect(!drawn(3000), "voxels drawn beyond detail distance");
+                    teleport(homeX, homeY, homeZ);
+                }));
+        s.add(new Step("dissolve: clone shadows on 4 s", () -> drawn(300) || System.currentTimeMillis() - waitStart > 10000, () -> MRConfig.PERFORMANCE.cloneShadows = true, 4000, () -> {
+            expect(drawn(1500), "voxels not drawn with clone shadows on");
+            clockCheck("clone shadows on");
+            MRConfig.PERFORMANCE.cloneShadows = wasShadows;
+        }).mid(TestRun::clockMark));
+        s.add(new Step("dissolve: power on 4 s: no new voxels break off, dust drains", () -> true, () -> server("poweron"), 4000, () -> {
+            expect(spawned() == spawnMark, "voxels still break off 2-4 s after power returned: " + (spawned() - spawnMark));
+            expect(dust() == 0, "dust still in air 4 s after power returned: " + dust());
+        }).mid(() -> spawnMark = spawned()));
+        s.add(new Step("dissolve: power off again 3 s", () -> true, () -> server("poweroff"), 3000, none));
+        s.add(new Step("dissolve: clone dies, decay starts", () -> true, () -> {
+            server("die");
+            decaySpawn0 = -1;
+        }, 2000, () -> expect(machine() != null && machine().isDecaying(), "decay did not start after the clone died")));
+        s.add(new Step("dissolve: decay to the end, dust drains 4 s", () -> machine() != null && !machine().isDecaying(), none, 4000, () -> {
+            int made = spawned() - Math.max(0, decaySpawn0);
+            expect(decayTicks == 0 || decayDrawn >= decayTicks * 8 / 10,
+                    "decay drawn with voxels only " + decayDrawn + " of " + decayTicks + " ticks");
+            expect(made > 1000, "too few voxels broke off during decay: " + made);
+            expect(dust() == 0, "dust still in air 4 s after decay: " + dust());
+            // 5н-1+: сетки считаются в фоне и грузятся порциями — кадры с загрузкой больше не исключаются из замера
+            expect(CloneDissolve.dbgBuilt > builtStart, "no voxel mesh became ready during the run");
+            expect(CloneDissolve.dbgWorstNs < WORST_FRAME_NS, String.format("dissolve frame worst over the %.0f ms limit: %s",
+                    WORST_FRAME_NS / 1e6, CloneDissolve.dbgWorstWhat));
+        }));
+        return s;
+    }
+
+    /** Замеры /mrtest dissolve на каждом тике клиента. */
+    private static void measure() {
+        TileReplicator te = machine();
+        if (te == null) {
+            return;
+        }
+        int d = dust();
+        if (te.isDecaying()) {
+            if (decaySpawn0 < 0) {
+                decaySpawn0 = spawned();
+            }
+            peakDecay = Math.max(peakDecay, d);
+            decayTicks++;
+            if (drawn(500)) {
+                decayDrawn++;
+            }
+        } else if (te.getLookLight() == BlockReplicator.Light.ROLLBACK) {
+            peakRoll = Math.max(peakRoll, d);
+        }
+    }
+
     // путь сценария в стадиях: рост до мышц 60 % (4,6), откат до нервов 50 % (4,1, вдвое медленнее роста),
     // рост до готового (5,5); стадии по времени не равны, поэтому процент примерный
     private static final float UP1 = 4.6F, DOWN_TO = 0.5F, ROLL = 2 * (UP1 - DOWN_TO);
@@ -319,6 +529,14 @@ public final class TestRun {
     private static float progress() {
         TileReplicator te = machine();
         if (te == null || steps == null) {
+            return shown;
+        }
+        if (dissolve) {
+            float in = holding ? 0.5F : 0;
+            if (te.isDecaying() && index == steps.size() - 1) {
+                in = 1 - te.getDecayLeft(1);
+            }
+            shown = Math.max(shown, Math.min(1, (index + in) / steps.size()));
             return shown;
         }
         float p = Math.min(te.getStage(), TileReplicator.STAGES) + (te.getStage() < TileReplicator.STAGES ? te.getShownGrowth(1) : 0);
@@ -343,7 +561,7 @@ public final class TestRun {
         return s / 60 + ":" + String.format("%02d", s % 60);
     }
 
-    /** Полоска прогресса вверху экрана, пока идёт прогон. */
+    /** Полоска прогресса в правом нижнем углу экрана, пока идёт прогон. */
     @SubscribeEvent
     public static void onOverlay(RenderGameOverlayEvent.Post event) {
         if (event.getType() != RenderGameOverlayEvent.ElementType.ALL || steps == null) {
@@ -356,7 +574,9 @@ public final class TestRun {
         String head = "mrtest " + Math.min(index + 1, steps.size()) + "/" + steps.size() + "  " + (int) (pr * 100) + "%  " + time(el)
                 + (pr > 0.05F ? "  ~" + time((long) (el * (1 - pr) / pr)) + " left" : "");
         String name = index < steps.size() ? (holding ? "" : "waiting: ") + steps.get(index).name : "";
-        int w = 182, x = (event.getResolution().getScaledWidth() - w) / 2, y = 4;
+        // правый нижний угол (Антон 12.12: «все прогрессбары тестов пусть будут там»)
+        int w = Math.max(182, font.getStringWidth(head) + 2);
+        int x = event.getResolution().getScaledWidth() - w - 8, y = event.getResolution().getScaledHeight() - 28 - 6;
         Gui.drawRect(x - 3, y - 2, x + w + 3, y + 28, 0x90000000);
         font.drawStringWithShadow(head, x + (w - font.getStringWidth(head)) / 2F, y, 0xFFFFFF);
         Gui.drawRect(x, y + 11, x + w, y + 16, 0xFF404040);
@@ -387,7 +607,10 @@ public final class TestRun {
             return;
         }
         Step st = steps.get(index);
-        String bad = check(now);
+        if (dissolve) {
+            measure();
+        }
+        String bad = fail != null ? fail : check(now);
         if (bad != null) {
             finish("FAILED at step " + (index + 1) + " (" + st.name + "): " + bad);
             return;
@@ -402,10 +625,19 @@ public final class TestRun {
             RenderDebug.always(machine(), "mrtest step " + (index + 1) + "/" + steps.size() + " start: " + st.name);
             st.start.run();
             holding = true;
+            midDone = false;
             stepStart = now;
+        }
+        if (st.mid != null && !midDone && now - stepStart >= st.holdMs / 2) {
+            midDone = true;
+            st.mid.run();
         }
         if (now - stepStart >= st.holdMs) {
             st.end.run();
+            if (fail != null) {
+                finish("FAILED at step " + (index + 1) + " (" + st.name + "): " + fail);
+                return;
+            }
             RenderDebug.always(machine(), "mrtest step " + (index + 1) + "/" + steps.size() + " end: " + st.name);
             holding = false;
             index++;
@@ -423,10 +655,10 @@ public final class TestRun {
             return "the machine is gone";
         }
         BlockReplicator.Light l = te.getLookLight();
-        if (index < ROLL_FROM - 1 && l == BlockReplicator.Light.ROLLBACK) {
+        if (!dissolve && index < ROLL_FROM - 1 && l == BlockReplicator.Light.ROLLBACK) {
             return "unexpected rollback at stage " + te.getStage() + " " + Math.round(te.getShownGrowth(1) * 100) + "%";
         }
-        float place = te.getStage() + te.getShownGrowth(1);
+        float place = te.getStage() + te.getShownGrowth(1) + (dissolve ? te.getDecayLeft(1) : 0);
         Minecraft mc = Minecraft.getMinecraft();
         if (Math.abs(place - lastPlace) > 1e-4F || holding || mc.isGamePaused() || te.getStage() >= TileReplicator.STAGES) {
             lastPlace = place;
@@ -453,6 +685,20 @@ public final class TestRun {
         MRConfig.PERFORMANCE.laserProjectors = wasLasers;
         MRConfig.PERFORMANCE.cloneShadows = wasShadows;
         MRConfig.DEBUG.debugReplicatorSpeed = wasSpeed;
+        if (dissolve) {
+            MRConfig.PERFORMANCE.cloneDissolve = wasDissolve;
+            long n = Math.max(1, CloneDissolve.dbgFrames);
+            RenderDebug.always(machine(), String.format("mrtest dissolve summary: meshes built %d (background cpu %.1f ms, lists in "
+                            + "%d slices, longest %.2f ms), peak dust rollback %d, decay %d, voxels broke off %d, dissolve frame "
+                            + "worst %.2f ms, avg %.3f ms over %d frames (mesh list slices included)",
+                    CloneDissolve.dbgBuilt - builtStart, CloneDissolve.dbgCpuNs / 1e6, CloneDissolve.dbgSlices,
+                    CloneDissolve.dbgMaxSliceNs / 1e6, peakRoll, peakDecay, spawned(), CloneDissolve.dbgWorstNs / 1e6,
+                    CloneDissolve.dbgSumNs / 1e6 / n, CloneDissolve.dbgFrames));
+            TileReplicator tm = machine();
+            RenderDebug.always(tm, "mrtest dissolve stages 0-4: voxels broke off " + stageSpawned() + ", no way out "
+                    + (tm == null ? 0 : CloneDissolve.debugStageHidden(tm)) + ", dust flows built " + CloneDissolve.dbgFlows);
+            RenderDebug.always(machine(), "mrtest dissolve worst frame: " + CloneDissolve.dbgWorstWhat);
+        }
         RenderDebug.always(machine(), "mrtest finished: " + why + "; config restored");
         MRConfig.DEBUG.debugLog = wasLog;
         say("finished: " + why);

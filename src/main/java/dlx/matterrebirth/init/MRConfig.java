@@ -80,6 +80,13 @@ public class MRConfig {
         @Config.Comment("When the clone replicator is assembled, it unfolds for 6 seconds: slats fold into the casing and uncover the glass, contacts and lamps light up. Off: the machine appears assembled at once.")
         public boolean deployAnimation = true;
 
+        // 5н (Антон 06.12): откат и распад погибшего вокселями рельефным фронтом, снятое уходит светящейся пылью в излучатели;
+        // ресурсоёмко — в «Производительность»; выключено — как раньше: ровный срез с переливом, без пыли
+        @Config.Name("cloneDissolve")
+        @Config.LangKey("matterrebirth.config.performance.cloneDissolve")
+        @Config.Comment("When the clone loses its layers (rollback without power) or a dead clone decays, the body leaves voxel by voxel along an uneven front, and the voxels fly as glowing dust into the emitters (drawn up to detailDistance). Off: a plain shimmering cut, no dust.")
+        public boolean cloneDissolve = true;
+
         // ореол колец рисует отрисовщик машины; с шейдерами может выглядеть иначе — тогда выключить (Антон 08.11);
         // из «Внешнего вида» в «Производительность» (Антон 05.12)
         @Config.Name("ringGlow")
@@ -194,12 +201,6 @@ public class MRConfig {
         @Config.Comment("DEBUG, will be removed before release: replicator runs this many of its own ticks per game tick (growth, keeping, rollback). 1 = normal.")
         @Config.RangeInt(min = 1, max = 100)
         public int debugReplicatorSpeed = 1;
-
-        // TODO(релиз): ОТЛАДКА — убрать перед выпуском (просьба Антона 21.11: на время проверок клона). Стекло и UU камеры не рисуются
-        @Config.Name("debugClearGlass")
-        @Config.LangKey("matterrebirth.config.debug.debugClearGlass")
-        @Config.Comment("DEBUG, will be removed before release: the clone replicator chamber is drawn without glass and UU-matter, so the clone is seen clearly.")
-        public boolean debugClearGlass = false;
     }
 
     /**
@@ -321,7 +322,7 @@ public class MRConfig {
             }
             // перенесённые настройки: значение игрока — на новое место (05.12: отладка — в свою группу)
             String[][] moved = {{"general", "debugLog", "debug"}, {"general", "debugReplicatorSpeed", "debug"},
-                    {"client", "debugClearGlass", "debug"}, {"general", "bloodSampleUu", "balance"},
+                    {"general", "bloodSampleUu", "balance"},
                     {"client", "ringGlow", "performance"},
                     {"general", "maxReplicatorsPerPlayer", "balance"}};
             java.util.List<String> kept = new java.util.ArrayList<>();

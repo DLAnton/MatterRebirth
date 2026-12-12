@@ -67,11 +67,11 @@ final class CloneRenderer {
      * Ступни: клон парит в 1,5 пикселя над полом колодца (пол — 2/16 блока), покачивание: размах и период в тиках
      * (5д: ±0,5 пикселя, заметнее прежнего; подобрать в игре).
      */
-    private static final float FEET = 3.5F / 16, BOB = 0.5F / 16, BOB_TICKS = 80;
+    private static final float FEET = 3.5F / 16;
     /** Центр площадки в модели машины (1/16 блока), как у кольца пола (было 7,5 по глубине — на полпикселя к лицу, Антон 08.11). */
     static final float CENTER_X = 8, CENTER_Z = 8;
     /** Погибший клон сдвинут назад на столько пикселей клона: середина его наклонённой фигуры — над центром площадки. */
-    private static final float DEAD_SHIFT = 3;
+    static final float DEAD_SHIFT = 3;
     private static final float[] NO_TINT = {1, 1, 1};
     /** Высота погибшего клона для распада, пиксели клона: макушка со вторым слоем скина. */
     private static final float DECAY_TOP = 32.5F;
@@ -94,6 +94,8 @@ final class CloneRenderer {
      * отрисовки) — ставит RenderReplicator перед render.
      */
     static boolean lite;
+    /** 5н: машина дальше detailDistance (выставляет RenderReplicator) — распад вокселями не рисуется. */
+    static boolean far;
     private static int[][] innerVessels, innerNerves;
     /**
      * Органы (stage5b/organvol14.py): грани как у сосудов, c — пиксель палитры 64x1 (по 4 тона на орган). После стадии
@@ -249,11 +251,13 @@ final class CloneRenderer {
     private static void resetMeshes() {
         dropPrebuilds(); // до сброса дерева печати: фоновая работа его читает
         RenderDebug.event(null, "resources reloaded: clone meshes and lists freed, rebuilt on next draw");
+        CloneDissolve.reload();
         RenderDebug.reset();
         innerVessels = innerNerves = innerOrgans = innerVesselsOut = innerNervesOut = null;
         brainBoxes = heartBoxes = null;
         frontRange = null; // зависит от сердца и органов
         java.util.Arrays.fill(TREE, null); // дерево печати — от текстур и json
+        java.util.Arrays.fill(TREE_MAT, null);
         for (byte[][] k : HOLO_KEYS) {
             k[0] = k[1] = null;
         }
@@ -359,7 +363,7 @@ final class CloneRenderer {
 
     /**
      * Нарисовать клона. Вызывается отрисовщиком машины в координатах модели (1/16 блока, лицо машины — z = 0),
-     * до пузырьков и до полупрозрачного слоя (стекло и UU ложатся поверх).
+     * до полупрозрачного слоя (стекло ложится поверх).
      */
     static void render(RenderReplicator renderer, TileReplicator te, float partialTicks) {
         boolean dead = te.isDecaying();
@@ -1130,10 +1134,13 @@ final class CloneRenderer {
     /** Масштаб клона: пиксель клона в пикселях модели машины. */
     static final float SCALE = HEIGHT * 16 / 32;
 
-    /** Подъём ступней над началом модели машины, пиксели модели: FEET и покачивание BOB (одно на render и лучи). */
+    /**
+     * Подъём ступней над началом модели машины, пиксели модели. 5н-10 (Антон 08.12): клон не покачивается — покачивание
+     * осталось от жидкой UU в колбе, теперь тело неподвижно держит поле, и воксели, пути пыли и концы лучей совпадают
+     * без подгонки.
+     */
     static float feetPx(TileReplicator te, float partialTicks) {
-        float time = te.getWorld().getTotalWorldTime() % 24000 + partialTicks + (te.getPos().hashCode() & 63);
-        return (FEET + BOB * (float) Math.sin(Math.PI * 2 * time / BOB_TICKS)) * 16;
+        return FEET * 16;
     }
 
     /**
@@ -1191,10 +1198,18 @@ final class CloneRenderer {
         if (dead) {
             // бледная копия скина (PaleSkins); распад срезает сверху (в позе до наклона: срез наклонён вместе с телом)
             float clip = left >= 1 ? ALL : left * DECAY_TOP;
-            layer(5, -ALL, clip, slim, skin, NO_TINT, true);
-            drawn("dead skin" + (left < 1 ? " +cut" : ""));
-            if (left < 1) {
-                cut(5, clip, slim, skin, Shimmer.color(te.getWorld()), true); // распад — перелив, как кольца (Антон 14.11)
+            hookReload();
+            if (left >= 1 && !dbgGui) {
+                CloneDissolve.prepare(te, skin, slim); // 5н-1+: сетки распада — заранее, пока тело цело
+            }
+            if (left < 1 && !dbgGui && CloneDissolve.on() && CloneDissolve.drawBody(te, left, slim, skin, true)) {
+                drawn("dead voxels (5н)"); // 5н-1: распад вокселями рельефным фронтом, тело внутри — объёмом
+            } else {
+                layer(5, -ALL, clip, slim, skin, NO_TINT, true);
+                drawn("dead skin" + (left < 1 ? " +cut" : ""));
+                if (left < 1) {
+                    cut(5, clip, slim, skin, Shimmer.color(te.getWorld()), true); // распад — перелив, как кольца (Антон 14.11)
+                }
             }
         } else {
             hookReload();
@@ -1244,12 +1259,24 @@ final class CloneRenderer {
             } else if (layer == 5) {
                 // кожа — печать снизу вверх со светящимся срезом
                 float clip = f >= 1 ? ALL : f * 32;
-                layer(5, -ALL, clip, slim, skin, NO_TINT, false);
-                drawn("wave skin" + (f < 1 ? " +cut" : ""));
-                if (f < 1) {
-                    cut(5, clip, slim, skin, cutColor(te), false);
+                if (!dbgGui && !CloneDissolve.rollback(te)) {
+                    CloneDissolve.prepare(te, skin, slim); // 5н-1+: сетки отката кожи — заранее, пока кожа растёт
+                }
+                if (f < 1 && !dbgGui && CloneDissolve.rollback(te) && CloneDissolve.on()
+                        && CloneDissolve.drawBody(te, f, slim, skin, false)) {
+                    drawn("skin rollback voxels (5н)"); // 5н-1: откат кожи — рельефный фронт, воксели уходят пылью
+                } else {
+                    layer(5, -ALL, clip, slim, skin, NO_TINT, false);
+                    drawn("wave skin" + (f < 1 ? " +cut" : ""));
+                    if (f < 1) {
+                        cut(5, clip, slim, skin, cutColor(te), false);
+                    }
                 }
             }
+        }
+        if (!dead && !dbgGui) {
+            // 5н-2: откат стадий 0–4 — воксели, которые сняла обратная волна, улетают пылью к излучателям
+            CloneDissolve.stageDust(te, growing && st < 5 && CloneDissolve.rollback(te) ? st : -1, f);
         }
         GlStateManager.enableCull();
         GlStateManager.enableLighting();
@@ -2256,8 +2283,44 @@ final class CloneRenderer {
      * то есть только если иначе не дойти), делённая на самую длинную. Поэтому новый воксель
      * всегда растёт от напечатанного, а не появляется отдельно там, где ближе к началу по прямой.
      */
-    private static final float TREE_X0 = -8.5F, TREE_Y0 = -0.5F, TREE_Z0 = -4.5F; // руки мышц — до x ±8
-    private static final int TREE_NX = 68, TREE_NY = 132, TREE_NZ = 36, TREE_N = TREE_NX * TREE_NY * TREE_NZ;
+    static final float TREE_X0 = -8.5F, TREE_Y0 = -0.5F, TREE_Z0 = -4.5F; // руки мышц — до x ±8
+    static final int TREE_NX = 68, TREE_NY = 132, TREE_NZ = 36, TREE_N = TREE_NX * TREE_NY * TREE_NZ;
+    /**
+     * 5н-2: вещество слоя по виду волны на сетке дерева (какие клетки заняты его вокселями) — для пыли отката: что
+     * отрывается и что стоит на пути. Собирается вместе с деревом, сбрасывается с ним.
+     */
+    private static final java.util.BitSet[] TREE_MAT = new java.util.BitSet[7];
+
+    /**
+     * 5н-2. Данные слоя стадии st (0–4) для пыли отката: [0] — ключи клеток слоя (byte[], сетка дерева), [1] — его
+     * вещество (BitSet), дальше — вещество слоёв нижних стадий (всё, что уже напечатано и стоит). null — дерево печати
+     * не собрано. Массивы после сборки не меняются: можно читать из фонового потока.
+     */
+    static Object[] dustInput(int st) {
+        if (!treeDone || st < 0 || st > 4) {
+            return null;
+        }
+        int w = STAGE_LAYER[st];
+        if (TREE[w] == null || TREE_MAT[w] == null) {
+            return null;
+        }
+        Object[] r = new Object[2 + st];
+        r[0] = TREE[w];
+        r[1] = TREE_MAT[w];
+        for (int i = 0; i < st; i++) {
+            java.util.BitSet m = TREE_MAT[STAGE_LAYER[i]];
+            if (m == null) {
+                return null;
+            }
+            r[2 + i] = m;
+        }
+        return r;
+    }
+
+    /** 5н-2: ключ фронта слоя на доле f (−1 — слоя ещё нет), как у сеток волны. */
+    static int frontKey(float f) {
+        return revealed(f);
+    }
     private static final int TREE_AIR = 40;
     /**
      * Шаг фронта — 1/2 пикселя (20 единиц пути, шаг к соседу — 10): воксели печатаются слоями по два, у клеток одного
@@ -2355,6 +2418,10 @@ final class CloneRenderer {
             TREE[ORGAN_WAVE] = tree("organs", organs, vessels, heartX, heartY, heartZ, info);
             TREE[SKELETON_WAVE] = tree("skeleton", bones, null, 0, 18, -2, info);
             TREE[MUSCLE_WAVE] = muscleTree(info);
+            TREE_MAT[NERVE_WAVE] = nerves;
+            TREE_MAT[VESSEL_WAVE] = vessels;
+            TREE_MAT[ORGAN_WAVE] = organs;
+            TREE_MAT[SKELETON_WAVE] = bones;
             for (int w : STAGE_LAYER) {
                 holoKeys(w); // 5м: сетка голограммы
             }
@@ -2364,6 +2431,7 @@ final class CloneRenderer {
         } catch (RuntimeException e) {
             treeDone = true; // не пересобирать на каждом кадре: до перезагрузки ресурсов — прежние формулы
             java.util.Arrays.fill(TREE, null);
+            java.util.Arrays.fill(TREE_MAT, null);
             for (byte[][] k : HOLO_KEYS) {
                 k[0] = k[1] = null;
             }
@@ -2574,6 +2642,7 @@ final class CloneRenderer {
             }
         }
         byte[] t = treeKeys("muscles", mat, null, dist, info);
+        TREE_MAT[MUSCLE_WAVE] = mat;
         float[][] win = new float[6][];
         for (int p = 0; p < 6; p++) {
             int lo = 255, hi = 0;
@@ -2693,11 +2762,21 @@ final class CloneRenderer {
     /** Когда в последний раз грузились списки заранее (одна порция на кадр, а не на каждую машину). */
     private static long lastStage;
     /** Порция загрузки списков заранее за кадр, нс. */
-    private static final long STAGE_BUDGET = 2_000_000;
+    static final long STAGE_BUDGET = 2_000_000;
+
+    /** Занять порцию загрузки списков этого кадра (5н-1+: сетки распада делят её с сетками стадий); false — уже занята. */
+    static boolean stageSlot() {
+        long now = System.nanoTime();
+        if (now - lastStage < 6_000_000) {
+            return false;
+        }
+        lastStage = now;
+        return true;
+    }
 
     private static final String PRE_NAME = "Matter Rebirth clone mesh prebuild";
     /** Один фоновый поток низкого приоритета: работы по очереди, без OpenGL. */
-    private static final java.util.concurrent.ExecutorService PRE = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+    static final java.util.concurrent.ExecutorService PRE = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, PRE_NAME);
         t.setDaemon(true);
         t.setPriority(Thread.MIN_PRIORITY);
@@ -4247,6 +4326,27 @@ final class CloneRenderer {
         }
     }
 
+
+    // --- 5н: для распада вокселями (CloneDissolve) ---
+
+    /** Грань кожи: углы a, b, d (пиксели клона) с развёрткой (доли картинки), нормаль, размер картинки. */
+    interface FaceOut {
+        void face(float ax, float ay, float az, float au, float av, float bx, float by, float bz, float bu, float bv,
+                  float dx, float dy, float dz, float du, float dv, float nx, float ny, float nz, float texW, float texH);
+    }
+
+    /** Все грани кожи части part (порядок Part: голова, туловище, руки, ноги; оба слоя скина) — без отрисовки. */
+    static void skinFaces(int part, boolean slim, FaceOut out) {
+        Box b = new Box(null, -ALL, ALL, NO_TINT, FACES);
+        b.sink = (ax, ay, az, au, av, bx, by, bz, bu, bv, dx, dy, dz, du, dv, nx, ny, nz, shade, texW, texH)
+                -> out.face(ax, ay, az, au, av, bx, by, bz, bu, bv, dx, dy, dz, du, dv, nx, ny, nz, texW, texH);
+        skin(b, Part.values()[part], slim);
+    }
+
+    /** Поза погибшего для части part (в текущую матрицу). */
+    static void slumpPart(int part) {
+        slump(Part.values()[part]);
+    }
 
     /**
      * Коробка с развёрткой как у ModelBox Minecraft: полоса граней «−x, перед, +x, зад» под верхом и низом.

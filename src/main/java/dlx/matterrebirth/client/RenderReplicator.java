@@ -12,7 +12,6 @@ import net.minecraft.client.renderer.OpenGlHelper;
 import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer;
 import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
-import net.minecraft.entity.Entity;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.ResourceLocation;
 import net.minecraftforge.client.MinecraftForgeClient;
@@ -20,22 +19,15 @@ import org.lwjgl.opengl.GL11;
 
 /**
  * Отрисовщик репликатора (этап 5а): живые огни экранчика основания и ореол колец пола и излучателя.
- * Здесь же пузырьки в камере: отрисовщик машины рисует до полупрозрачного слоя, поэтому стекло и UU ложатся поверх них,
- * как и должно быть (частицы Minecraft рисовались поверх стекла — замечание Антона 08.11).
- * UU в камере — часть модели блока (ReplicatorBakedModel), не отсюда.
+ * С 5н-6 жидкой UU и пузырьков в камере нет: пока в баке есть UU, излучатели слабо светятся фиолетовым (drawCharge).
+ * Отрисовщик машины рисует до полупрозрачного слоя, поэтому стекло ложится поверх клона и пыли.
  * Всё рисуется в координатах модели (1/16 блока), повёрнутых как машина: лицо — на север модели (z = 0).
  * Экранчик всегда работает (Антон 08.11): лампочка UU — есть UU в баке, лампочка EU — есть энергия,
  * пять делений — выращенные стадии, полоса — здоровье готового клона.
  * Ореол — мягкое цветное свечение вокруг колец (свет блока в 1.12 бесцветный), выключается настройкой ringGlow.
- * Клон в камере (этап 5б) рисует CloneRenderer — первым, до пузырьков.
+ * Клон в камере (этап 5б) рисует CloneRenderer — первым.
  */
 public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> {
-
-    private static final ResourceLocation PARTICLES = new ResourceLocation("textures/particle/particles.png");
-    /** Пузырёк на листе частиц Minecraft (номер 32: столбец 0, строка 2 по 8 пикселей из 128). */
-    private static final float BUB_U0 = 0F, BUB_U1 = 8 / 128F, BUB_V0 = 16 / 128F, BUB_V1 = 24 / 128F;
-    /** Пузырьки полупрозрачные (Антон 08.11). */
-    private static final float BUB_ALPHA = 0.4F;
 
     private static final int LED_UU = 0xC05CD8, LED_EU = 0xE8C83A, HEALTH = 0xD83A30;
     /** Выращенные стадии — зелёные, как текст готовой стадии в окне (Антон 08.11). */
@@ -154,7 +146,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             return;
         }
         if (!MRConfig.PERFORMANCE.cloneShadows && shadowPass()) {
-            // карта теней шейдера (Iris, Actinium): клон, проекторы, лучи, экранчик и пузырьки в неё не рисуются —
+            // карта теней шейдера (Iris, Actinium): клон, проекторы, лучи и экранчик в неё не рисуются —
             // тень внутри капсулы почти не видна, а проход стоил почти столько же, сколько обычный (журнал 23.11:
             // 0,08 мс на машину сверх 0,10). Корпус машины — модель блока, его тень остаётся
             if (RenderDebug.on()) {
@@ -177,7 +169,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         boolean dbg = RenderDebug.on();
         long t0 = dbg ? System.nanoTime() : 0;
         if (MinecraftForgeClient.getRenderPass() == 1) {
-            // прозрачный проход (после UU и стекла): лучи проекторов (5з); при развёртывании — отблеск по стеклу (5и)
+            // прозрачный проход (после стекла): лучи проекторов (5з); при развёртывании — отблеск по стеклу (5и)
             if (deploy >= TileReplicator.DEPLOY_SWEEP_FROM && deploy < TileReplicator.DEPLOY_SWEEP_END) {
                 ReplicatorDeploy.renderSweep(te, deploy);
             }
@@ -194,9 +186,12 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         double cx = x + 0.5, cy = y + 1, cz = z + 0.5;
         boolean far = detail > 0 && cx * cx + cy * cy + cz * cz > (double) detail * detail;
         CloneRenderer.lite = far || !MRConfig.PERFORMANCE.ledPrint;
+        CloneRenderer.far = far;
         LaserProjectors.far = far;
+        CloneDissolve.shadow = shadowPass();
         RenderDebug.beginCalls();
-        CloneRenderer.render(this, te, partialTicks); // клон первым: пузырьки за ним прячутся, стекло и UU ложатся поверх
+        CloneRenderer.render(this, te, partialTicks); // клон первым: стекло ложится поверх
+        CloneDissolve.renderDust(te, partialTicks); // 5н-1: пыль отката и распада — после клона, до стекла
         long t1 = dbg ? System.nanoTime() : 0;
         LaserProjectors.renderSolid(te, partialTicks); // проекторы и штанги (5з); положения — раз за кадр, здесь
         if (dbg) {
@@ -230,6 +225,10 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         if (MRConfig.PERFORMANCE.ringGlow && light != BlockReplicator.Light.OFF) {
             drawGlow(ringRgb, deploy >= 0 ? ReplicatorDeploy.ringFlash(deploy) : 1 + 2 * birth);
         }
+        boolean charged = MRConfig.PERFORMANCE.ringGlow && !closedLook && te.getLookUu();
+        if (charged) {
+            drawCharge(te, partialTicks);
+        }
         if (!shadowPass()) { // голограмма и вспышка — свет, тени у них нет
             if (MRConfig.PERFORMANCE.hologram) {
                 BirthEffects.hologram(te, partialTicks, light, ringRgb, far);
@@ -247,14 +246,13 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         if (dbg) {
             RenderDebug.time("solid", System.nanoTime() - t0);
             RenderDebug.state(te, "rings", (MRConfig.PERFORMANCE.ringGlow ? "glow " : "glow off in config, ") + light
-                    + (te.getLookRollback() ? " rollback shimmer" : ""));
+                    + (te.getLookRollback() ? " rollback shimmer" : "")
+                    + (charged ? ", emitters charged" : te.getLookUu() ? ", emitters not drawn" : ", no UU: emitters dark"));
             RenderDebug.state(te, "detail", (far ? "far (beyond " + detail + " blocks): plain cut, no beams"
                     : MRConfig.PERFORMANCE.ledPrint ? "full" : "led print off: plain cut")
                     + (MRConfig.PERFORMANCE.cloneShadows ? ", clone shadows on" : ""));
         }
         GlStateManager.popMatrix();
-
-        drawBubbles(te, x, y, z, partialTicks);
     }
 
     /** Язык, для которого уже проверены подписи настроек (журнал). */
@@ -271,7 +269,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         MRConfig.Performance pf = MRConfig.PERFORMANCE;
         RenderDebug.state(null, "config", "performance: cloneShadows " + pf.cloneShadows + ", laserProjectors " + pf.laserProjectors
                 + ", ledPrint " + pf.ledPrint + ", hologram " + pf.hologram + ", detailDistance " + pf.detailDistance + ", deployAnimation "
-                + pf.deployAnimation + ", ringGlow " + pf.ringGlow + "; debug: debugClearGlass " + MRConfig.DEBUG.debugClearGlass);
+                + pf.deployAnimation + ", ringGlow " + pf.ringGlow + ", cloneDissolve " + pf.cloneDissolve);
         String lang = mc.getLanguageManager().getCurrentLanguage().getLanguageCode();
         if (lang.equals(langChecked)) {
             return;
@@ -307,60 +305,6 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
     /** Привязать текстуру (для CloneRenderer: bindTexture защищён). */
     void bind(ResourceLocation texture) {
         bindTexture(texture);
-    }
-
-    // --- пузырьки ---
-
-    /**
-     * Пузырьки лицом к камере, как частицы; координаты пузырьков — в блоках от нижней части, без поворота машины.
-     * Направления «вправо» и «вверх» для камеры считаются здесь по взгляду игрока: готовые значения ActiveRenderInfo
-     * под Actinium не годятся (пузырьки были видны только спереди и сплющены — проверка Антона 08.11).
-     */
-    private void drawBubbles(TileReplicator te, double x, double y, double z, float partialTicks) {
-        if (te.getBubbles().isEmpty()) {
-            return;
-        }
-        Entity view = Minecraft.getMinecraft().getRenderViewEntity();
-        if (view == null) {
-            return;
-        }
-        double yaw = Math.toRadians(view.prevRotationYaw + (view.rotationYaw - view.prevRotationYaw) * partialTicks);
-        double pitch = Math.toRadians(view.prevRotationPitch + (view.rotationPitch - view.prevRotationPitch) * partialTicks);
-        // взгляд f, «вправо» r (горизонтально), «вверх» u = r × f
-        double fx = -Math.sin(yaw) * Math.cos(pitch), fy = -Math.sin(pitch), fz = Math.cos(yaw) * Math.cos(pitch);
-        double rx = -Math.cos(yaw), rz = -Math.sin(yaw);
-        double ux = -rz * fy, uy = rz * fx - rx * fz, uz = rx * fy;
-        bindTexture(PARTICLES);
-        float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
-        OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 200F, 200F); // UU слегка светится
-        GlStateManager.enableBlend();
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
-        GlStateManager.depthMask(false);
-        GlStateManager.disableLighting();
-        GlStateManager.disableCull();
-        Tessellator tess = Tessellator.getInstance();
-        BufferBuilder buf = tess.getBuffer();
-        buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_TEX_COLOR);
-        for (float[] b : te.getBubbles()) {
-            double bx = x + b[3] + (b[0] - b[3]) * partialTicks;
-            double by = y + b[4] + (b[1] - b[4]) * partialTicks;
-            double bz = z + b[5] + (b[2] - b[5]) * partialTicks;
-            float s = b[9];
-            bubbleVertex(buf, bx - (rx + ux) * s, by - uy * s, bz - (rz + uz) * s, BUB_U0, BUB_V1);
-            bubbleVertex(buf, bx + (rx - ux) * s, by - uy * s, bz + (rz - uz) * s, BUB_U1, BUB_V1);
-            bubbleVertex(buf, bx + (rx + ux) * s, by + uy * s, bz + (rz + uz) * s, BUB_U1, BUB_V0);
-            bubbleVertex(buf, bx - (rx - ux) * s, by + uy * s, bz - (rz - uz) * s, BUB_U0, BUB_V0);
-        }
-        tess.draw();
-        GlStateManager.enableCull();
-        GlStateManager.depthMask(true);
-        GlStateManager.disableBlend();
-        GlStateManager.enableLighting();
-        OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
-    }
-
-    private static void bubbleVertex(BufferBuilder buf, double x, double y, double z, float u, float v) {
-        buf.pos(x, y, z).tex(u, v).color(0.88F, 0.75F, 1F, BUB_ALPHA).endVertex();
     }
 
     // --- экранчик основания ---
@@ -559,6 +503,52 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         GlStateManager.depthMask(true);
         GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
         GlStateManager.disableBlend();
+    }
+
+    /** Цвет «заряженных» излучателей: свечение цвета UU из раскадровки v5 (лампа UU #C05CD8, приглушённая). */
+    private static final float CHARGE_R = 150 / 255F, CHARGE_G = 52 / 255F, CHARGE_B = 190 / 255F;
+    /** «Дыхание» заряженных излучателей, тиков на период (4 с). */
+    private static final int CHARGE_TICKS = 80;
+
+    /**
+     * 5н-6 (Антон 06.12): жидкой UU в колбе нет; пока в баке есть UU, ядро излучателя на потолке и середина кольца на
+     * полу слабо светятся фиолетовым и медленно «дышат» (яркость 70..100 %). Четыре мягких диска, как в раскадровке:
+     * ядро и ореол у потолка, ядро и ореол у пола; высоты свои, не на плоскостях ореола колец (2,1 и 29,9).
+     */
+    private void drawCharge(TileReplicator te, float partialTicks) {
+        float time = te.getWorld().getTotalWorldTime() % CHARGE_TICKS + partialTicks;
+        float b = 0.85F + 0.15F * (float) Math.sin(Math.PI * 2 * time / CHARGE_TICKS);
+        GlStateManager.enableBlend();
+        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+        GlStateManager.depthMask(false);
+        GlStateManager.disableAlpha();
+        GlStateManager.shadeModel(GL11.GL_SMOOTH);
+
+        Tessellator tess = Tessellator.getInstance();
+        BufferBuilder buf = tess.getBuffer();
+        buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
+        disc(buf, 29.8, 1.5, 0.9F * b);
+        disc(buf, 29.75, 3.8, 0.3F * b);
+        disc(buf, 2.2, 3.0, 0.22F * b);
+        disc(buf, 2.15, 5.0, 0.07F * b);
+        tess.draw();
+
+        GlStateManager.shadeModel(GL11.GL_FLAT);
+        GlStateManager.enableAlpha();
+        GlStateManager.depthMask(true);
+        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
+        GlStateManager.disableBlend();
+    }
+
+    /** Мягкий диск на высоте y: яркость a в центре, 35 % на половине радиуса, ноль на краю (16 отрезков). */
+    private static void disc(BufferBuilder buf, double y, double radius, float a) {
+        int n = 16;
+        for (int i = 0; i < n; i++) {
+            double t0 = Math.PI * 2 * i / n, t1 = Math.PI * 2 * (i + 1) / n;
+            double c0 = Math.cos(t0), s0 = Math.sin(t0), c1 = Math.cos(t1), s1 = Math.sin(t1);
+            band(buf, y, c0, s0, c1, s1, 0, radius / 2, CHARGE_R, CHARGE_G, CHARGE_B, a, a * 0.35F);
+            band(buf, y, c0, s0, c1, s1, radius / 2, radius, CHARGE_R, CHARGE_G, CHARGE_B, a * 0.35F, 0F);
+        }
     }
 
     /** Восьмиугольник: от середины стороны до вершины в 1 / cos 22,5° дальше. */

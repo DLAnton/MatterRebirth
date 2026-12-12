@@ -356,8 +356,6 @@ public class TileReplicator extends TileEntity implements ITickable {
      */
     private static final int ROLLBACK_SHOW = 20;
     private int rollbackShown;
-    /** Пузырьки в камере (только клиент): двигает ProxyClient.tickBubbles, рисует RenderReplicator. */
-    private final List<float[]> bubbles = new ArrayList<>();
 
     /*
      * 5и: развёртывание при сборке (раскадровка «Рождение клона», Антон 29.11). Сервер запоминает время мира сборки и
@@ -494,8 +492,6 @@ public class TileReplicator extends TileEntity implements ITickable {
         if (world.isRemote) {
             refreshDeployPhase();
             MatterRebirth.proxy.tickDeploy(this);
-            // пузырьки от площадки, пока идёт рост и в баке есть UU (идея Антона 08.11); всплывшие доживают и без роста
-            MatterRebirth.proxy.tickBubbles(world, pos, bubbles, getLookLight() == BlockReplicator.Light.GROW && getLookUu());
             tickShownGrowth();
             tickHologram();
             if (decay > 0) {
@@ -832,10 +828,6 @@ public class TileReplicator extends TileEntity implements ITickable {
         return look >= 0 && (look & (1 << 19)) != 0;
     }
 
-    public List<float[]> getBubbles() {
-        return bubbles;
-    }
-
     // --- 5и: развёртывание ---
 
     /** Сервер: машина только что собрана (BlockReplicator.tryForm). */
@@ -1094,6 +1086,12 @@ public class TileReplicator extends TileEntity implements ITickable {
                 debug("test: deploy restarted");
                 break;
             case "restart":
+            case "stage0": // /mrtest dissolve (5н-2): клон сразу на стадии N, 85 %, всё оплачено
+            case "stage1":
+            case "stage2":
+            case "stage3":
+            case "stage4":
+            case "skin": // /mrtest dissolve (5н-1): клон сразу на коже 85 %, всё оплачено
             case "ready": // HudTest: сразу готовый клон (сцена настоящей машины)
                 stage = 0;
                 progress = 0;
@@ -1115,6 +1113,18 @@ public class TileReplicator extends TileEntity implements ITickable {
                 debugNoInput = false;
                 debugNoUu = false;
                 debugSupply = true;
+                if (what.startsWith("stage")) {
+                    stage = what.charAt(5) - '0';
+                    progress = stageTotal() * 0.85;
+                    paid = 1;
+                    status = Status.GROWING;
+                }
+                if ("skin".equals(what)) {
+                    stage = STAGES - 1;
+                    progress = stageTotal() * 0.85;
+                    paid = 1;
+                    status = Status.GROWING;
+                }
                 if ("ready".equals(what)) {
                     stage = STAGES;
                     status = Status.READY;
@@ -1142,6 +1152,11 @@ public class TileReplicator extends TileEntity implements ITickable {
                 break;
             case "poweron":
                 debugNoInput = false;
+                break;
+            case "die": // /mrtest dissolve (5н-1): клон погибает, начинается распад
+                if (stage > 0 || progress > 0) {
+                    die();
+                }
                 break;
             case "end":
                 debugNoInput = false;
