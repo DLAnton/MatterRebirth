@@ -504,7 +504,12 @@ final class FieldShell {
         return m;
     }
 
-    private static int emit(float[] p, int n, float[] ePos, int[] eCol, int at, float w, float stripe, float ph, float band) {
+    /**
+     * passes — сколько раз полоса кладётся (с шейдерпаком 2–3): цвет самого поля в ней делится так, чтобы к дальнему краю
+     * (far) сумма слоёв плавно сходила к обычному полю — без ступеньки яркости по краю полосы (она шла по целым граням и
+     * прыгала с фазой бегущих полос: видео Антона 12.12).
+     */
+    private static int emit(float[] p, int n, float[] ePos, int[] eCol, int at, float w, float stripe, float ph, float band, int passes, float far) {
         if (n < 3) {
             return at;
         }
@@ -516,7 +521,8 @@ final class FieldShell {
                     float wv = 0.5F + 0.5F * (float) Math.sin(d * STRIPE_K - ph);
                     g += stripe * expNeg(d * d / 1.1F) * wv * wv * (band > 0 ? expNeg(d / band) : 1);
                 }
-                int r = (int) (p[v + 4] + p[v + 7] * g), gr = (int) (p[v + 5] + p[v + 8] * g), b = (int) (p[v + 6] + p[v + 9] * g);
+                float bk = passes <= 1 ? 1 : (1 + (passes - 1) * Math.max(0, 1 - Math.max(0, d) / far)) / passes;
+                int r = (int) (p[v + 4] * bk + p[v + 7] * g), gr = (int) (p[v + 5] * bk + p[v + 8] * g), b = (int) (p[v + 6] * bk + p[v + 9] * g);
                 ePos[at * 3] = p[v];
                 ePos[at * 3 + 1] = p[v + 1];
                 ePos[at * 3 + 2] = p[v + 2];
@@ -533,7 +539,7 @@ final class FieldShell {
      * шейдерпаком текстурная кромка гасла: прогон 14). Возвращает число вершин в ePos/eCol.
      */
     int bands(float[] sd, int[] vcol, int[] vglow, int[] qcol, float[] ePos, int[] eCol, float w) {
-        return bands(sd, vcol, vglow, qcol, ePos, eCol, w, 0, 0, 0);
+        return bands(sd, vcol, vglow, qcol, ePos, eCol, w, 0, 0, 0, 1);
     }
 
     /** Волновое число и скорость фазы бегущих полос деструктора (раскадровка: sin(d2·16 − time·14), time в секундах). */
@@ -544,7 +550,7 @@ final class FieldShell {
      * То же с бегущими полосами деструктора (stripe > 0): полосы уже грани оболочки, поэтому грани перед фронтом
      * режутся по уровням, которые едут вместе с полосами — через четверть периода (гребень, склон, впадина, склон).
      */
-    int bands(float[] sd, int[] vcol, int[] vglow, int[] qcol, float[] ePos, int[] eCol, float w, float stripe, float time, float band) {
+    int bands(float[] sd, int[] vcol, int[] vglow, int[] qcol, float[] ePos, int[] eCol, float w, float stripe, float time, float band, int passes) {
         float sw = (float) Math.sqrt(w), ph = 0;
         int nl = 0;
         if (stripe > 0) {
@@ -565,7 +571,8 @@ final class FieldShell {
                 lv[nl++] = l * sw;
             }
         }
-        float far = lv[nl - 1];
+        // граница полосы постоянна: раньше она ехала с фазой полос (2,10–2,20), и грани у края переключались туда-обратно
+        float far = stripe > 0 ? STRIPE_FAR : lv[nl - 1];
         int at = 0, cap = eCol.length - 4 * 6 * (nl + 1);
         for (int q = 0; q < quads.length; q += 4) {
             float lo = 1e9F, hi = -1e9F;
@@ -609,14 +616,14 @@ final class FieldShell {
                     break;
                 }
                 if (lo < cut) {
-                    at = emit(pc, clip(cur, n, pc, cut, -1), ePos, eCol, at, w, stripe, ph, band);
+                    at = emit(pc, clip(cur, n, pc, cut, -1), ePos, eCol, at, w, stripe, ph, band, passes, far);
                     n = clip(cur, n, nxt, cut, 1);
                     float[] t = cur;
                     cur = nxt;
                     nxt = t;
                 }
             }
-            at = emit(cur, n, ePos, eCol, at, w, stripe, ph, band);
+            at = emit(cur, n, ePos, eCol, at, w, stripe, ph, band, passes, far);
         }
         return at;
     }

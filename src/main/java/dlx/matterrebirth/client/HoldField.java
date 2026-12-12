@@ -309,6 +309,11 @@ final class HoldField {
     private static boolean pack;
     private static int packTick;
 
+    /** Сколько раз кладётся полоса кромки: с шейдерпаком срыв — в два слоя, остальное — в три; без него — один. */
+    private static int edgePasses(FieldShell.Look k) {
+        return !pack ? 1 : k.tearMode ? SHADER_TEAR_PASSES : SHADER_EDGE_PASSES;
+    }
+
     private static final Mesh[] MESH = new Mesh[4];
     @SuppressWarnings("unchecked")
     private static final Future<FieldShell>[] JOB = new Future[4];
@@ -614,7 +619,7 @@ final class HoldField {
             seen = m.seen;
         } else if (k.diss >= 0 || k.form >= 0 || k.cut >= 0) {
             seen = s.shade(k, camX, camY, camZ, vc, m.sd, m.vglow);
-            m.edgeN = s.bands(m.sd, vc, m.vglow, qc, m.ep, m.ec, 0.12F + k.soft * 0.5F, k.stripe, k.time, k.band);
+            m.edgeN = s.bands(m.sd, vc, m.vglow, qc, m.ep, m.ec, 0.12F + k.soft * 0.5F, k.stripe, k.time, k.band, edgePasses(k));
             m.eposF.clear();
             m.eposF.put(m.ep, 0, m.edgeN * 3);
             m.ecolI.clear();
@@ -663,7 +668,7 @@ final class HoldField {
                     pack = RenderReplicator.shaderPackInUse();
                 }
                 // срыв — в два слоя: в три его красный с зелёным насыщались в золото, а хвост полосы расплывался (прогон 16)
-                for (int i = !pack ? 1 : k.tearMode ? SHADER_TEAR_PASSES : SHADER_EDGE_PASSES; i > 0; i--) {
+                for (int i = edgePasses(k); i > 0; i--) {
                     GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.edgeN);
                 }
             }

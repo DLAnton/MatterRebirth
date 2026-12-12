@@ -106,7 +106,7 @@ public final class TestRun {
 
     private static List<Step> steps;
     private static int index;
-    private static long stepStart, waitStart, runStart;
+    private static long stepStart, waitStart, runStart, pausedAt;
     /** Полоска прогресса (Антон 25.11): сколько пройдено, не убывает от дрожания роста. */
     private static float shown;
     /**
@@ -267,6 +267,7 @@ public final class TestRun {
         index = 0;
         holding = false;
         waitStart = runStart = lastMove = System.currentTimeMillis();
+        pausedAt = 0;
         shown = 0;
         lastPlace = -1;
         RenderDebug.always(te, "mrtest" + (dissolve ? " dissolve" : "") + " started: speed x" + speed + ", " + steps.size() + " steps, player at "
@@ -1109,6 +1110,22 @@ public final class TestRun {
             return;
         }
         long now = System.currentTimeMillis();
+        // пауза игры (открыто меню): мир стоит, а шаги шли по часам — прогон 12.12 23:37 закончился, ничего не показав
+        if (mc.isGamePaused()) {
+            if (pausedAt == 0) {
+                pausedAt = now;
+                RenderDebug.always(machine(), "mrtest: the game is paused, the test waits");
+            }
+            return;
+        }
+        if (pausedAt != 0) {
+            long d = now - pausedAt;
+            stepStart += d;
+            waitStart += d;
+            runStart += d;
+            lastMove += d;
+            pausedAt = 0;
+        }
         if (index >= steps.size()) {
             finish("done");
             return;
