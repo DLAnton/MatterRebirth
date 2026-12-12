@@ -341,6 +341,20 @@ final class CloneRenderer {
     private static boolean dbg;
     private static final String[] LAYER_NAME = {"-", "skeleton", "nerves", "vessels", "muscles", "skin", "organs"};
 
+    /** Для теста: какой веткой и с какой долей тела нарисован клон в камере и в окне машины (должны совпадать). */
+    static String dbgBranchWorld = "", dbgBranchGui = "";
+    static float dbgWavesWorld, dbgWavesGui;
+
+    private static void branch(String s, float waves) {
+        if (dbgGui) {
+            dbgBranchGui = s;
+            dbgWavesGui = waves;
+        } else if (!CloneDissolve.shadow) {
+            dbgBranchWorld = s;
+            dbgWavesWorld = waves;
+        }
+    }
+
     private static void drawn(String s) {
         if (dbg) {
             DRAWN.append(DRAWN.length() > 0 ? ", " : "").append(s);
@@ -1240,6 +1254,7 @@ final class CloneRenderer {
             growing = st < TileReplicator.STAGES && f * 32 >= 0.05F;
         }
         float waves = decaying ? Math.max(0, Math.min(1, left / Math.max(1e-6F, te.getDecayFrom()))) : 1;
+        branch(decaying ? "plain" : "growth", waves);
         int g = st + 1;
         CloneSkins.Skin skin = null;
         if (decaying || st + (growing ? 1 : 0) >= 5) { // скин нужен и мышцам: при тонком скине руки тонкие
@@ -1267,7 +1282,8 @@ final class CloneRenderer {
                 CloneDissolve.prepare(te, skin, slim, true); // 5н-1+: сетки распада — заранее, пока тело цело
             }
             if (left < 1 && CloneDissolve.on() && CloneDissolve.drawBody(te, waves, slim, skin, true, -1)) { // и в окне машины: тот же вид, что в камере
-                drawn("dead voxels (5н)"); // 5н-1: распад вокселями рельефным фронтом, тело внутри — объёмом
+                drawn("dead voxels (5н)");
+                branch("dead voxels", waves); // 5н-1: распад вокселями рельефным фронтом, тело внутри — объёмом
             } else {
                 layer(5, -ALL, clip, slim, skin, NO_TINT, true);
                 drawn("dead skin" + (left < 1 ? " +cut" : ""));
@@ -1280,12 +1296,14 @@ final class CloneRenderer {
             hookReload();
             if (CloneDissolve.on() && CloneDissolve.drawBody(te, waves, slim, skin, true, false, -1)) {
                 drawn("whole clone under destructor waves (5н-9)");
+                branch("whole clone waves", waves);
             } else { // сетка ещё считается (или распад вокселями выключен): ровные срезы сверху и снизу
                 layer(5, DW_Y - waves * DW_DN, DW_Y + waves * DW_UP, slim, skin, NO_TINT, false);
                 drawn("whole clone, plain cuts");
             }
         } else if (frozen && st < TileReplicator.STAGES && CloneDissolve.on() && frozenBody(te, st, f, waves, slim, skin)) {
             drawn("frozen body under destructor waves (5н-9)");
+            branch("frozen body waves", waves);
         } else {
             hookReload();
             if (!warm(te, st)) {
@@ -2443,7 +2461,10 @@ final class CloneRenderer {
                     continue;
                 }
                 frozenPose(i, true);
-                for (int k = Math.max(0, kq); k <= ge; k++) {
+                // по одному кусочку — только два крайних ключа окна; целые ключи между ними — списками (дешевле)
+                int k0 = Math.max(0, kq);
+                z.mesh[i].draw(1, k0 + 1, ge - 1);
+                for (int k = k0; k <= ge; k += Math.max(1, ge - k0)) {
                     RevealMesh.drawKept(z.kept[i], k, RevealMesh.POS, q, qe);
                 }
                 frozenPose(i, false);

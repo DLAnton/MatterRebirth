@@ -869,7 +869,10 @@ public final class CloneDissolve {
                 }
                 if (byVoxel) { // светятся ровно те воксели, что вот-вот оторвутся: порядок в (f, edge]
                     GlStateManager.color(front[0] * g, front[1] * g, front[2] * g, 1);
-                    for (int k = kf; k <= ke; k++) {
+                    // по одному вокселю — только два крайних ключа окна; целые ключи между ними — списками (дешевле)
+                    r.draw(SET_GLOW, kf + 1, ke - 1);
+                    r.draw(SET_GLOW_IN, kf + 1, ke - 1);
+                    for (int k = kf; k <= ke; k += Math.max(1, ke - kf)) {
                         RevealMesh.drawKept(m.kept[p][SET_GLOW], k, RevealMesh.POS, f, edge);
                         RevealMesh.drawKept(m.kept[p][SET_GLOW_IN], k, RevealMesh.POS, f, edge);
                     }

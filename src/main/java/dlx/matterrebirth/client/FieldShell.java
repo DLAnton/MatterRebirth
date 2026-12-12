@@ -65,6 +65,9 @@ final class FieldShell {
     }
 
     /** Оболочка для коробок скина в пикселях клона (MUSCLE_BOXES), scale — пиксель клона в пикселях модели машины. */
+    /** Волны деструктора по высоте тела, пиксели клона: пояс, до макушки, до ступней (CloneRenderer.DW_Y, DW_UP, DW_DN). */
+    private static final float WAVE_Y = 16, WAVE_UP = 16.5F, WAVE_DN = 16;
+
     static FieldShell build(float[][] clonePx, float scale) {
         return build(clonePx, scale, null, 0);
     }
@@ -276,6 +279,26 @@ final class FieldShell {
                 em[i] = 0;
             }
             emMax = Math.max(emMax, em[i]);
+        }
+        if (pose != null) {
+            // тело в позе: волны деструктора режут его по высоте самого тела (до позы), срез наклонён вместе с частью —
+            // фронт поля идёт там же: путь = доля высоты от макушки/ступней к поясу (как CloneRenderer.destroyOrder)
+            for (int i = 0; i < nv; i++) {
+                float x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2], best = 1e9F, ly = y;
+                for (float[] o : b) {
+                    float dx = x - o[15], dy = y - o[16], dz = z - o[17];
+                    float px = o[6] * dx + o[7] * dy + o[8] * dz, py = o[9] * dx + o[10] * dy + o[11] * dz, pz = o[12] * dx + o[13] * dy + o[14] * dz;
+                    float qx = Math.max(Math.max(o[0] - px, px - o[3]), 0), qy = Math.max(Math.max(o[1] - py, py - o[4]), 0),
+                            qz = Math.max(Math.max(o[2] - pz, pz - o[5]), 0), d = qx * qx + qy * qy + qz * qz;
+                    if (d < best) {
+                        best = d;
+                        ly = py;
+                    }
+                }
+                ly /= scale;
+                float u = ly >= WAVE_Y ? (ly - WAVE_Y) / WAVE_UP : (WAVE_Y - ly) / WAVE_DN;
+                em[i] = emMax * (1 - Math.max(0, Math.min(1, u)));
+            }
         }
         // 5н-13, «рваный фронт»: порог срыва = 0,7·близость к поясу + 0,25·крупный шум + 0,05·мелкий шум
         float[] tear = new float[nv];
