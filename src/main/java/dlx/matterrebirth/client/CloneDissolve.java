@@ -1264,6 +1264,11 @@ public final class CloneDissolve {
     }
 
     private static void cubeColor(BufferBuilder buf, float x, float y, float z, float h, float r, float g, float b) {
+        // вспышка выгорания поднимает яркость до 1,8: BufferBuilder.color обрезает число до байта, и цвет «переворачивался»
+        // в зелёный (Антон 12.12). Как в раскадровке — каждый канал не больше 1.
+        r = Math.min(1, r);
+        g = Math.min(1, g);
+        b = Math.min(1, b);
         float x0 = x - h, x1 = x + h, y0 = y - h, y1 = y + h, z0 = z - h, z1 = z + h;
         quad(buf, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, r, g, b);
         quad(buf, x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0, r, g, b);
@@ -1790,6 +1795,9 @@ public final class CloneDissolve {
     /** Цвет раскадровки: UU у места (UUH — на 55 % к белому). */
     private static final float[] UUH = {UU_R + (1 - UU_R) * 0.55F, UU_G + (1 - UU_G) * 0.55F, UU_B + (1 - UU_B) * 0.55F};
     private static final int MAX_SEEDS = 3000, MAX_SEED_SPAWN = 30;
+    /** Сколько частиц роста на всю стадию 0–4 (раскадровка v7: st0g…st4g); доля вокселей кожи с частицей. */
+    private static final int[] GROW_N = {4559, 3166, 1830, 5283, 8149};
+    private static final float SKIN_SHARE = 0.45F;
     /** Не дальше скольких ключей вперёд готовить частицы (при ускорении машины). */
     private static final float MAX_LEAD = 96;
     private static final Dust PICK = new Dust();
@@ -1859,6 +1867,12 @@ public final class CloneDissolve {
             // клетки ключей впереди фронта: частица вылетает, когда до печати её вокселя осталось lead ключей (у каждой
             // своя доля 0,6–1: вылетают вразнобой, на место встают вместе — за WAIT до луча)
             float wait = s.grRate * WAIT;
+            // частиц на стадию — как в раскадровке (там воксель крупнее клетки сетки и частица несёт материю на два вокселя):
+            // по частице на каждую клетку 1/4 px рой сливался в сплошные комья у места печати (Антон 12.12)
+            // пункт настроек «Густота частиц материи»: 100 % — как в раскадровке; больше — на клетку может лететь несколько частиц
+            float share = (skin != null ? SKIN_SHARE : Math.max(0.1F, Math.min(1, GROW_N[st] / (float) Math.max(1, fl.cells))))
+                    * MRConfig.PERFORMANCE.matterParticles / 100F;
+            float size = S * CELL * Math.min(1.5F, (float) Math.cbrt(1 / Math.min(1, share)));
             int made = 0, k1 = Math.min(RevealMesh.KEYS - 1, (int) Math.floor(front + lead) + 1);
             for (int k = Math.max(0, s.grKey + 1); k <= k1 && made < MAX_SEED_SPAWN; k++) {
                 int[] arr = skin == null ? fl.byKey[k] : null;
@@ -1870,20 +1884,26 @@ public final class CloneDissolve {
                         break;
                     }
                     n++;
-                    Seed sd = skin == null ? seed(fl, c, k, li, Math.min(wait, li * 0.5F), true) : skinSeed(fl, skin, c, k, li, Math.min(wait, li * 0.5F));
-                    if (sd == null) {
-                        s.grNoPath++;
-                        continue;
+                    int cnt = (int) share + (hash3(c, 7, 13) < share - (int) share ? 1 : 0); // остальные клетки несёт соседняя частица
+                    for (int q = 0; q < cnt && s.seeds.size() < MAX_SEEDS; q++) {
+                        Seed sd = skin == null ? seed(fl, c, k, li, Math.min(wait, li * 0.5F), true) : skinSeed(fl, skin, c, k, li, Math.min(wait, li * 0.5F));
+                        if (sd == null) {
+                            s.grNoPath++;
+                            break;
+                        }
+                        if (skin == null) {
+                            sd.sz = size;
+                        }
+                        s.seeds.add(sd);
+                        if (sd.pts != null) {
+                            s.grFly++;
+                        } else if (sd.sink) {
+                            s.grSink++;
+                        } else {
+                            s.grGrid++;
+                        }
+                        made++;
                     }
-                    s.seeds.add(sd);
-                    if (sd.pts != null) {
-                        s.grFly++;
-                    } else if (sd.sink) {
-                        s.grSink++;
-                    } else {
-                        s.grGrid++;
-                    }
-                    made++;
                 }
                 s.grCount[k] = n;
             }

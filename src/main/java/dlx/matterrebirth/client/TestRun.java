@@ -236,6 +236,7 @@ public final class TestRun {
         MRConfig.DEBUG.debugLog = true;
         MRConfig.DEBUG.debugReplicatorSpeed = speed;
         shotNo = 0;
+        shotRun = new java.text.SimpleDateFormat("yyyy-MM-dd_HH.mm.ss").format(new java.util.Date());
         steps = dissolve ? planDissolve() : plan();
         index = 0;
         holding = false;
@@ -422,6 +423,7 @@ public final class TestRun {
     }
 
     private static int shotNo;
+    private static String shotRun = "run";
     /** Снимок ждёт кадра без интерфейса: имя; каким был hideGUI до него. */
     private static String shotWait;
     private static boolean shotHid;
@@ -455,7 +457,7 @@ public final class TestRun {
         mc.gameSettings.hideGUI = shotHid;
         long t0 = System.nanoTime();
         try {
-            File dir = new File(new File(mc.gameDir, "screenshots"), "mrtest");
+            File dir = new File(new File(new File(mc.gameDir, "screenshots"), "mrtest"), shotRun); // у каждого прогона своя папка
             dir.mkdirs();
             File f = new File(dir, String.format("%02d_%s.png", ++shotNo, name));
             BufferedImage img = ScreenShotHelper.createScreenshot(mc.displayWidth, mc.displayHeight, mc.getFramebuffer());
@@ -488,6 +490,16 @@ public final class TestRun {
             int stage = n;
             // 5н-4: пока стадия растёт — частицы материи летят из излучателей на места печати (3 с: первая секунда уходит
             // на поле путей в фоне и на замер скорости фронта)
+            // посреди стадии: частицы идут от обоих излучателей через всю камеру (у 85 % печать уже у кистей и ступней —
+            // пути короткие, облака не видно; Антон 12.12: «совсем не дотягивает» до раскадровки)
+            s.add(new Step("dissolve: clone at stage " + n + " 40%, growing 4 s", () -> true, () -> {
+                server("poweron");
+                server("grow" + stage);
+            }, 4000, () -> {
+                TileReplicator te = machine();
+                RenderDebug.always(te, "mrtest dissolve: stage " + stage + " growth from 40%: matter particles in air " + (te == null ? 0 : CloneDissolve.debugSeeds(te)));
+                expect(te != null && te.getStage() == stage, "clone is not at stage " + stage + ": stage " + (te == null ? -1 : te.getStage()));
+            }).shots("stage" + n + "_mid", 0.5F, 0.6F, 0.7F, 0.8F, 0.9F));
             s.add(new Step("dissolve: clone at stage " + n + " 85%, growing 3 s", () -> true, () -> {
                 growMark = grow()[0];
                 server("poweron");
@@ -500,7 +512,7 @@ public final class TestRun {
                         + ", printed before arrival " + g[2] + ", inside printed " + g[3] + ", no way in " + g[4]);
                 expect(te != null && te.getStage() == stage, "clone is not at stage " + stage + ": stage " + (te == null ? -1 : te.getStage()));
                 expect(g[0] > growMark, "no matter particle flew in during growth of stage " + stage);
-            }).shots("stage" + n + "_growth", 0.5F, 0.62F, 0.74F, 0.86F));
+            }).shot("stage" + n + "_growth"));
             s.add(new Step("dissolve: power off, stage " + n + " rollback 5 s", () -> true, () -> {
                 stageMark = stageSpawned();
                 server("poweroff");
@@ -515,6 +527,14 @@ public final class TestRun {
             }).shot("stage" + n + "_rollback"));
         }
         // 5н-4: кожа растёт тем же рельефом вокселей, что уходит при откате, частицы материи встают на места вокселей
+        s.add(new Step("dissolve: clone at skin 40%, growing 4 s", () -> true, () -> {
+            server("poweron");
+            server("grow5");
+        }, 4000, () -> {
+            TileReplicator te = machine();
+            RenderDebug.always(te, "mrtest dissolve: skin growth from 40%: matter particles in air " + (te == null ? 0 : CloneDissolve.debugSeeds(te)));
+            expect(drawn(1500), "growing skin is not drawn with voxels at 40% (setting on, player near)");
+        }).shots("skin_mid", 0.5F, 0.6F, 0.7F, 0.8F, 0.9F));
         s.add(new Step("dissolve: clone at skin 85%, growing 3 s", () -> true, () -> {
             growMark = grow()[0];
             server("poweron");

@@ -1153,6 +1153,12 @@ public class TileReplicator extends TileEntity implements ITickable {
             case "stage2":
             case "stage3":
             case "stage4":
+            case "grow0": // /mrtest dissolve (5н-4): клон на стадии N (5 — кожа), 40 %: рост из частиц посреди стадии
+            case "grow1":
+            case "grow2":
+            case "grow3":
+            case "grow4":
+            case "grow5":
             case "skin": // /mrtest dissolve (5н-1): клон сразу на коже 85 %, всё оплачено
             case "ready": // HudTest: сразу готовый клон (сцена настоящей машины)
                 stage = 0;
@@ -1178,6 +1184,12 @@ public class TileReplicator extends TileEntity implements ITickable {
                 if (what.startsWith("stage")) {
                     stage = what.charAt(5) - '0';
                     progress = stageTotal() * 0.85;
+                    paid = 1;
+                    status = Status.GROWING;
+                }
+                if (what.startsWith("grow")) {
+                    stage = what.charAt(4) - '0';
+                    progress = stageTotal() * 0.4;
                     paid = 1;
                     status = Status.GROWING;
                 }

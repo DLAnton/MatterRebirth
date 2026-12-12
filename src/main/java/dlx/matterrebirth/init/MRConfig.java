@@ -92,6 +92,13 @@ public class MRConfig {
         @Config.Comment("When the clone loses its layers (rollback without power) or a dead clone decays, the body leaves voxel by voxel along an uneven front, and the voxels fly as glowing dust into the emitters (drawn up to detailDistance). Off: a plain shimmering cut, no dust.")
         public boolean cloneDissolve = true;
 
+        // 5н-4 (12.12): сколько частиц материи летит при росте клона; 100 % — число частиц раскадровки v7 на стадию
+        @Config.Name("matterParticles")
+        @Config.LangKey("matterrebirth.config.performance.matterParticles")
+        @Config.Comment("How many matter particles fly from the emitters while the clone grows, in percent (needs cloneDissolve). 100 = the designed amount; more gives a denser cloud and costs more frame time.")
+        @Config.RangeInt(min = 25, max = 800)
+        public int matterParticles = 100;
+
         // ореол колец рисует отрисовщик машины; с шейдерами может выглядеть иначе — тогда выключить (Антон 08.11);
         // из «Внешнего вида» в «Производительность» (Антон 05.12)
         @Config.Name("ringGlow")
