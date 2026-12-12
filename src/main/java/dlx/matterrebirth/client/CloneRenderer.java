@@ -2684,6 +2684,27 @@ final class CloneRenderer {
                 cells.add(new float[]{cx, cy, cz, r[0], r[1], r[2], Math.max(0.1F, Math.min(0.25F, sz)), Math.max(0, Math.min(1, o))});
             }
         }
+        // пыль слоёв — по той же схеме, что пыль отката стадий (CloneDissolve.stageDust): пылинок столько, сколько
+        // вокселей в раскадровке (ROLL_N), пылинка 1/4 px и крупнее, если несёт материю нескольких клеток. Своей схемы
+        // у застывшего тела нет (Антон 12.12: одна проверенная схема вместо новой на каждый случай)
+        float want = 0;
+        for (int i = 0; i < CloneDissolve.ROLL_N.length && i <= st; i++) {
+            want += CloneDissolve.ROLL_N[i] * (i < st ? 1 : Math.max(0, Math.min(1, part)));
+        }
+        if (st >= 5) {
+            want += 6500 * Math.max(0, Math.min(1, part)); // кожа: около 6500 вокселей на скин (сетка распада кожи)
+        }
+        float share = Math.min(1, want / Math.max(1, cells.size()));
+        float dsz = CloneDissolve.CELL * Math.min(1.5F, (float) Math.cbrt(1 / share));
+        java.util.List<float[]> thin = new java.util.ArrayList<>((int) (cells.size() * share) + 16);
+        for (int i = 0; i < cells.size(); i++) {
+            if (share >= 1 || CloneDissolve.hash3(i, 11, 13) < share) {
+                float[] c = cells.get(i);
+                c[6] = Math.max(c[6], dsz);
+                thin.add(c);
+            }
+        }
+        cells = thin;
         RevealMesh.Kept[] kept = new RevealMesh.Kept[FZ_GROUPS];
         for (int i = 0; i < FZ_GROUPS; i++) {
             if (bs[i] != null) {

@@ -1194,7 +1194,7 @@ public final class CloneDissolve {
                 flare = (float) Math.exp(-q * q);
             }
             float k = smooth(a / 0.5F);
-            float gain = (d.inner ? 0.45F : 0.75F) * (0.3F + 0.7F * fade) * (1 + 1.4F * flare) * (d.pale ? 0.5F : 1);
+            float gain = (d.inner ? 0.45F : 0.75F) * (0.3F + 0.7F * fade) * (1 + 1.4F * flare); // яркость одна у всех тел (погибший был вдвое тусклее — убрано: одна схема на все случаи)
             float cr = (hot[0] + (lsh[0] - hot[0]) * k) * gain, cg = (hot[1] + (lsh[1] - hot[1]) * k) * gain,
                     cb = (hot[2] + (lsh[2] - hot[2]) * k) * gain;
             int kids = a > 0.2F ? 4 : 1;
@@ -1647,7 +1647,8 @@ public final class CloneDissolve {
      * идёт от клетки к клетке и угол занятой клетки не срезает; нет пути — не летит.
      */
     private static final int FN_X = 72, FN_Y = 144, FN_Z = 72, FN = FN_X * FN_Y * FN_Z;
-    private static final float F_X0 = -9F, F_Y0 = -2.5F, F_Z0 = -9F, CELL = 0.25F;
+    private static final float F_X0 = -9F, F_Y0 = -2.5F, F_Z0 = -9F;
+    static final float CELL = 0.25F;
     /** Сдвиг сетки дерева печати в сетке путей, клетки. */
     private static final int T_OX = Math.round((CloneRenderer.TREE_X0 - F_X0) * 4), T_OY = Math.round((CloneRenderer.TREE_Y0 - F_Y0) * 4),
             T_OZ = Math.round((CloneRenderer.TREE_Z0 - F_Z0) * 4);
@@ -2200,7 +2201,7 @@ public final class CloneDissolve {
     private static final int[] GROW_N = {4559, 3166, 1830, 5283, 8149};
     private static final float SKIN_SHARE = 0.45F;
     /** Сколько пылинок отката на всю стадию 0–4 (раскадровка v7: вокселей в st0r…st4r). */
-    private static final int[] ROLL_N = {9000, 6369, 3667, 10536, 16364};
+    static final int[] ROLL_N = {9000, 6369, 3667, 10536, 16364};
     /** Не дальше скольких ключей вперёд готовить частицы (при ускорении машины). */
     private static final float MAX_LEAD = 96;
     private static final Dust PICK = new Dust();
