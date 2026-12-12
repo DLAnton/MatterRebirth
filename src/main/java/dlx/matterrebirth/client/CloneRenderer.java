@@ -166,6 +166,14 @@ final class CloneRenderer {
     private static RevealMesh heartWave;
     /** Толщина печатаемого слоя мозга и сердца в ключах (organVoxels). */
     private static int brainBand = PRINT_BAND, heartBand = PRINT_BAND;
+    /**
+     * 5н-3: толщина печатаемой полосы объёма в ключах (кости рук и ног; мышцы рук и ног, обычные и тонкие руки) — не
+     * меньше наибольшей разницы ключей клетки объёма и соседа, который печатается позже, + 1: иначе в срезе щель.
+     */
+    private static volatile int skeletonVolBand = PRINT_BAND;
+    private static final int[] MUSCLE_VOL_BAND = {PRINT_BAND, PRINT_BAND};
+    /** Первый набор светодиодов объёма в сетках скелета и мышц: третий ярус после двух ярусов кубиков оболочки. */
+    private static final int VOLUME_LEDS = 3 + 2 * LED_SETS;
     private static boolean reloadHook;
 
     // --- рост волной (раскадровка clone-birth, Антон 21.11) ---
@@ -1415,6 +1423,7 @@ final class CloneRenderer {
         bindLayer(layer, null, false);
         if (layer == 1) { // кость в просветах — сплошная, а не полая (Антон 22.11)
             surfacePrint(te, m, 3, 2, PRINT_BAND, top, f, LED_CUBE_UNITS);
+            volumePrint(te, m, skeletonVolBand, top, f);
             return;
         }
         surfacePrint(te, m, 2, -1, PRINT_BAND, top, f, LED_CUBE_UNITS);
@@ -1424,6 +1433,17 @@ final class CloneRenderer {
             bind(BRAIN);
             surfacePrint(te, bm, 2, -1, brainBand, top, f, LED_ORGAN_UNITS);
         }
+    }
+
+    /**
+     * 5н-3: объём под оболочкой (кости и мышцы рук и ног, volume) на фронте печати — кубики-светодиоды в полосе band
+     * ключей за фронтом; без светодиодов (lite) и у готового слоя не рисуется.
+     */
+    private static void volumePrint(TileReplicator te, RevealMesh m, int band, int top, float f) {
+        if (lite || f >= 0.999F) {
+            return;
+        }
+        leds(te, m, VOLUME_LEDS, Math.max(0, top - band + 1), top, cutColor(te), LED_VOLUME_UNITS);
     }
 
     /**
@@ -1545,7 +1565,9 @@ final class CloneRenderer {
         GlStateManager.enablePolygonOffset();
         GlStateManager.doPolygonOffset(-1, -1);
         if (musTree != null) { // одна сетка на всё тело (muscleWave), ключи общие
-            surfacePrint(te, muscleWave(slim, Part.BODY), 3, 2, PRINT_BAND, revealed(f), f, LED_CUBE_UNITS);
+            RevealMesh m = muscleWave(slim, Part.BODY);
+            surfacePrint(te, m, 3, 2, PRINT_BAND, revealed(f), f, LED_CUBE_UNITS);
+            volumePrint(te, m, MUSCLE_VOL_BAND[slim ? 1 : 0], revealed(f), f);
         } else {
             for (Part part : Part.values()) {
                 int p = part.ordinal();
@@ -1813,9 +1835,101 @@ final class CloneRenderer {
                 && z > e[2] + m - 1e-2F && z < e[5] - m + 1e-2F;
     }
 
+    /** 5н-3: отступ объёма от нижних граней кубиков оболочки — грани объёма и кубиков не лежат на одной плоскости. */
+    private static final float VOLUME_GAP = 0.03125F;
+    /** Отступы объёма: со всех сторон под слоем оболочки (мышцы рук и ног). */
+    private static final float[] VOLUME_ALL = {VOX, VOX, VOX, VOX, VOX, VOX};
+
+    /**
+     * 5н-3: сплошной объём внутри коробки box слоя w (мышцы рук и ног до кости, нутро костей рук и ног) — клетки около
+     * 1/4 под слоем кубиков оболочки (отступ inset по сторонам {−x, −y, −z, +x, +y, +z}; 0 — оболочки с этой стороны
+     * нет). Ключ клетки — ключ дерева печати в её центре. На фронте клетка рисуется кубиком-светодиодом в наборы
+     * ledBase.. (как organVoxels): грани только к соседям своего слоя, которые напечатаются позже, и в пустоту; к
+     * веществу other (кость под мышцей) граней нет. За фронтом объём не рисуется: его закрывают готовые кусочки, а срез
+     * закрыт кубиками полосы печати. При сборе вещества слоя (treeCollect) клетки только отмечаются. Возвращает
+     * {клеток, граней, наибольшая разница ключей клетки и соседа своего слоя, к которому у неё грань}.
+     */
+    private static int[] volume(RevealMesh.Builder b, int ledBase, int w, int part, float[] box, float[] inset,
+                                java.util.BitSet other) {
+        float[] lo = new float[3], size = new float[3];
+        int[] n = new int[3];
+        for (int a = 0; a < 3; a++) {
+            lo[a] = box[a] + (inset[a] > 0 ? inset[a] + VOLUME_GAP : 0);
+            float hi = box[a + 3] - (inset[a + 3] > 0 ? inset[a + 3] + VOLUME_GAP : 0);
+            n[a] = Math.round((hi - lo[a]) / VOX);
+            if (n[a] <= 0) {
+                return new int[]{0, 0, 0};
+            }
+            size[a] = (hi - lo[a]) / n[a];
+        }
+        if (treeCollect != 0) { // сбор вещества слоя: клетки объёма — тоже вещество
+            for (int i = 0; i < n[0]; i++) {
+                for (int j = 0; j < n[1]; j++) {
+                    for (int k = 0; k < n[2]; k++) {
+                        wave(w, part, lo[0] + (i + 0.5F) * size[0], lo[1] + (j + 0.5F) * size[1], lo[2] + (k + 0.5F) * size[2]);
+                    }
+                }
+            }
+            return new int[]{n[0] * n[1] * n[2], 0, 0};
+        }
+        ensureTrees();
+        java.util.BitSet own = TREE_MAT[w];
+        byte[] keys = TREE[w];
+        if (own == null || keys == null) {
+            return new int[]{0, 0, 0}; // дерево не собралось: печать по прежним формулам, без объёма
+        }
+        int cells = 0, faces = 0, maxDiff = 0;
+        float[] c = new float[3], q = new float[3];
+        for (int i = 0; i < n[0]; i++) {
+            for (int j = 0; j < n[1]; j++) {
+                for (int k = 0; k < n[2]; k++) {
+                    c[0] = lo[0] + (i + 0.5F) * size[0];
+                    c[1] = lo[1] + (j + 0.5F) * size[1];
+                    c[2] = lo[2] + (k + 0.5F) * size[2];
+                    int cell = treeCell(c[0], c[1], c[2]);
+                    if (!own.get(cell)) {
+                        continue; // кость внутри мышцы
+                    }
+                    cells++;
+                    int kv = keys[cell] & 255, g = ledGroup(i + 31 * part, j, k);
+                    for (int d = 0; d < 6; d++) {
+                        int a = d / 2, sg = d % 2 == 0 ? 1 : -1;
+                        System.arraycopy(c, 0, q, 0, 3);
+                        int idx = a == 0 ? i : a == 1 ? j : k;
+                        // сосед: клетка объёма рядом, у края объёма — кубик оболочки (его центр на VOX/2 за краем)
+                        boolean edge = sg > 0 ? idx == n[a] - 1 : idx == 0;
+                        q[a] += sg * (edge ? size[a] * 0.5F + VOLUME_GAP + VOX * 0.5F : size[a]);
+                        int nc = treeCell(q[0], q[1], q[2]);
+                        if (nc == cell) {
+                            continue; // сосед в той же клетке дерева — тот же ключ
+                        }
+                        if (own.get(nc)) {
+                            if ((keys[nc] & 255) <= kv) {
+                                continue;
+                            }
+                            maxDiff = Math.max(maxDiff, (keys[nc] & 255) - kv);
+                        } else if (other != null && other.get(nc)) {
+                            continue;
+                        }
+                        float x0 = lo[0] + i * size[0], y0 = lo[1] + j * size[1], z0 = lo[2] + k * size[2];
+                        float[] vq = boxFace(x0, y0, z0, x0 + size[0], y0 + size[1], z0 + size[2], d);
+                        b.add(ledBase + led(g, vq), kv, vq);
+                        faces++;
+                    }
+                }
+            }
+        }
+        return new int[]{cells, faces, maxDiff};
+    }
+
     /** Грань d (0 +x, 1 −x, 2 +y, 3 −y, 4 +z, 5 −z) вокселя (x, y, z) сетки VOX: 4 вершины, затенение 1, нормаль. */
     private static float[] voxFace(int x, int y, int z, int d) {
-        float x0 = x * VOX, y0 = y * VOX, z0 = z * VOX, x1 = x0 + VOX, y1 = y0 + VOX, z1 = z0 + VOX;
+        float x0 = x * VOX, y0 = y * VOX, z0 = z * VOX;
+        return boxFace(x0, y0, z0, x0 + VOX, y0 + VOX, z0 + VOX, d);
+    }
+
+    /** Грань d коробки (x0, y0, z0)..(x1, y1, z1), как voxFace. */
+    private static float[] boxFace(float x0, float y0, float z0, float x1, float y1, float z1, int d) {
         float[][] p;
         switch (d) {
             case 0: p = new float[][]{{x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, {x1, y0, z1}}; break;
@@ -2417,7 +2531,7 @@ final class CloneRenderer {
             TREE[VESSEL_WAVE] = tree("vessels", vessels, null, heartX, heartY, heartZ, info);
             TREE[ORGAN_WAVE] = tree("organs", organs, vessels, heartX, heartY, heartZ, info);
             TREE[SKELETON_WAVE] = tree("skeleton", bones, null, 0, 18, -2, info);
-            TREE[MUSCLE_WAVE] = muscleTree(info);
+            TREE[MUSCLE_WAVE] = muscleTree(info, bones);
             TREE_MAT[NERVE_WAVE] = nerves;
             TREE_MAT[VESSEL_WAVE] = vessels;
             TREE_MAT[ORGAN_WAVE] = organs;
@@ -2597,20 +2711,33 @@ final class CloneRenderer {
      * позвоночника по мышечному слою туловища — спина, бока, грудь и живот; руки — от плеча (от верха туловища у
      * края), ноги — от таза (низ туловища), голова — от шеи (верх туловища у спины). Каждая часть — свой путь по своим
      * клеткам, начатый с длиной пути туловища в месте стыка: иначе рука, прижатая к боку, начиналась бы с середины.
-     * Вещество — наружный слой вокселей коробок мышц (обычных и тонких рук).
+     * Вещество — наружный слой вокселей коробок мышц (обычных и тонких рук). 5н-3 (Антон 06.12: «откат мышц не
+     * должен обнажать пустотелость модели, равно как и рост»): у рук и ног вещество — вся коробка до кости (клетки
+     * скелета bones не в счёт), глубже — печатается раньше: длина пути клетки меньше на шаг за каждую клетку глубины
+     * от боковых граней (не раньше начала своей части). Голова и туловище — по-прежнему слой: внутри череп и рёбра.
      */
-    private static byte[] muscleTree(StringBuilder info) {
+    private static byte[] muscleTree(StringBuilder info, java.util.BitSet bones) {
         java.util.BitSet[] part = new java.util.BitSet[6];
         java.util.BitSet mat = new java.util.BitSet(TREE_N);
+        byte[] depth = new byte[TREE_N];
+        int inner = 0;
         for (int p = 0; p < 6; p++) {
             part[p] = new java.util.BitSet(TREE_N);
             for (float[] b : new float[][]{MUSCLE_BOXES[p], MUSCLE_BOXES_SLIM[p]}) {
                 for (float x = b[0] + 0.125F; x < b[3]; x += 0.25F) {
                     for (float y = b[1] + 0.125F; y < b[4]; y += 0.25F) {
                         for (float z = b[2] + 0.125F; z < b[5]; z += 0.25F) {
+                            int c = treeCell(x, y, z);
                             if (x - b[0] < 0.25F || b[3] - x < 0.25F || y - b[1] < 0.25F || b[4] - y < 0.25F
                                     || z - b[2] < 0.25F || b[5] - z < 0.25F) {
-                                part[p].set(treeCell(x, y, z));
+                                part[p].set(c);
+                            } else if (p >= 2 && (bones == null || !bones.get(c))) {
+                                if (!part[p].get(c)) {
+                                    inner++;
+                                }
+                                part[p].set(c);
+                                int dep = (int) (Math.min(Math.min(x - b[0], b[3] - x), Math.min(z - b[2], b[5] - z)) * 4);
+                                depth[c] = (byte) Math.max(depth[c], dep);
                             }
                         }
                     }
@@ -2618,6 +2745,7 @@ final class CloneRenderer {
             }
             mat.or(part[p]);
         }
+        info.append(" muscles volume: ").append(inner).append(" inner cells of arms and legs;");
         int[] dist = new int[TREE_N], run = new int[TREE_N];
         java.util.Arrays.fill(dist, Integer.MAX_VALUE);
         int body = Part.BODY.ordinal();
@@ -2637,8 +2765,16 @@ final class CloneRenderer {
             } else {
                 System.arraycopy(bodyRun, 0, run, 0, TREE_N);
             }
+            int first = Integer.MAX_VALUE;
             for (int c = part[p].nextSetBit(0); c >= 0; c = part[p].nextSetBit(c + 1)) {
-                dist[c] = Math.min(dist[c], run[c]);
+                first = Math.min(first, run[c]);
+            }
+            for (int c = part[p].nextSetBit(0); c >= 0; c = part[p].nextSetBit(c + 1)) {
+                int d = run[c];
+                if (depth[c] > 0 && d != Integer.MAX_VALUE) {
+                    d = Math.max(first, d - 10 * depth[c]); // 5н-3: глубже — раньше
+                }
+                dist[c] = Math.min(dist[c], d);
             }
         }
         byte[] t = treeKeys("muscles", mat, null, dist, info);
@@ -3428,16 +3564,28 @@ final class CloneRenderer {
     }
 
     private static Done skeletonJob() {
-        RevealMesh.Builder b = new RevealMesh.Builder(withLeds(2, RevealMesh.FULL, RevealMesh.POS, RevealMesh.POS_TEX));
+        RevealMesh.Builder b = new RevealMesh.Builder(withLeds(3, RevealMesh.FULL, RevealMesh.POS, RevealMesh.POS_TEX));
         Cells c = new Cells(b, FreshSkeletonTexture.alphaImage(), CELL1, SKELETON_WAVE, 0, 1, -1, 2);
         c.ledSet = 3;
         c.sub = 4; // тексель скелета — пиксель клона, воксели по 1/4
         c.targets = new Targets();
         Box box = new Box(null, -ALL, ALL, NO_TINT, FACES);
         box.sink = c;
+        int[] vol = {0, 0, 0};
         for (Part part : Part.values()) {
             c.part = part.ordinal();
             skeleton(box, part);
+            if (part.ordinal() >= 2) { // 5н-3: кости рук и ног — сплошные
+                int[] r = volume(b, VOLUME_LEDS, SKELETON_WAVE, part.ordinal(), BONES[part.ordinal()], boneInset(part), null);
+                vol[0] += r[0];
+                vol[1] += r[1];
+                vol[2] = Math.max(vol[2], r[2]);
+            }
+        }
+        if (treeCollect == 0) {
+            skeletonVolBand = Math.max(PRINT_BAND, vol[2] + 1);
+            RenderDebug.event(null, "skeleton volume: " + vol[0] + " cells inside arm and leg bones, " + vol[1]
+                    + " led faces, print band " + skeletonVolBand + " keys");
         }
         Targets t = c.targets;
         return new Done(() -> {
@@ -3448,6 +3596,22 @@ final class CloneRenderer {
                 b.discard();
             }
         }, b);
+    }
+
+    /**
+     * 5н-3: отступы объёма кости части от её граней: под кубиками оболочки — на воксель; с той стороны, где грани у
+     * кости нет (skeleton: бок руки к туловищу, верх ноги), — до самой грани.
+     */
+    private static float[] boneInset(Part part) {
+        float[] r = VOLUME_ALL.clone();
+        if (part == Part.ARM_R) {
+            r[3] = 0; // +x, к туловищу
+        } else if (part == Part.ARM_L) {
+            r[0] = 0; // −x, к туловищу
+        } else {
+            r[4] = 0; // верх ноги
+        }
+        return r;
     }
 
     /**
@@ -3494,8 +3658,9 @@ final class CloneRenderer {
         @SuppressWarnings("unchecked")
         java.util.List<float[]>[] cells = new java.util.List[6];
         Targets[] targets = new Targets[6];
+        int[] vol = {0, 0, 0};
         for (int gi = 0; gi < groups.length; gi++) {
-            RevealMesh.Builder b = new RevealMesh.Builder(withLeds(2, RevealMesh.FULL, RevealMesh.POS, RevealMesh.POS_TEX));
+            RevealMesh.Builder b = new RevealMesh.Builder(withLeds(3, RevealMesh.FULL, RevealMesh.POS, RevealMesh.POS_TEX));
             mb[gi] = b;
             for (Part q : groups[gi]) {
                 int qi = q.ordinal();
@@ -3514,8 +3679,18 @@ final class CloneRenderer {
                 Box box = new Box(null, -ALL, ALL, NO_TINT, FACES);
                 box.sink = c;
                 muscle(box, q, slim);
+                if (all && qi >= 2) { // 5н-3: мышцы рук и ног — сплошные до кости
+                    int[] r = volume(b, VOLUME_LEDS, MUSCLE_WAVE, qi, (slim ? MUSCLE_BOXES_SLIM : MUSCLE_BOXES)[qi], VOLUME_ALL,
+                            TREE_MAT[SKELETON_WAVE]);
+                    vol[0] += r[0];
+                    vol[1] += r[1];
+                    vol[2] = Math.max(vol[2], r[2]);
+                }
             }
         }
+        MUSCLE_VOL_BAND[v] = Math.max(PRINT_BAND, vol[2] + 1);
+        RenderDebug.event(null, "muscles volume" + (slim ? " slim" : "") + ": " + vol[0] + " cells inside arms and legs, "
+                + vol[1] + " led faces, print band " + MUSCLE_VOL_BAND[v] + " keys");
         // укрытие: скелет (0), сосуды (1), нервы (2)
         RevealMesh.Builder[][] cb = new RevealMesh.Builder[3][groups.length];
         java.awt.image.BufferedImage[] cimg = {FreshSkeletonTexture.alphaImage(), image(VESSELS), image(NERVES)};
