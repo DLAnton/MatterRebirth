@@ -543,6 +543,9 @@ final class HoldField {
             // волны от излучателей к поясу (раскадровка: d2 = pr · EMAX · 1,04; вспышка, когда сошлись на поясе)
             float pr = 1 - Math.max(0, Math.min(1, te.getDecayLeft(partialTicks) / Math.max(1e-6F, te.getDecayFrom())));
             k.diss = pr * s.emMax * 1.04F;
+            if (te.isDead()) { // оболочка в позе: её путь — высота тела, а порядок вокселей = (путь + 0,07)/1,14 (CloneRenderer.destroyOrder)
+                k.diss = Math.max(0, pr * 1.14F - 0.07F) * s.emMax;
+            }
             k.soft = 0.36F;
             k.band = f.band ? 2.5F : 0;
             k.gain = 0.5F / 0.9F; // раскадровка: фронт волны (…·0,5 + 0,1)·exp(−d2²/0,3)

@@ -1025,9 +1025,16 @@ public final class CloneDissolve {
             dbgNatSkip--;
         } else if (!Minecraft.getMinecraft().isGamePaused()) { // для теста: ровно ли крошится тело без питания
             int n = s.spawned - spawned0;
+            long nowNs = System.nanoTime();
+            boolean stall = nowNs - dbgNatLastNs > 50_000_000L; // кадр после остановки игры (тест писал снимок 237 мс): за него накопилось — не рывок
+            dbgNatLastNs = nowNs;
             dbgNatFrames++;
             dbgNatSum += n;
-            dbgNatMax = Math.max(dbgNatMax, n);
+            if (stall) {
+                dbgNatStall = Math.max(dbgNatStall, n);
+            } else {
+                dbgNatMax = Math.max(dbgNatMax, n);
+            }
             if (n > 0) {
                 dbgNatDustFrames++;
             }
@@ -1035,7 +1042,8 @@ public final class CloneDissolve {
     }
 
     /** Естественный распад застывшего тела (без деструктора): кадров, из них с отрывом пыли, оторвалось всего и больше всего за кадр. */
-    static int dbgNatFrames, dbgNatDustFrames, dbgNatSum, dbgNatMax, dbgNatSkip;
+    static int dbgNatFrames, dbgNatDustFrames, dbgNatSum, dbgNatMax, dbgNatSkip, dbgNatStall;
+    private static long dbgNatLastNs;
 
     /** Края фронта прошли воксели с ключом в (edge, прежний край]: каждый отрывается пылью. */
     private static void spawn(TileReplicator te, State s, Mesh m, float edge) {

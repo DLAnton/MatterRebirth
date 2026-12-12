@@ -793,7 +793,7 @@ public final class TestRun {
         s.add(windowStep("body trashed mid-growth", "window_frozen"));
         s.add(new Step("destructor: power off 3 s — the field goes out, the rest crumbles by itself", () -> true, () -> {
             server("poweroff");
-            CloneDissolve.dbgNatFrames = CloneDissolve.dbgNatDustFrames = CloneDissolve.dbgNatSum = CloneDissolve.dbgNatMax = 0;
+            CloneDissolve.dbgNatFrames = CloneDissolve.dbgNatDustFrames = CloneDissolve.dbgNatSum = CloneDissolve.dbgNatMax = CloneDissolve.dbgNatStall = 0;
         }, 3000, () -> {
             TileReplicator te = machine();
             if (te == null) {
@@ -801,11 +801,11 @@ public final class TestRun {
             }
             double nat = TileReplicator.NATURAL_DECAY / TileReplicator.getCloneGrowTicks(), rate = te.getDecayRate();
             RenderDebug.always(te, String.format(Locale.ROOT, "mrtest destructor without power: %.3f left, %.6f per tick (natural %.6f), field %s, light %s; "
-                    + "voxels broke off %d in %d frames, dust left in %d of them, most in one frame %d",
+                    + "voxels broke off %d in %d frames, dust left in %d of them, most in one frame %d (after a stalled frame, e.g. a screenshot: %d)",
                     te.getDecayLeft(0), rate, nat, HoldField.debugState(te), te.getLookLight(), CloneDissolve.dbgNatSum, CloneDissolve.dbgNatFrames,
-                    CloneDissolve.dbgNatDustFrames, CloneDissolve.dbgNatMax));
+                    CloneDissolve.dbgNatDustFrames, CloneDissolve.dbgNatMax, CloneDissolve.dbgNatStall));
             // равномерно, без порций (Антон 12.12): раньше ключ из ~130 вокселей отрывался разом раз в ~2 с на скорости теста
-            expect(CloneDissolve.dbgNatSum >= 15 && CloneDissolve.dbgNatMax <= 20 && CloneDissolve.dbgNatDustFrames * 6 >= CloneDissolve.dbgNatSum,
+            expect(CloneDissolve.dbgNatSum >= 15 && CloneDissolve.dbgNatMax <= 12 && CloneDissolve.dbgNatDustFrames * 6 >= CloneDissolve.dbgNatSum,
                     "without power the body must crumble evenly, voxel by voxel: " + CloneDissolve.dbgNatSum + " voxels, most in one frame "
                             + CloneDissolve.dbgNatMax + ", frames with dust " + CloneDissolve.dbgNatDustFrames);
             expect(te.isDecaying() && !te.isDestroying() && Math.abs(rate - nat) < nat * 0.01,

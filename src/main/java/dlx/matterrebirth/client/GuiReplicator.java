@@ -1097,6 +1097,9 @@ public class GuiReplicator extends GuiContainer {
                 break;
             case DEAD:
                 status = I18n.format("gui.matterrebirth.replicator.dead");
+                if (container.getTile().isDestroying()) { // «растить заново»: погибшего разбирает поле-деструктор — то же слово и остаток, что у корзины
+                    status = I18n.format("gui.matterrebirth.replicator.disassembly") + " " + clock(container.getSecondsLeft());
+                }
                 // пока тело распадается — перелив, как кольца; после распада ровно красный (Антон 14.11)
                 color = container.getTile().isDecaying() ? Shimmer.color(mc.world) : RED;
                 break;
