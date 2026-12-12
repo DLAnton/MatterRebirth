@@ -30,8 +30,6 @@ import net.minecraft.inventory.EntityEquipmentSlot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.math.BlockPos;
-import dlx.matterrebirth.client.sound.MachineSoundAssets;
-import dlx.matterrebirth.client.sound.MachineSounds;
 import net.minecraft.util.ScreenShotHelper;
 import net.minecraft.util.text.TextComponentString;
 import net.minecraftforge.client.ClientCommandHandler;
@@ -332,30 +330,6 @@ public final class HudTest {
         });
     }
 
-    /** Проверка звука машины: ждёт до timeoutMs (звук идёт с запасом ~0,3 с и переходами), в журнал — что звучит. */
-    private static Step soundCheck(String name, BooleanSupplier c, long timeoutMs) {
-        return new Step("check " + name, t -> {
-            String st = machinePos == null ? "no machine" : MachineSounds.debugState(machinePos);
-            if (c.getAsBoolean()) {
-                checks++;
-                log("PASS " + name + " after " + t + " ms [sound: " + st + ", alarms " + MachineSounds.debugAlarms() + ", assets "
-                        + MachineSoundAssets.state() + "]");
-                return true;
-            }
-            if (t > timeoutMs) {
-                checks++;
-                log("sound: " + st + ", alarms " + MachineSounds.debugAlarms() + ", assets " + MachineSoundAssets.state());
-                fail(name);
-                return true;
-            }
-            return false;
-        });
-    }
-
-    private static String sound() {
-        return machinePos == null ? "none" : MachineSounds.debugState(machinePos);
-    }
-
     private static Step check(String name, BooleanSupplier c) {
         return act("check " + name, () -> {
             checks++;
@@ -521,7 +495,7 @@ public final class HudTest {
         s.add(check("server sees Alt but not the HUD key", () -> keys[0] && !keys[1]));
         s.add(check("mode off, nothing shown", () -> mode() == HudModes.OFF && at(HelmetHud.ARMOR_BLOCK, 0) && at(HelmetHud.STRIP_BLOCK, 0)));
         s.add(shot("off", "left"));
-        s.add(check("settings: sections General, Balance, HUD, Sound, Performance, Debug; only Soul Print in General; every line named, with a tooltip (ru, en)",
+        s.add(check("settings: sections General, Balance, HUD, Performance, Debug; only Soul Print in General; every line named, with a tooltip (ru, en)",
                 HudTest::settingsInOrder));
         s.add(check("balance: concept numbers in the settings with narrow ranges; the machine took them (refund, life without power)",
                 HudTest::balanceRanges));
@@ -1287,7 +1261,7 @@ public final class HudTest {
         }
         log("settings: sections " + order + ", only Soul Print in General " + general + ", missing names and tooltips " + missing
                 + " (ru " + ru.size() + " keys, en " + en.size() + ")");
-        return "general,balance,client,sound,performance,debug".equals(order.toString()) && general && missing.isEmpty() && !ru.isEmpty()
+        return "general,balance,client,performance,debug".equals(order.toString()) && general && missing.isEmpty() && !ru.isEmpty()
                 && !en.isEmpty();
     }
 
@@ -1630,10 +1604,6 @@ public final class HudTest {
             CloneListMessage.Entry e = machineEntry();
             return e != null && e.status == TileReplicator.Status.GROWING.ordinal();
         }, 15000));
-        // звуки (Антон 06.12): гул и треск лазеров у самой машины. Пуск с раскруткой — если клиент застал машину тихой;
-        // новая машина может прийти сразу растущей — тогда гул появляется плавно (раскрутку проверяет «power back»)
-        s.add(soundCheck("sound, growing: hum and laser crackle from the machine itself",
-                () -> sound().startsWith("hum ON") && sound().contains("crackling") && MachineSounds.debugPlaying(machinePos), 8000));
         ownerNames(s);
         s.add(check("Hwyla and pick block: 'Clone Replicator' shown, pick gives the construction block", () -> {
             Minecraft mc = Minecraft.getMinecraft();
@@ -1687,13 +1657,9 @@ public final class HudTest {
             CloneListMessage.Entry e = machineEntry();
             return e != null && e.stage >= TileReplicator.STAGES && e.status == TileReplicator.Status.READY.ordinal();
         }, 5000));
-        s.add(soundCheck("sound, ready: hum goes on, no laser crackle",
-                () -> sound().startsWith("hum ON") && !sound().contains("lasers") && !sound().contains("crackling"), 3000));
         advancements(s); // готовый клон своей крови — для «Двойника»
         s.add(pause(1500));
-        int[] alarmsWere = new int[1];
         s.add(act("alerts cleared, power off (server)", () -> {
-            alarmsWere[0] = MachineSounds.debugAlarms();
             CloneAlerts.clear();
             server(p -> {
                 TileReplicator t = testMachine(p.world);
@@ -1703,8 +1669,6 @@ public final class HudTest {
             });
         }));
         s.add(until("real alert came", () -> CloneAlerts.shown() > 0, 6000));
-        s.add(soundCheck("sound, power off: the hum winds down with echo, the machine sounds its alarm",
-                () -> sound().contains("last power-off") && MachineSounds.debugAlarms() > alarmsWere[0], 6000));
         s.add(check("real alert, neuro helmet: 'Trouble' slot, card waits 0.5 s for the flash", () -> CloneAlerts.lastSlot() == NeuroPanel.SLOT_TROUBLE
                 && CloneAlerts.lastDelay() == CloneAlerts.FLASH_MS && !CloneAlerts.lastIn()));
         s.add(pause(200));
@@ -1731,7 +1695,6 @@ public final class HudTest {
                 t.debugTest("poweron");
             }
         })));
-        s.add(soundCheck("sound, power back: spin-up again", () -> sound().contains("last spin-up"), 5000));
         s.add(pause(7500)); // беда гаснет после 5 спокойных проверок по секунде
         s.add(act("neuro synchronizer on the head", () -> server(p -> p.setItemStackToSlot(EntityEquipmentSlot.HEAD,
                 new ItemStack(MRContent.neuroSynchronizer)))));
@@ -1751,9 +1714,7 @@ public final class HudTest {
         s.add(pause(300));
         s.add(shot("real_alert_synchronizer", "full"));
         jeiPages(s);
-        BlockPos[] removedAt = new BlockPos[1];
         s.add(act("machine removed, neuro helmet back (full mode)", () -> {
-            removedAt[0] = machinePos;
             removeMachine();
             CloneAlerts.clear();
             server(p -> {
@@ -1764,8 +1725,6 @@ public final class HudTest {
         }));
         s.add(pause(1500));
         s.add(check("machine gone from the list", () -> machineEntry() == null));
-        s.add(check("sound: machine broken, its sound faded and the source is freed",
-                () -> removedAt[0] != null && "none".equals(MachineSounds.debugState(removedAt[0]))));
     }
 
     /**

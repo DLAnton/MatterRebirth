@@ -31,11 +31,6 @@ public class MRConfig {
     @Config.LangKey("matterrebirth.config.client")
     public static final Client CLIENT = new Client();
 
-    // звуки машины (Антон 06.12)
-    @Config.Name("sound")
-    @Config.LangKey("matterrebirth.config.sound")
-    public static final Sound SOUND = new Sound();
-
     // Антон 23.11: всё, что заметно нагружает отрисовку, в одном разделе — игрок на слабом ПК выключает сам
     @Config.Name("performance")
     @Config.LangKey("matterrebirth.config.performance")
@@ -173,16 +168,6 @@ public class MRConfig {
         @Config.Comment("How long to hold the HUD key (in the quantum neural helmet) to open the full-screen Neural Link, seconds. A press shorter than 0.3 s switches the HUD mode as before.")
         @Config.RangeDouble(min = 0.5, max = 2)
         public double fullscreenHold = 1.0;
-    }
-
-    public static class Sound {
-
-        // громкость своих звуков машины поверх «Блоков» в настройках звука игры; 0 — звуки машины выключены
-        @Config.Name("machineSoundVolume")
-        @Config.LangKey("matterrebirth.config.sound.machineSoundVolume")
-        @Config.Comment("Volume of the clone replicator sounds (hum, laser crackle, rollback, alarm), %, on top of the game's Blocks volume. 0 turns them off.")
-        @Config.RangeInt(min = 0, max = 100)
-        public int machineSoundVolume = 100;
     }
 
     public enum HudPreset { GLASS, MINECRAFT }

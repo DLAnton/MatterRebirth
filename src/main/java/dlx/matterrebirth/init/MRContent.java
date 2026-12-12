@@ -73,9 +73,6 @@ public final class MRContent {
     public static Item resonantCrystal;
     public static Item dimensionalAnchor;
 
-    /** Тревога машины (звуки, Антон 06.12): свой синтез, соль; один цикл 3 с с эхом цеха. */
-    public static net.minecraft.util.SoundEvent replicatorAlarm;
-
     private MRContent() {
     }
 
@@ -87,13 +84,6 @@ public final class MRContent {
         event.getRegistry().register(replicator);
         GameRegistry.registerTileEntity(TileReplicator.class, new ResourceLocation(MatterRebirth.MOD_ID, "replicator"));
         GameRegistry.registerTileEntity(TileReplicatorUpper.class, new ResourceLocation(MatterRebirth.MOD_ID, "replicator_upper"));
-    }
-
-    @SubscribeEvent
-    public static void registerSounds(RegistryEvent.Register<net.minecraft.util.SoundEvent> event) {
-        ResourceLocation id = new ResourceLocation(MatterRebirth.MOD_ID, "replicator_alarm");
-        replicatorAlarm = new net.minecraft.util.SoundEvent(id).setRegistryName(id);
-        event.getRegistry().register(replicatorAlarm);
     }
 
     @SubscribeEvent

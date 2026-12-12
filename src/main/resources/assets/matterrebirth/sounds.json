@@ -1,7 +1,0 @@
-{
-  "replicator_alarm": {
-    "category": "block",
-    "subtitle": "matterrebirth.subtitle.replicator_alarm",
-    "sounds": [{"name": "matterrebirth:replicator_alarm", "stream": false}]
-  }
-}
