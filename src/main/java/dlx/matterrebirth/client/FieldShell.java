@@ -27,6 +27,8 @@ final class FieldShell {
     long cpuNs;
 
     private final float[][] box;
+    /** Путь волны деструктора в вершинах: по высоте тела (см. build). */
+    float[] wave;
 
     private FieldShell(float[][] box, float[] pos, float[] nor, float[] em, float[] tear, int[] quads, float emMax) {
         this.box = box;
@@ -280,12 +282,14 @@ final class FieldShell {
             }
             emMax = Math.max(emMax, em[i]);
         }
-        if (pose != null) {
-            // тело в позе: волны деструктора режут его по высоте самого тела (до позы), срез наклонён вместе с частью —
-            // фронт поля идёт там же: путь = доля высоты от макушки/ступней к поясу (как CloneRenderer.destroyOrder)
+        // волны деструктора режут тело по высоте самого тела (у погибшего — до позы, срез наклонён вместе с частью):
+        // фронт поля идёт там же во всех случаях — путь = доля высоты от макушки/ступней к поясу (как
+        // CloneRenderer.destroyOrder), а не путь по оболочке (на плечах и руках они расходятся)
+        float[] wave = new float[nv];
+        {
             for (int i = 0; i < nv; i++) {
                 float x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2], best = 1e9F, ly = y;
-                for (float[] o : b) {
+                for (float[] o : pose == null ? new float[0][] : b) {
                     float dx = x - o[15], dy = y - o[16], dz = z - o[17];
                     float px = o[6] * dx + o[7] * dy + o[8] * dz, py = o[9] * dx + o[10] * dy + o[11] * dz, pz = o[12] * dx + o[13] * dy + o[14] * dz;
                     float qx = Math.max(Math.max(o[0] - px, px - o[3]), 0), qy = Math.max(Math.max(o[1] - py, py - o[4]), 0),
@@ -297,10 +301,10 @@ final class FieldShell {
                 }
                 ly /= scale;
                 float u = ly >= WAVE_Y ? (ly - WAVE_Y) / WAVE_UP : (WAVE_Y - ly) / WAVE_DN;
-                // фронт волнуется, как у стоящего тела (там его шевелит неровный путь по оболочке): без этого поле на
-                // погибшем шло ровной линейкой и выглядело спокойнее, чем на живом (Антон 12.12)
-                float wob = 0.9F * (noise(x * 0.45F, y * 0.45F, z * 0.45F) - 0.5F) + 0.35F * (noise(x * 1.6F, y * 1.6F, z * 1.6F) - 0.5F);
-                em[i] = Math.max(0, emMax * (1 - Math.max(0, Math.min(1, u))) + wob);
+                // фронт волнуется одинаково у всех (Антон 12.12: на погибшем поле шло ровной линейкой и выглядело
+                // спокойнее); размах меньше ряда вокселей кожи, иначе между фронтом и срезом появится зазор
+                float wob = 0.7F * (noise(x * 0.45F, y * 0.45F, z * 0.45F) - 0.5F) + 0.25F * (noise(x * 1.6F, y * 1.6F, z * 1.6F) - 0.5F);
+                wave[i] = Math.max(0, emMax * (1 - Math.max(0, Math.min(1, u))) + wob);
             }
         }
         // 5н-13, «рваный фронт»: порог срыва = 0,7·близость к поясу + 0,25·крупный шум + 0,05·мелкий шум
@@ -310,6 +314,7 @@ final class FieldShell {
             tear[i] = emMax * (0.7F * (1 - em[i] / emMax) + 0.25F * noise(x * 0.45F, y * 0.45F, z * 0.45F) + 0.05F * noise(x * 2.1F, y * 2.1F, z * 2.1F));
         }
         FieldShell s = new FieldShell(b, pos, nor, em, tear, quads, emMax);
+        s.wave = wave;
         s.cpuNs = System.nanoTime() - t0;
         return s;
     }
@@ -355,6 +360,8 @@ final class FieldShell {
         boolean tearMode;
         /** Поле-деструктор без поля удержания (5н-9): видна только полоса перед фронтом, яркость гаснет на band px пути; 0 — нет. */
         float band;
+        /** Порог diss — по пути волны деструктора (высота тела), а не по пути от излучателей. */
+        boolean waveMode;
         /** Поле-деструктор: бегущие полосы перед фронтом волны (раскадровка: agg); 0 — нет. */
         float stripe;
         /** Яркость свечения кромки срыва/волны; минус — по мягкости (1 − soft·0,6). Деструктор: 0,5/0,9 (раскадровка: mix·0,5 + 0,1). */
@@ -392,7 +399,7 @@ final class FieldShell {
         for (int i = 0; i < nv; i++) {
             float dd = 0, fd = 0, d = 1e9F;
             if (diss >= 0) {
-                dd = (k.tearMode ? tear[i] : em[i]) - diss;
+                dd = (k.tearMode ? tear[i] : k.waveMode ? wave[i] : em[i]) - diss;
                 d = dd;
             }
             if (form >= 0) {
