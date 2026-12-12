@@ -2442,7 +2442,10 @@ public class TileReplicator extends TileEntity implements ITickable {
             decayUu = grown * refundShare;
             decayRate = decayRate(false);
             destroy = true;
-            destroyOn = false;
+            // canReset уже проверил запас: поле работает с первого же пакета — клиент не успеет «отпустить» поле удержания
+            // (прогон 20: кадр между пакетами, деструктор шёл полосой, а не по всему полю)
+            destroyOn = true;
+            decayRate = decayRate(true);
             dropPattern = true;
             regrow = false;
             debug(String.format(Locale.ROOT, "trash: destructor starts on %.1f%% of a body (stage %d, %.1f%% of it), %d mB back at once, %.1f mB as it goes, %d ticks, %s",

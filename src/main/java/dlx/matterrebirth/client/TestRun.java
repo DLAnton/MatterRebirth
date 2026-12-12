@@ -769,8 +769,8 @@ public final class TestRun {
                     "frozen body is stage " + te.getBodyStage() + ", trashing " + te.isTrashing());
             double grow = TileReplicator.getCloneGrowTicks(), fast = TileReplicator.FAST_DECAY / grow, rate = te.getDecayRate();
             RenderDebug.always(te, String.format(Locale.ROOT, "mrtest destructor: body %.3f of a whole at the trash, %.3f left, %.6f per tick "
-                    + "(fast %.6f), %.0f EU/t, field %s, dust in air %d, status %s", te.getDecayFrom(), te.getDecayLeft(0), rate, fast,
-                    te.euUseNow(), HoldField.debugState(te), dust(), te.getStatus()));
+                    + "(fast %.6f), %.0f EU/t, field %s, dust in air %d, light %s", te.getDecayFrom(), te.getDecayLeft(0), rate, fast,
+                    te.euUseNow(), HoldField.debugState(te), dust(), te.getLookLight()));
             expect(Math.abs(rate - fast) < fast * 0.01, "destructor rate is not 20x growth: " + rate);
             expect(HoldField.debugState(te).startsWith("destroying"), "the field did not turn into the destructor: " + HoldField.debugState(te));
         }).shots("destructor", 0.15F, 0.35F, 0.55F, 0.75F, 0.95F));
