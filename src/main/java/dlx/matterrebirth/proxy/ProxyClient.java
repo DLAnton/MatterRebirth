@@ -51,6 +51,7 @@ public class ProxyClient extends Proxy {
         if (Loader.isModLoaded("waila")) {
             HwylaCompat.register(); // уведомления о беде клонов обходят подсказку Hwyla
         }
+        dlx.matterrebirth.client.sound.MachineSoundAssets.load(); // звуки из IC2: обработка в фоне (или из кэша)
         dlx.matterrebirth.client.TestRun.register(); // TODO(релиз): отладка — команда /mrtest, убрать перед выпуском
         dlx.matterrebirth.client.HudTest.register(); // TODO(релиз): отладка — команда /mrhud (автотест HUD шлема), убрать перед выпуском
     }
@@ -76,6 +77,16 @@ public class ProxyClient extends Proxy {
     @Override
     public void tickDeploy(dlx.matterrebirth.tile.TileReplicator te) {
         dlx.matterrebirth.client.ReplicatorDeploy.tick(te);
+    }
+
+    @Override
+    public void tickMachineSound(dlx.matterrebirth.tile.TileReplicator te) {
+        dlx.matterrebirth.client.sound.MachineSounds.tick(te);
+    }
+
+    @Override
+    public void playMachineAlarm(dlx.matterrebirth.tile.TileReplicator te) {
+        dlx.matterrebirth.client.sound.MachineSounds.alarm(te);
     }
 
     @Override
