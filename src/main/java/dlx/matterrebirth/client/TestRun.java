@@ -128,6 +128,7 @@ public final class TestRun {
     private static int wasDensity = 100;
     private static long spanFrames, spanSum;
     private static int wasSpeed;
+    private static int runSpeed;
     private static boolean registered;
 
     private TestRun() {
@@ -234,12 +235,14 @@ public final class TestRun {
         peakRoll = peakDecay = decayTicks = decayDrawn = 0;
         CloneDissolve.dbgWorstNs = CloneDissolve.dbgSumNs = CloneDissolve.dbgFrames = 0;
         CloneDissolve.dbgReloadWorstNs = 0;
+        CloneRenderer.dbgWorstNs = 0;
+        CloneRenderer.dbgSlow = 0;
         CloneDissolve.dbgCpuNs = CloneDissolve.dbgMaxSliceNs = 0;
         CloneDissolve.dbgSlices = 0;
         CloneDissolve.dbgWorstWhat = "";
         builtStart = CloneDissolve.dbgBuilt;
         MRConfig.DEBUG.debugLog = true;
-        MRConfig.DEBUG.debugReplicatorSpeed = speed;
+        MRConfig.DEBUG.debugReplicatorSpeed = runSpeed = speed;
         shotNo = 0;
         shotRun = new java.text.SimpleDateFormat("yyyy-MM-dd_HH.mm.ss").format(new java.util.Date());
         steps = dissolve ? planDissolve() : plan();
@@ -533,27 +536,37 @@ public final class TestRun {
         }
         // 5н-4: кожа растёт тем же рельефом вокселей, что уходит при откате, частицы материи встают на места вокселей
         // Антон 12.12: густоту частиц сравнить в тесте по производительности — рост мышц с 40 % при 100, 200, 400 и 800 %
-        for (int d : new int[]{100, 200, 400, 800}) {
+        // последняя пара — рост на обычной скорости машины (×1), как в игре: Антон 12.12 «полностью закрыть шаг» —
+        // до этого рост из частиц смотрели и мерили только на скорости теста
+        for (int[] run : new int[][]{{100, 0}, {200, 0}, {400, 0}, {800, 0}, {100, 1}}) {
+            int d = run[0];
+            boolean real = run[1] == 1;
+            String label = real ? "normal speed x1, density " + d + "%" : "density " + d + "%";
             // сначала другая стадия: возврат той же стадии с ~48 % (или с отката) на 40 % отрисовщик принимает за откат
             // и откалывает тысячи вокселей разом (прогон 12.12: 3996 пылинок, кадр 9,66 мс — не из-за густоты)
             s.add(new Step("dissolve: clone to stage 3 before the density step", () -> true, () -> {
                 server("poweron");
                 server("grow3");
             }, 700, () -> { }));
-            s.add(new Step("dissolve: matter particle density " + d + "%, muscles from 40%, growing 6 s", () -> true, () -> {
+            s.add(new Step(real ? "dissolve: growth at normal speed x1, muscles from 40%, growing 12 s"
+                    : "dissolve: matter particle density " + d + "%, muscles from 40%, growing 6 s", () -> true, () -> {
                 MRConfig.PERFORMANCE.matterParticles = d;
+                if (real) {
+                    MRConfig.DEBUG.debugReplicatorSpeed = 1;
+                }
                 server("poweron");
                 server("grow4");
-            }, 6000, () -> {
+            }, real ? 12000 : 6000, () -> {
                 TileReplicator te = machine();
                 long n = Math.max(1, CloneDissolve.dbgFrames - spanFrames);
-                RenderDebug.always(te, String.format(Locale.ROOT, "mrtest dissolve density %d%%: matter particles in air %d (peak %d), dissolve frame avg %.3f ms, worst %.2f ms "
-                                + "over %d frames (born %.3f ms, drawn %.3f ms per frame), %d particle quads per frame, GPU %.3f ms per frame (%d samples), game fps %d", d, te == null ? 0 : CloneDissolve.debugSeeds(te),
+                RenderDebug.always(te, String.format(Locale.ROOT, "mrtest dissolve %s: matter particles in air %d (peak %d), dissolve frame avg %.3f ms, worst %.2f ms "
+                                + "over %d frames (born %.3f ms, drawn %.3f ms per frame), %d particle quads per frame, GPU %.3f ms per frame (%d samples), game fps %d", label, te == null ? 0 : CloneDissolve.debugSeeds(te),
                         CloneDissolve.dbgSeedPeak, (CloneDissolve.dbgSumNs - spanSum) / 1e6 / n, CloneDissolve.dbgSpanWorstNs / 1e6, n,
                         CloneDissolve.dbgStageSumNs / 1e6 / n, CloneDissolve.dbgDrawSumNs / 1e6 / n, CloneDissolve.dbgQuads / n, CloneDissolve.dbgGpuNs / 1e6 / Math.max(1, CloneDissolve.dbgGpuN), CloneDissolve.dbgGpuN, Minecraft.getDebugFPS()));
                 CloneDissolve.dbgGpuOn = false;
                 MRConfig.PERFORMANCE.matterParticles = wasDensity;
-                expect(te != null && CloneDissolve.debugSeeds(te) > 0, "no matter particles in air at density " + d + "%");
+                MRConfig.DEBUG.debugReplicatorSpeed = runSpeed;
+                expect(te != null && CloneDissolve.debugSeeds(te) > 0, "no matter particles in air at " + label);
             }).mid(() -> { // замер — вторая половина шага: рой уже набрался
                 spanFrames = CloneDissolve.dbgFrames;
                 spanSum = CloneDissolve.dbgSumNs;
@@ -563,7 +576,7 @@ public final class TestRun {
                 CloneDissolve.dbgGpuNs = 0;
                 CloneDissolve.dbgGpuN = 0;
                 CloneDissolve.dbgGpuOn = true;
-            }).shots("density" + d, 0.4F, 0.47F)); // снимки — до замера: запись файла останавливает игру
+            }).shots(real ? "normal_speed" : "density" + d, 0.4F, 0.47F)); // снимки — до замера: запись файла останавливает игру
         }
         s.add(new Step("dissolve: clone at skin 40%, growing 4 s", () -> true, () -> {
             server("poweron");
@@ -866,6 +879,8 @@ public final class TestRun {
                     + ", printed before arrival " + g[2] + ", inside printed " + g[3] + " particle-frames, no way in " + g[4] + "; paths: as in the storyboard " + g[5]
                     + ", by grid cells " + g[6] + ", into tissue " + g[7]);
             RenderDebug.always(machine(), "mrtest dissolve worst frame: " + CloneDissolve.dbgWorstWhat);
+            RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest dissolve whole clone frame: worst %.2f ms, slow frames %d "
+                    + "(each one is a 'slow clone frame' line with its parts and garbage collector time)", CloneRenderer.dbgWorstNs / 1e6, CloneRenderer.dbgSlow));
             RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest dissolve worst frame in 3 s after F3+T (not in the limit): %.2f ms", CloneDissolve.dbgReloadWorstNs / 1e6));
         }
         RenderDebug.always(machine(), "mrtest finished: " + why + "; config restored");

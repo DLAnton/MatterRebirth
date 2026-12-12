@@ -398,11 +398,19 @@ final class CloneRenderer {
         }
         long t0 = System.nanoTime();
         FRAME_BUILT.setLength(0);
+        PHASES.setLength(0);
+        phT = t0;
+        long gc0 = RenderDebug.on() ? gcMs() : 0;
+        int gcN0 = gcCount;
         body(te, f, growing, te.getDecayLeft(partialTicks));
         long dt = System.nanoTime() - t0;
+        dbgWorstNs = Math.max(dbgWorstNs, dt);
         if (dt > SLOW_FRAME && RenderDebug.on()) { // измерение, а не догадка: что именно в этом кадре стоило время
-            RenderDebug.event(te, String.format("slow clone frame %.1f ms at stage %d%s: built this frame [%s]", dt / 1e6, st,
-                    growing ? " growing" : "", FRAME_BUILT));
+            // пауза сборщика мусора попадает в замер как наша работа: рядом — сколько её было за этот кадр (12.12)
+            long gc = gcMs() - gc0;
+            RenderDebug.event(te, String.format("slow clone frame %.1f ms at stage %d%s: built this frame [%s]; parts over 0.3 ms [%s]; garbage collector %d ms (%d runs)",
+                    dt / 1e6, st, growing ? " growing" : "", FRAME_BUILT, PHASES, gc, gcCount - gcN0));
+            dbgSlow++;
         }
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
         GlStateManager.popMatrix();
@@ -1136,6 +1144,34 @@ final class CloneRenderer {
         return layer == 2 ? "brain" : layer == 3 || layer == 6 ? "heart" : layer == 1 ? "spine" : layer == 4 ? "body front" : "floor";
     }
 
+    /** Части кадра клона дольше 0,3 мс — для строки «slow clone frame» (12.12: одиночные кадры 8–30 мс без названной причины). */
+    private static final StringBuilder PHASES = new StringBuilder();
+    private static long phT;
+    /** /mrtest: худший кадр клона и число долгих кадров с начала прогона. */
+    static long dbgWorstNs;
+    static int dbgSlow;
+    private static int gcCount;
+
+    private static void ph(String name) {
+        long now = System.nanoTime(), d = now - phT;
+        phT = now;
+        if (d > 300_000) {
+            PHASES.append(PHASES.length() > 0 ? ", " : "").append(name).append(String.format(" %.1f", d / 1e6));
+        }
+    }
+
+    /** Сколько всего миллисекунд работал сборщик мусора (и сколько раз — в gcCount). */
+    private static long gcMs() {
+        long ms = 0;
+        int n = 0;
+        for (java.lang.management.GarbageCollectorMXBean b : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+            ms += Math.max(0, b.getCollectionTime());
+            n += Math.max(0, b.getCollectionCount());
+        }
+        gcCount = n;
+        return ms;
+    }
+
     /** Кадр клона дольше этого — строка «slow clone frame» с тем, что в нём собиралось. */
     private static final long SLOW_FRAME = 8_000_000;
 
@@ -1194,6 +1230,7 @@ final class CloneRenderer {
                     : CloneSkins.get(te.getOwnerId(), te.getOwnerName(), null);
         }
         boolean slim = skin != null && skin.slim;
+        ph("skin lookup");
 
         GlStateManager.enableTexture2D();
         GlStateManager.disableLighting();
@@ -1234,7 +1271,9 @@ final class CloneRenderer {
                 growing = false; // этот кадр — как до начала стадии: волна появится, когда её сетки загружены
                 drawn("wave waits for its meshes");
             }
+            ph("warm-up and stage meshes");
             prebuildAround(te, st);
+            ph("prebuild around");
             // готовые слои — списком целиком; под растущими мышцами кости и сосуды — без кусочков, где мышца легла.
             // Готово st стадий: 1 — нервы, 2 — и сосуды (своя оболочка поверх нервов: на текстуре сосудов нервов нет —
             // Антон 22.11: «на этапе органы пропадают нервные окончания»), 3 — и органы (внутри, inside), 4 — и скелет,
@@ -1256,8 +1295,10 @@ final class CloneRenderer {
                     under(3, muscles, f, slim);
                 }
             }
+            ph("ready layers");
             inside(te, st, layer, growing, f);
             brain(st, layer, f);
+            ph("inside and brain");
             if (layer == 1 || layer == 2 || layer == 3) {
                 revealWave(te, layer, f);
             } else if (layer == ORGAN_WAVE) {
@@ -1284,12 +1325,14 @@ final class CloneRenderer {
                 }
             }
         }
+        ph(dead ? "dead body" : "growing layer");
         if (!dead && !dbgGui) {
             // 5н-4: рост стадий 0–4 — частицы материи летят из излучателей на места будущей печати
             CloneDissolve.stageGrow(te, growing && st <= 5 ? st : -1, f, CloneDissolve.rollback(te));
             // 5н-2: откат стадий 0–4 — воксели, которые сняла обратная волна, улетают пылью к излучателям
             CloneDissolve.stageDust(te, growing && st < 5 && CloneDissolve.rollback(te) ? st : -1, f);
         }
+        ph("matter particles");
         GlStateManager.enableCull();
         GlStateManager.enableLighting();
         if (dbg) {

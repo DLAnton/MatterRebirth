@@ -1757,10 +1757,17 @@ public final class CloneDissolve {
         if (fl != null && same && top < prev && prev - top <= 24 && !Minecraft.getMinecraft().isGamePaused()) {
             int made = 0;
             float feet = CloneRenderer.feetPx(te, Minecraft.getMinecraft().getRenderPartialTicks());
+            // пылинок на стадию — как вокселей в раскадровке (ROLL_N), а не по одной на клетку 1/4 px: у мышц клеток
+            // 46 тысяч против 16 тысяч вокселей; пылинка крупнее — несёт материю нескольких клеток (как частицы роста)
+            float share = Math.min(1, ROLL_N[st] / (float) Math.max(1, fl.cells));
+            float dsz = S * CELL * Math.min(1.5F, (float) Math.cbrt(1 / share));
             for (int key = prev; key > top && key >= 0; key--) {
                 for (int c : fl.byKey[key]) {
                     if (made >= MAX_SPAWN || s.dust.size() >= MAX_DUST) {
                         break;
+                    }
+                    if (hash3(c, 11, 17) >= share) {
+                        continue;
                     }
                     Dust d = new Dust();
                     for (int k = 0; k < 6; k++) {
@@ -1793,7 +1800,7 @@ public final class CloneDissolve {
                     d.x = CloneRenderer.CENTER_X - S * d.px;
                     d.y = feet + S * d.py;
                     d.z = CloneRenderer.CENTER_Z - S * d.pz;
-                    d.sz = S * CELL;
+                    d.sz = dsz;
                     d.ret = d.r[2] < REFUND;
                     d.b0 = 0.45F + 1.3F * d.r[4];
                     s.dust.add(d);
@@ -1971,6 +1978,8 @@ public final class CloneDissolve {
     /** Сколько частиц роста на всю стадию 0–4 (раскадровка v7: st0g…st4g); доля вокселей кожи с частицей. */
     private static final int[] GROW_N = {4559, 3166, 1830, 5283, 8149};
     private static final float SKIN_SHARE = 0.45F;
+    /** Сколько пылинок отката на всю стадию 0–4 (раскадровка v7: вокселей в st0r…st4r). */
+    private static final int[] ROLL_N = {9000, 6369, 3667, 10536, 16364};
     /** Не дальше скольких ключей вперёд готовить частицы (при ускорении машины). */
     private static final float MAX_LEAD = 96;
     private static final Dust PICK = new Dust();
