@@ -2570,6 +2570,9 @@ final class CloneRenderer {
      * Расчёт сетки застывшего тела без OpenGL (поток PRE): {кусочки по группам, клетки для пыли}. Слои — те же, что
      * рисует body для стадии st; у растущего слоя — только клетки, напечатанные к доле part (тот же ключ волны печати).
      */
+    /** Размер пылинки застывшего тела, px клона: как воксель кожи в сетке распада (4 на пиксель скина по площади). */
+    private static final float FZ_DUST = 0.5F;
+
     private static Object[] frozenCompute(int st, float part, boolean slim, java.awt.image.BufferedImage skinImg) {
         RevealMesh.Builder[] bs = new RevealMesh.Builder[FZ_GROUPS];
         java.util.List<float[]> rec = new java.util.ArrayList<>();
@@ -2684,18 +2687,11 @@ final class CloneRenderer {
                 cells.add(new float[]{cx, cy, cz, r[0], r[1], r[2], Math.max(0.1F, Math.min(0.25F, sz)), Math.max(0, Math.min(1, o))});
             }
         }
-        // пыль слоёв — по той же схеме, что пыль отката стадий (CloneDissolve.stageDust): пылинок столько, сколько
-        // вокселей в раскадровке (ROLL_N), пылинка 1/4 px и крупнее, если несёт материю нескольких клеток. Своей схемы
-        // у застывшего тела нет (Антон 12.12: одна проверенная схема вместо новой на каждый случай)
-        float want = 0;
-        for (int i = 0; i < CloneDissolve.ROLL_N.length && i <= st; i++) {
-            want += CloneDissolve.ROLL_N[i] * (i < st ? 1 : Math.max(0, Math.min(1, part)));
-        }
-        if (st >= 5) {
-            want += 6500 * Math.max(0, Math.min(1, part)); // кожа: около 6500 вокселей на скин (сетка распада кожи)
-        }
-        float share = Math.min(1, want / Math.max(1, cells.size()));
-        float dsz = CloneDissolve.CELL * Math.min(1.5F, (float) Math.cbrt(1 / share));
+        // пыль застывшего тела — тех же вокселей, что у погибшего и готового клона: 1/2 px, как воксель кожи (Антон
+        // 12.12: мелкая пыль стадий читалась плоскими квадратами, «не такие же, как если бы разрушался труп»). Клетки
+        // слоёв мельче (1/8–1/4 px), поэтому пылинка несёт материю нескольких клеток, а самих пылинок меньше
+        float dsz = FZ_DUST;
+        float share = Math.min(1, (float) Math.pow(CloneDissolve.CELL / dsz, 3));
         java.util.List<float[]> thin = new java.util.ArrayList<>((int) (cells.size() * share) + 16);
         for (int i = 0; i < cells.size(); i++) {
             if (share >= 1 || CloneDissolve.hash3(i, 11, 13) < share) {
