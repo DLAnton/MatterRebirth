@@ -82,7 +82,7 @@ public class MRConfig {
         @Config.Name("fieldRipple")
         @Config.LangKey("matterrebirth.config.performance.fieldRipple")
         @Config.Comment("Volumetric holding field only: rings of ripples run over the field from the points where the laser beams and matter particles pierce it. Off: the field is calm.")
-        public boolean fieldRipple = false; // без преломления (5н-7) рябь цветом почти не видна, а стоит 0,3 мс (прогон 17) — до 5н-7 выключена
+        public boolean fieldRipple = true;
 
         // дальше этого расстояния: готовая часть ровным срезом, без светодиодов и лучей; 0 — подробно всегда
         @Config.Name("detailDistance")
