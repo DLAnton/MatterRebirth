@@ -53,6 +53,8 @@ public final class CloneDissolve {
     private static final float LO = -RELIEF - 0.3F, HI = 33F + RELIEF + 0.3F;
     /** Сколько секунд воксель светится на месте, прежде чем оторваться. */
     static final float GLOW_T = 0.6F;
+    /** 5н-4: сколько последних напечатанных ключей кожи светятся кромкой роста (ключ ≈ 0,15 px высоты). */
+    private static final int GROW_GLOW = 9;
 
     // --- пыль ---
     private static final float LIFE = 2.6F, REFUND = 0.25F, MARG = 0.6F, RING_R = 3.9F;
@@ -81,6 +83,8 @@ public final class CloneDissolve {
         int[] part;
         boolean[] inner;
         int skinCount;
+        /** 5н-4: воксели кожи по ключам в порядке вылета частиц роста: order[keyStart[k] .. keyStart[k + 1]). */
+        int[] order, keyStart;
         long built;
         /** Картинка скина была прочитана (иначе — все тексели второго слоя; пересобрать, когда скин загрузится). */
         boolean pixels;
@@ -266,6 +270,8 @@ public final class CloneDissolve {
                     stub.fv = stub.x = stub.y = stub.z = stub.nx = stub.ny = stub.nz = stub.sz = new float[0];
                     stub.part = new int[0];
                     stub.inner = new boolean[0];
+                    stub.order = new int[0];
+                    stub.keyStart = new int[RevealMesh.KEYS + 1];
                     stub.built = System.currentTimeMillis();
                     stub.failed = true;
                     MESHES.put(key, stub);
@@ -470,6 +476,24 @@ public final class CloneDissolve {
             m.inner[i] = vx.inner;
             cube(bs[vx.part], RevealMesh.key(vx.fv), vx);
         }
+        // 5н-4: воксели кожи по ключам (fv по возрастанию — ключи тоже), внутри ключа — вразнобой
+        long[] ord = new long[skinCount];
+        int no = 0;
+        for (int i = 0; i < n; i++) {
+            if (!m.inner[i]) {
+                ord[no++] = (long) RevealMesh.key(m.fv[i]) << 52 | (long) (hash3(i, 5, 11) * 0x100000) << 32 | i;
+            }
+        }
+        Arrays.sort(ord, 0, no);
+        m.order = new int[no];
+        m.keyStart = new int[RevealMesh.KEYS + 1];
+        for (int i = 0; i < no; i++) {
+            m.order[i] = (int) ord[i];
+            m.keyStart[(int) (ord[i] >>> 52) + 1]++;
+        }
+        for (int k = 0; k < RevealMesh.KEYS; k++) {
+            m.keyStart[k + 1] += m.keyStart[k];
+        }
         m.bs = bs;
         return m;
     }
@@ -561,6 +585,8 @@ public final class CloneDissolve {
         final int[] grCount = new int[RevealMesh.KEYS];
         /** Отрисовщик клона в этом кадре вёл рост (иначе частицы роста убираются: клон не рисуется, окно машины, погибший). */
         boolean grSeen;
+        /** Сетка кожи, которая в этом кадре рисовалась растущей (drawBody), — источник частиц роста кожи; stageGrow забирает. */
+        Mesh grMesh;
         /** Для /mrtest: вылетело, встало на место до печати, напечатано раньше прилёта, кадров-частиц внутри напечатанного, без пути. */
         int grSpawned, grArrived, grLate, grInside, grNoPath;
     }
@@ -584,8 +610,12 @@ public final class CloneDissolve {
      * Кожа при откате (f — доля стадии кожи, убывает) или погибший при распаде (f — остаток тела). Рисует в
      * координатах клона (как body); dead — в обмякшей позе, бледный скин и объём. Возвращает false, если рисовать
      * нечем (скин ещё не загружен) — тогда вызывающий рисует по-старому.
+     * <p>
+     * 5н-4: grow >= 0 — кожа РАСТЁТ (f прибывает), grow — цвет кромки по состоянию машины: тот же рельефный фронт, что
+     * у отката, воксели появляются по одному под лучом (кромка цвета роста гаснет к хвосту), пыль не рождается;
+     * частицы материи на места вокселей ведёт stageGrow.
      */
-    static boolean drawBody(TileReplicator te, float f, boolean slim, CloneSkins.Skin skin, boolean dead) {
+    static boolean drawBody(TileReplicator te, float f, boolean slim, CloneSkins.Skin skin, boolean dead, int grow) {
         if (skin == null) {
             return false;
         }
@@ -606,7 +636,13 @@ public final class CloneDissolve {
         }
         // скорость фронта (доля в секунду) по самой доле, сглаженно: окно свечения = путь фронта за GLOW_T
         long now = System.nanoTime();
-        if (!shadow && !Minecraft.getMinecraft().isGamePaused()) {
+        if (grow >= 0) {
+            s.prevF = s.edge = Float.NaN; // откат после роста начнёт заново: без пыли за пройденное ростом
+            s.rate = 0;
+            if (!shadow) {
+                s.grMesh = m;
+            }
+        } else if (!shadow && !Minecraft.getMinecraft().isGamePaused()) {
             if (!Float.isNaN(s.prevF)) {
                 float dt = (now - s.prevNs) / 1e9F;
                 if (dt > 1e-4F && dt < 0.5F) {
@@ -618,15 +654,19 @@ public final class CloneDissolve {
             s.prevF = f;
             s.prevNs = now;
         }
-        float edge = Math.min(1, f + Math.min(0.05F, s.rate * GLOW_T));
-        if (!shadow) {
+        float edge = grow >= 0 ? f : Math.min(1, f + Math.min(0.05F, s.rate * GLOW_T));
+        if (!shadow && grow < 0) {
             spawn(te, s, m, edge);
         }
         int kf = RevealMesh.key(f), ke = RevealMesh.key(edge);
         if (f >= 1) {
             kf = ke = RevealMesh.KEYS - 1;
         }
-        int shimmer = Shimmer.color(te.getWorld());
+        if (grow >= 0) { // рост: кромка — последние напечатанные ключи (GROW_GLOW), ярче всего у самого фронта
+            ke = kf;
+            kf = Math.max(-1, ke - GROW_GLOW);
+        }
+        int shimmer = grow >= 0 ? grow : Shimmer.color(te.getWorld());
         Minecraft.getMinecraft().getTextureManager().bindTexture(dead ? PaleSkins.get(skin.texture) : skin.texture);
         float[] inner = new float[3];
         for (int i = 0; i < 3; i++) {
@@ -670,7 +710,9 @@ public final class CloneDissolve {
             float flick = 0.85F + 0.15F * (float) Math.sin(t * 9);
             float g = (dead ? 0.5F : 0.75F) * flick;
             float[] front = lighten(shimmer, 0.35F);
-            int mid = kf + Math.max(1, (ke - kf) / 3);
+            // откат: только что пройденные — вполсилы, дальше — полностью; рост: у фронта полностью, хвост — вполсилы
+            int mid = grow >= 0 ? ke - Math.max(1, (ke - kf) / 3) : kf + Math.max(1, (ke - kf) / 3);
+            float g0 = grow >= 0 ? 0.4F : 0.5F, g1 = grow >= 0 ? 0.9F : 1;
             for (int p = 0; p < 6; p++) {
                 RevealMesh r = m.parts[p];
                 if (r == null) {
@@ -680,13 +722,12 @@ public final class CloneDissolve {
                 if (dead) {
                     CloneRenderer.slumpPart(p);
                 }
-                // только что пройденные — вполсилы, дальше — полностью (разгорается за ~0,2 с)
-                GlStateManager.color(front[0] * g * 0.5F, front[1] * g * 0.5F, front[2] * g * 0.5F, 1);
+                GlStateManager.color(front[0] * g * g0, front[1] * g * g0, front[2] * g * g0, 1);
                 r.draw(SET_GLOW, kf + 1, mid);
                 if (dead) {
                     r.draw(SET_GLOW_IN, kf + 1, mid);
                 }
-                GlStateManager.color(front[0] * g, front[1] * g, front[2] * g, 1);
+                GlStateManager.color(front[0] * g * g1, front[1] * g * g1, front[2] * g * g1, 1);
                 r.draw(SET_GLOW, mid + 1, ke);
                 if (dead) {
                     r.draw(SET_GLOW_IN, mid + 1, ke);
@@ -709,7 +750,7 @@ public final class CloneDissolve {
         s.glowNs += t2 - tg;
         s.frameSpawn += s.spawned - spawned0;
         if (RenderDebug.on()) {
-            RenderDebug.state(te, "dissolve", (dead ? "decay" : "skin rollback") + " voxels: front " + (int) (f * 100) + "%, glow keys "
+            RenderDebug.state(te, "dissolve", (dead ? "decay" : grow >= 0 ? "skin growth" : "skin rollback") + " voxels: front " + (int) (f * 100) + "%, glow keys "
                     + (ke - kf) + ", rate " + String.format("%.4f/s", s.rate) + ", dust in air " + s.dust.size() + ", spawned " + s.spawned);
         }
         return true;
@@ -1625,6 +1666,9 @@ public final class CloneDissolve {
         /** Где сейчас: пиксели клона и клетка пути. */
         float px, py, pz;
         int cell;
+        /** Кожа: место вокселя на поверхности (последний отрезок пути — от центра последней клетки к нему), длина отрезка в клетках. */
+        float[] end;
+        float endLen;
     }
 
     private static final float WAIT = 0.3F;
@@ -1641,14 +1685,24 @@ public final class CloneDissolve {
     }
 
     /**
-     * Рост стадии st (0–4; −1 — роста нет) на доле f. Вызывает отрисовщик клона каждый кадр перед stageDust.
+     * Рост стадии st (0–5; −1 — роста нет) на доле f. Вызывает отрисовщик клона каждый кадр перед stageDust.
      * rollback — питание пропало: частицы в воздухе возвращаются в излучатели пылью отката.
+     * Кожа (st 5): частицы — на воксели сетки распада, которая в этом кадре рисовалась растущей (drawBody); поле путей —
+     * без своего слоя, препятствие — всё тело под кожей.
      */
     static void stageGrow(TileReplicator te, int st, float f, boolean rollback) {
         if (shadow) {
             return;
         }
         State s = STATES.get(te);
+        Mesh skin = null;
+        if (s != null) {
+            skin = s.grMesh;
+            s.grMesh = null;
+        }
+        if (st == 5 && skin == null && !rollback) {
+            st = -1; // кожа рисуется ровным срезом (сетка не готова, окно машины): частиц нет
+        }
         if (st < 0 || rollback || !on()) {
             if (s != null) {
                 if (rollback && st >= 0 && on() && !s.seeds.isEmpty()) {
@@ -1691,17 +1745,17 @@ public final class CloneDissolve {
             // своя доля 0,6–1: вылетают вразнобой, на место встают вместе — за WAIT до луча)
             float wait = s.grRate * WAIT;
             int made = 0, k1 = Math.min(RevealMesh.KEYS - 1, (int) Math.floor(front + lead) + 1);
-            for (int k = s.grKey + 1; k <= k1 && made < MAX_SEED_SPAWN; k++) {
-                int[] arr = fl.byKey[k];
-                int n = s.grCount[k];
-                while (n < arr.length && made < MAX_SEED_SPAWN && s.seeds.size() < MAX_SEEDS) {
-                    int c = arr[n];
-                    float li = lead * (1 - 0.4F * cellHash(c));
+            for (int k = Math.max(0, s.grKey + 1); k <= k1 && made < MAX_SEED_SPAWN; k++) {
+                int[] arr = skin == null ? fl.byKey[k] : null;
+                int n = s.grCount[k], len = skin == null ? arr.length : skin.keyStart[k + 1] - skin.keyStart[k];
+                while (n < len && made < MAX_SEED_SPAWN && s.seeds.size() < MAX_SEEDS) {
+                    int c = skin == null ? arr[n] : skin.order[skin.keyStart[k] + n];
+                    float li = lead * (1 - 0.4F * (skin == null ? cellHash(c) : hash3(c, 5, 11)));
                     if (k - front > li) {
                         break;
                     }
                     n++;
-                    Seed sd = seed(fl, c, k, li, Math.min(wait, li * 0.5F));
+                    Seed sd = skin == null ? seed(fl, c, k, li, Math.min(wait, li * 0.5F)) : skinSeed(fl, skin, c, k, li, Math.min(wait, li * 0.5F));
                     if (sd == null) {
                         s.grNoPath++;
                         continue;
@@ -1751,7 +1805,8 @@ public final class CloneDissolve {
         int n = dist[v] + 1, len = 0;
         int[] path = new int[n];
         PICK.cell = v;
-        PICK.top = fl.own[v] - 2; // как при откате в миг, когда снят воксель v: свободны клетки слоя с ключом не меньше
+        // как при откате в миг, когда снят воксель v: свободны клетки слоя с ключом не меньше (кожа: клетка не слоя — key)
+        PICK.top = fl.own[v] != 0 ? fl.own[v] - 2 : key - 1;
         PICK.r[1] = sd.r;
         path[n - 1 - len++] = v;
         while (dist[PICK.cell] != 0) {
@@ -1795,9 +1850,49 @@ public final class CloneDissolve {
         return sd;
     }
 
-    /** Место частицы на пути: at — пройдено клеток пути. */
+    /**
+     * Частица для вокселя кожи i: путь — к свободной клетке у самой поверхности над вокселем, последний отрезок — к
+     * наружной грани вокселя. null — над вокселем занято (стык руки с туловищем, ноги с ногой): воксель без частицы.
+     */
+    private static Seed skinSeed(Flow fl, Mesh m, int i, int key, float lead, float wait) {
+        // место ожидания — на поверхности тела над вокселем (кубик частицы 0,38 px лежит на ней, в тело не входит)
+        float h = m.sz[i] / 2 + 0.19F, x = m.x[i] + m.nx[i] * h, y = m.y[i] + m.ny[i] * h, z = m.z[i] + m.nz[i] * h;
+        for (int t = 0; t < 2; t++) {
+            float o = 0.25F * t;
+            float cx = x + m.nx[i] * o, cy = y + m.ny[i] * o, cz = z + m.nz[i] * o;
+            int ci = (int) Math.floor((cx - F_X0) * 4), cj = (int) Math.floor((cy - F_Y0) * 4), ck = (int) Math.floor((cz - F_Z0) * 4);
+            if (ci < 1 || cj < 1 || ck < 1 || ci >= FN_X - 1 || cj >= FN_Y - 1 || ck >= FN_Z - 1) {
+                return null;
+            }
+            int c = (cj * FN_Z + ck) * FN_X + ci;
+            if (fl.wall[c] || fl.dTop[c] == FAR && fl.dBot[c] == FAR) {
+                continue;
+            }
+            Seed sd = seed(fl, c, key, lead, wait);
+            if (sd == null) {
+                return null;
+            }
+            float dx = x - (F_X0 + (ci + 0.5F) * CELL), dy = y - (F_Y0 + (cj + 0.5F) * CELL), dz = z - (F_Z0 + (ck + 0.5F) * CELL);
+            sd.end = new float[]{x, y, z};
+            sd.endLen = (float) Math.sqrt(dx * dx + dy * dy + dz * dz) / CELL;
+            return sd;
+        }
+        return null;
+    }
+
+    /** Место частицы на пути: at — пройдено клеток пути (у кожи — вместе с последним отрезком к вокселю). */
     private static void place(Seed sd, float at) {
         float[] cum = sd.cum;
+        if (sd.end != null && at > cum[cum.length - 1]) {
+            int a = sd.path[cum.length - 1];
+            float t = clamp01((at - cum[cum.length - 1]) / Math.max(1e-3F, sd.endLen));
+            float ax = F_X0 + (a % FN_X + 0.5F) * CELL, ay = F_Y0 + (a / (FN_X * FN_Z) + 0.5F) * CELL, az = F_Z0 + (a / FN_X % FN_Z + 0.5F) * CELL;
+            sd.px = ax + (sd.end[0] - ax) * t;
+            sd.py = ay + (sd.end[1] - ay) * t;
+            sd.pz = az + (sd.end[2] - az) * t;
+            sd.cell = a;
+            return;
+        }
         int lo = 0, hi = cum.length - 1;
         while (lo < hi) { // последняя клетка с cum <= at
             int mid = (lo + hi + 1) >>> 1;
@@ -1876,7 +1971,7 @@ public final class CloneDissolve {
             }
             sd.age += dt;
             // от излучателя быстро, к месту — замедляясь (откат задом наперёд)
-            float e = 1 - (1 - u) * (1 - u), total = sd.cum[sd.cum.length - 1];
+            float e = 1 - (1 - u) * (1 - u), total = sd.cum[sd.cum.length - 1] + sd.endLen;
             place(sd, e * total);
             if (!sd.fl.free(sd.cell, s.grKey)) {
                 s.grInside++;
@@ -1894,7 +1989,7 @@ public final class CloneDissolve {
                 gain *= 0.8F + 0.2F * (float) Math.sin(t * 16 + sd.r * 6.283F);
             }
             float w = 0.35F * near;
-            float size = S * CELL * (0.55F + 0.4F * e) * (0.4F + 0.6F * vis);
+            float size = S * (sd.end != null ? 0.4F : CELL) * (0.55F + 0.4F * e) * (0.4F + 0.6F * vis); // у кожи воксель 0,5 px
             cubeColor(buf, CloneRenderer.CENTER_X - S * sd.px, feet + S * sd.py, CloneRenderer.CENTER_Z - S * sd.pz, size / 2,
                     (UU[0] + (1 - UU[0]) * w) * gain, (UU[1] + (1 - UU[1]) * w) * gain, (UU[2] + (1 - UU[2]) * w) * gain);
         }

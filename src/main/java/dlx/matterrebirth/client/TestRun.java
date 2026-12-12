@@ -444,12 +444,20 @@ public final class TestRun {
                 expect(made > 0, "no voxel broke off during rollback of stage " + stage);
             }));
         }
-        s.add(new Step("dissolve: clone at skin 85%, growing 1.5 s", () -> true, () -> {
+        // 5н-4: кожа растёт тем же рельефом вокселей, что уходит при откате, частицы материи встают на места вокселей
+        s.add(new Step("dissolve: clone at skin 85%, growing 3 s", () -> true, () -> {
+            growMark = grow()[0];
             server("poweron");
             server("skin");
-        }, 1500,
-                () -> expect(machine() != null && machine().getStage() == TileReplicator.STAGES - 1,
-                        "clone is not at the skin stage: stage " + (machine() == null ? -1 : machine().getStage()))));
+        }, 3000, () -> {
+            TileReplicator te = machine();
+            int[] g = grow();
+            RenderDebug.always(te, "mrtest dissolve: skin growth: matter particles flew in " + (g[0] - growMark) + ", in air "
+                    + (te == null ? 0 : CloneDissolve.debugSeeds(te)) + ", no way in " + g[4] + " (total)");
+            expect(te != null && te.getStage() == TileReplicator.STAGES - 1, "clone is not at the skin stage: stage " + (te == null ? -1 : te.getStage()));
+            expect(drawn(1500), "growing skin is not drawn with voxels (setting on, player near)");
+            expect(g[0] > growMark, "no matter particle flew in during skin growth");
+        }));
         s.add(new Step("dissolve: power off, skin rollback 6 s", () -> true, () -> server("poweroff"), 6000, () -> {
             expect(light(BlockReplicator.Light.ROLLBACK), "no rollback 6 s after power off, light " + (machine() == null ? null : machine().getLookLight()));
             expect(drawn(1500), "skin rollback is not drawn with voxels (setting on, player near)");

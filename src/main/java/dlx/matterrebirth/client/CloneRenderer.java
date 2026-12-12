@@ -1210,7 +1210,7 @@ final class CloneRenderer {
             if (left >= 1 && !dbgGui) {
                 CloneDissolve.prepare(te, skin, slim); // 5н-1+: сетки распада — заранее, пока тело цело
             }
-            if (left < 1 && !dbgGui && CloneDissolve.on() && CloneDissolve.drawBody(te, left, slim, skin, true)) {
+            if (left < 1 && !dbgGui && CloneDissolve.on() && CloneDissolve.drawBody(te, left, slim, skin, true, -1)) {
                 drawn("dead voxels (5н)"); // 5н-1: распад вокселями рельефным фронтом, тело внутри — объёмом
             } else {
                 layer(5, -ALL, clip, slim, skin, NO_TINT, true);
@@ -1264,15 +1264,17 @@ final class CloneRenderer {
                 organWave(te, f);
             } else if (layer == 4) {
                 muscleWave(te, f, slim);
+                if (!dbgGui && f > 0.5F) {
+                    CloneDissolve.prepare(te, skin, slim); // 5н-4: сетка вокселей кожи — заранее, к началу её роста
+                }
             } else if (layer == 5) {
                 // кожа — печать снизу вверх со светящимся срезом
                 float clip = f >= 1 ? ALL : f * 32;
-                if (!dbgGui && !CloneDissolve.rollback(te)) {
-                    CloneDissolve.prepare(te, skin, slim); // 5н-1+: сетки отката кожи — заранее, пока кожа растёт
-                }
-                if (f < 1 && !dbgGui && CloneDissolve.rollback(te) && CloneDissolve.on()
-                        && CloneDissolve.drawBody(te, f, slim, skin, false)) {
-                    drawn("skin rollback voxels (5н)"); // 5н-1: откат кожи — рельефный фронт, воксели уходят пылью
+                boolean roll = CloneDissolve.rollback(te);
+                // 5н-1: откат кожи — рельефный фронт, воксели уходят пылью; 5н-4: кожа и растёт тем же рельефом, по
+                // вокселю под лучом (сетка одна; пока она считается в фоне — ровный срез)
+                if (f < 1 && !dbgGui && CloneDissolve.on() && CloneDissolve.drawBody(te, f, slim, skin, false, roll ? -1 : cutColor(te))) {
+                    drawn(roll ? "skin rollback voxels (5н)" : "skin growth voxels (5н-4)");
                 } else {
                     layer(5, -ALL, clip, slim, skin, NO_TINT, false);
                     drawn("wave skin" + (f < 1 ? " +cut" : ""));
@@ -1284,7 +1286,7 @@ final class CloneRenderer {
         }
         if (!dead && !dbgGui) {
             // 5н-4: рост стадий 0–4 — частицы материи летят из излучателей на места будущей печати
-            CloneDissolve.stageGrow(te, growing && st < 5 ? st : -1, f, CloneDissolve.rollback(te));
+            CloneDissolve.stageGrow(te, growing && st <= 5 ? st : -1, f, CloneDissolve.rollback(te));
             // 5н-2: откат стадий 0–4 — воксели, которые сняла обратная волна, улетают пылью к излучателям
             CloneDissolve.stageDust(te, growing && st < 5 && CloneDissolve.rollback(te) ? st : -1, f);
         }
@@ -2413,16 +2415,21 @@ final class CloneRenderer {
      * не собрано. Массивы после сборки не меняются: можно читать из фонового потока.
      */
     static Object[] dustInput(int st) {
-        if (!treeDone || st < 0 || st > 4) {
-            return null;
-        }
-        int w = STAGE_LAYER[st];
-        if (TREE[w] == null || TREE_MAT[w] == null) {
+        if (!treeDone || st < 0 || st > 5) {
             return null;
         }
         Object[] r = new Object[2 + st];
-        r[0] = TREE[w];
-        r[1] = TREE_MAT[w];
+        if (st == 5) { // 5н-4, кожа: своего слоя на сетке нет (воксели кожи — по текселям скина), препятствие — всё тело
+            r[0] = new byte[0];
+            r[1] = new java.util.BitSet();
+        } else {
+            int w = STAGE_LAYER[st];
+            if (TREE[w] == null || TREE_MAT[w] == null) {
+                return null;
+            }
+            r[0] = TREE[w];
+            r[1] = TREE_MAT[w];
+        }
         for (int i = 0; i < st; i++) {
             java.util.BitSet m = TREE_MAT[STAGE_LAYER[i]];
             if (m == null) {
