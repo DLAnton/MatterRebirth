@@ -684,6 +684,11 @@ public final class CloneDissolve {
         /** Для /mrtest: когда последний раз рисовалось тело вокселями (мс), время распада в этом кадре (нс). */
         long lastDrawMs;
         long frameNs;
+        /** Пыль кадра ждёт прозрачного прохода: преграды, верх тела и цвет перелива, посчитанные в renderDust. */
+        boolean glowPending;
+        float[][] glowBoxes;
+        float glowTop, glowBot;
+        int glowShimmer;
         /** Части кадра, нс (журнал худшего кадра): сетка (картинка скина, списки), тело, шаг пыли, отрисовка пыли; оторвалось за кадр. */
         long meshNs, bodyNs, glowNs, stepNs, dustDrawNs, stageNs;
         /** 5н-2: стадия, у которой идёт откат (−1 — нет), ключ её фронта в прошлом кадре, сколько оторвалось и сколько без пути. */
@@ -1184,7 +1189,10 @@ public final class CloneDissolve {
         long tStep = System.nanoTime();
         s.stepNs += tStep - t0;
 
-        gpuBegin();
+        boolean later = !s.dust.isEmpty(); // замер видеокарты — там, где рисуется пыль
+        if (!later) {
+            gpuBegin();
+        }
         float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240, 240);
         GlStateManager.disableTexture2D();
@@ -1204,6 +1212,52 @@ public final class CloneDissolve {
             qFlush(buf);
             tess.draw();
         }
+        // светящаяся пыль рисуется позже, в прозрачном проходе (renderDustGlow): в основном проходе шейдерпак клал облака
+        // поверх пыли там, где за ней небо (видео Антона 13.12)
+        s.glowBoxes = boxes;
+        s.glowTop = hT;
+        s.glowShimmer = shimmer;
+        s.glowBot = hBot;
+        s.glowPending = !s.dust.isEmpty();
+        GlStateManager.enableCull();
+        GlStateManager.enableLighting();
+        GlStateManager.enableTexture2D();
+        OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
+        if (!later) {
+            gpuEnd();
+        }
+        long tEnd = System.nanoTime();
+        s.frameNs += tEnd - t0;
+        s.dustDrawNs += tEnd - tStep;
+        frameDone(te, s);
+    }
+
+    /**
+     * Светящаяся пыль этого кадра — в прозрачном проходе отрисовщика машины (после стекла, как лучи проекторов): положения
+     * уже посчитаны в renderDust. Время идёт в замер следующего кадра.
+     */
+    static void renderDustGlow(TileReplicator te) {
+        State s = STATES.get(te);
+        if (s == null || !s.glowPending) {
+            return;
+        }
+        s.glowPending = false;
+        if (s.dust.isEmpty()) {
+            return;
+        }
+        long t0 = System.nanoTime();
+        float[][] boxes = s.glowBoxes;
+        float hT = s.glowTop;
+        int shimmer = s.glowShimmer;
+        hBot = s.glowBot; // низ уцелевшего тела этой машины (общее поле: в проходе 0 его могла сменить другая машина)
+        gpuBegin();
+        float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
+        OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240, 240);
+        GlStateManager.disableTexture2D();
+        GlStateManager.disableLighting();
+        GlStateManager.disableCull();
+        Tessellator tess = Tessellator.getInstance();
+        BufferBuilder buf = tess.getBuffer();
         GlStateManager.enableBlend();
         GlStateManager.blendFunc(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE);
         GlStateManager.depthMask(false);
@@ -1255,10 +1309,9 @@ public final class CloneDissolve {
         GlStateManager.enableTexture2D();
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
         gpuEnd();
-        long tEnd = System.nanoTime();
-        s.frameNs += tEnd - t0;
-        s.dustDrawNs += tEnd - tStep;
-        frameDone(te, s);
+        long d = System.nanoTime() - t0;
+        s.frameNs += d;
+        s.dustDrawNs += d;
     }
 
     private static final FloatBuffer VIEW_FB = BufferUtils.createFloatBuffer(16);

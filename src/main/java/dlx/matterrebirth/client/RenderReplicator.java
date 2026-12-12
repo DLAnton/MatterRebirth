@@ -188,10 +188,41 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
 
         boolean dbg = RenderDebug.on();
         long t0 = dbg ? System.nanoTime() : 0;
+        // «Производительность»: дальше detailDistance блоков от игрока (до середины машины) — без светодиодов и лучей
+        int detail = MRConfig.PERFORMANCE.detailDistance;
+        double cx = x + 0.5, cy = y + 1, cz = z + 0.5;
+        boolean far = detail > 0 && cx * cx + cy * cy + cz * cz > (double) detail * detail;
         if (MinecraftForgeClient.getRenderPass() == 1) {
             // прозрачный проход (после стекла): лучи проекторов (5з); при развёртывании — отблеск по стеклу (5и)
             if (deploy >= TileReplicator.DEPLOY_SWEEP_FROM && deploy < TileReplicator.DEPLOY_SWEEP_END) {
                 ReplicatorDeploy.renderSweep(te, deploy);
+            }
+            // всё, что светится сложением без записи глубины (пыль, поле, вспышка), — здесь же, как лучи: в основном
+            // проходе шейдерпак клал облака поверх такого света там, где за ним небо (видео Антона 13.12)
+            if (!shadowPass()) {
+                CloneDissolve.renderDustGlow(te);
+                float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
+                OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240F, 240F);
+                GlStateManager.disableTexture2D();
+                GlStateManager.disableLighting();
+                GlStateManager.disableCull();
+                float birth = te.getBirthFlash(partialTicks);
+                if (MRConfig.PERFORMANCE.hologram) {
+                    int ringRgb = glowColor(light, Shimmer.color(te.getWorld()));
+                    if (MRConfig.PERFORMANCE.fieldVolume) {
+                        HoldField.render(te, partialTicks, light, ringRgb, far); // 5н-5: поле удержания — оболочка
+                    } else {
+                        BirthEffects.hologram(te, partialTicks, light, ringRgb, far); // вид «Голограмма»: контур и сетка
+                    }
+                }
+                BirthEffects.flash(te, birth);
+                if (dbg) {
+                    RenderDebug.state(te, "birth flash", birth > 0 ? "drawn" : "none");
+                }
+                GlStateManager.enableCull();
+                GlStateManager.enableLighting();
+                GlStateManager.enableTexture2D();
+                OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
             }
             LaserProjectors.renderBeams(te, partialTicks);
             GlStateManager.popMatrix();
@@ -201,10 +232,6 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             return;
         }
 
-        // «Производительность»: дальше detailDistance блоков от игрока (до середины машины) — без светодиодов и лучей
-        int detail = MRConfig.PERFORMANCE.detailDistance;
-        double cx = x + 0.5, cy = y + 1, cz = z + 0.5;
-        boolean far = detail > 0 && cx * cx + cy * cy + cz * cz > (double) detail * detail;
         CloneRenderer.lite = far || !MRConfig.PERFORMANCE.ledPrint;
         CloneRenderer.far = far;
         LaserProjectors.far = far;
@@ -249,19 +276,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         if (charged) {
             drawCharge(te, partialTicks);
         }
-        if (!shadowPass()) { // голограмма и вспышка — свет, тени у них нет
-            if (MRConfig.PERFORMANCE.hologram) {
-                if (MRConfig.PERFORMANCE.fieldVolume) {
-                    HoldField.render(te, partialTicks, light, ringRgb, far); // 5н-5: поле удержания — оболочка
-                } else {
-                    BirthEffects.hologram(te, partialTicks, light, ringRgb, far); // вид «Голограмма»: контур и сетка
-                }
-            }
-            BirthEffects.flash(te, birth);
-            if (dbg) {
-                RenderDebug.state(te, "birth flash", birth > 0 ? "drawn" : "none");
-            }
-        }
+        // поле удержания, голограмма и вспышка рождения — в прозрачном проходе (см. выше)
 
         GlStateManager.enableCull();
         GlStateManager.enableLighting();

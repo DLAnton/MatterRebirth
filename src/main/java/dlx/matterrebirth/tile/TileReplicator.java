@@ -1015,11 +1015,8 @@ public class TileReplicator extends TileEntity implements ITickable {
      */
     @Override
     public boolean shouldRenderInPass(int pass) {
-        if (pass == 0 || pass == 1 && laserBeams) {
-            return true;
-        }
-        float t = pass == 1 ? getDeployTime(0) : -1; // 5и: отблеск по стеклу — в прозрачном проходе
-        return t >= DEPLOY_SWEEP_FROM && t < DEPLOY_SWEEP_END;
+        // прозрачный проход нужен всегда: в нём пыль распада, поле удержания, вспышка рождения, лучи и отблеск по стеклу
+        return pass == 0 || pass == 1;
     }
 
     /** Отрисовщик рисует по высоте обеих частей (экранчик, ореол колец, позже клон). */
