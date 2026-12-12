@@ -120,7 +120,7 @@ public final class TestRun {
     private static final long RELOAD_WAIT_MS = 30 * 1000;
     private static boolean holding, midDone;
     /** /mrtest dissolve: режим, причина провала из проверки шага, замеры. */
-    private static boolean dissolve, wasDissolve, dustOnly;
+    private static boolean dissolve, wasDissolve;
     /** /mrtest dissolve (5н-1+): сколько сеток было готово к началу прогона; предел худшего кадра распада, нс. */
     private static int builtStart, stageMark;
     private static final long WORST_FRAME_NS = 8_000_000;
@@ -166,7 +166,7 @@ public final class TestRun {
 
         @Override
         public String getUsage(ICommandSender sender) {
-            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest dust [speed 1-16] | /mrtest stop";
+            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest stop";
         }
 
         @Override
@@ -187,8 +187,7 @@ public final class TestRun {
             }
             int speed = 4;
             int a0 = 0;
-            dustOnly = args.length > 0 && "dust".equals(args[0]);
-            dissolve = dustOnly || args.length > 0 && "dissolve".equals(args[0]);
+            dissolve = args.length > 0 && "dissolve".equals(args[0]);
             if (dissolve) {
                 a0 = 1;
             }
@@ -263,8 +262,7 @@ public final class TestRun {
         MRConfig.DEBUG.debugReplicatorSpeed = runSpeed = speed;
         shotNo = 0;
         shotRun = new java.text.SimpleDateFormat("yyyy-MM-dd_HH.mm.ss").format(new java.util.Date());
-        CloneDissolve.dustLook = 0;
-        steps = dustOnly ? planDust() : dissolve ? planDissolve() : plan();
+        steps = dissolve ? planDissolve() : plan();
         index = 0;
         holding = false;
         waitStart = runStart = lastMove = System.currentTimeMillis();
@@ -507,53 +505,6 @@ public final class TestRun {
     private static int growMark;
 
     /** 5н-1: откат кожи и распад погибшего вокселями (раскадровка «Распад клона»). */
-    /**
-     * /mrtest dust (ВРЕМЕННО, Антон 12.12: «Нужно посмотреть 2 варианта в игре»): пыль разборки в двух вариантах подряд на
-     * погибшем, теле посреди роста и готовом клоне; вариант назван в строке шага и в именах снимков.
-     */
-    private static List<Step> planDust() {
-        List<Step> s = new ArrayList<>();
-        Runnable none = () -> {
-        };
-        BooleanSupplier idle = () -> machine() != null && !machine().isDecaying() && !machine().getPattern().isEmpty();
-        for (int v = 0; v < 2; v++) {
-            int look = v;
-            String n = v == 0 ? "variant A (all dust the same)" : "variant B (under the skin dimmer, as in the storyboard)", f = v == 0 ? "dustA_" : "dustB_",
-                    lk = v == 0 ? "\u043F\u044B\u043B\u044C, \u0432\u0430\u0440\u0438\u0430\u043D\u0442 A (\u0432\u0441\u044F \u043E\u0434\u0438\u043D\u0430\u043A\u043E\u0432\u0430\u044F) \u2014 " : "\u043F\u044B\u043B\u044C, \u0432\u0430\u0440\u0438\u0430\u043D\u0442 B (\u043F\u043E\u0434 \u043A\u043E\u0436\u0435\u0439 \u0442\u0443\u0441\u043A\u043B\u0435\u0435) \u2014 ";
-            s.add(new Step(n + ": a ready clone, 1.5 s", idle, () -> {
-                CloneDissolve.dustLook = look;
-                server("poweron");
-                server("ready");
-            }, 1500, none));
-            s.add(new Step(n + ": DEAD clone under the destructor, 6 s", () -> true, () -> {
-                server("die");
-                server("decayfast");
-            }, 6000, () -> RenderDebug.always(machine(), "mrtest dust " + n + ", dead clone: " + (machine() == null ? 0 : machine().getDecayLeft(0)) + " left, dust in air " + dust()))
-                    .shots(f + "dead", 0.5F, 0.75F).look(lk + "\u043F\u043E\u0433\u0438\u0431\u0448\u0438\u0439"));
-            s.add(new Step(n + ": the dead clone is gone", () -> machine() != null && !machine().isDecaying(), none, 1000, none));
-            s.add(new Step(n + ": muscles from 40%, growing 2 s", idle, () -> {
-                server("poweron");
-                server("grow4");
-            }, 2000, none));
-            s.add(new Step(n + ": body MID-GROWTH under the trash, 4 s", () -> true, () -> server("trash"), 4000,
-                    () -> RenderDebug.always(machine(), "mrtest dust " + n + ", mid-growth: " + (machine() == null ? 0 : machine().getDecayLeft(0)) + " left, dust in air " + dust()))
-                    .shots(f + "growth", 0.57F, 0.85F).look(lk + "\u0442\u0435\u043B\u043E \u043F\u043E\u0441\u0440\u0435\u0434\u0438 \u0440\u043E\u0441\u0442\u0430"));
-            s.add(new Step(n + ": the body is gone", () -> machine() != null && !machine().isDecaying(), none, 1000, () -> server("pattern")));
-            s.add(new Step(n + ": a ready clone, 1.5 s", idle, () -> {
-                server("poweron");
-                server("ready");
-            }, 1500, none));
-            s.add(new Step(n + ": READY clone under the trash, 5 s", () -> true, () -> server("trash"), 5000,
-                    () -> RenderDebug.always(machine(), "mrtest dust " + n + ", ready clone: " + (machine() == null ? 0 : machine().getDecayLeft(0)) + " left, dust in air " + dust()))
-                    .shots(f + "ready", 0.6F, 0.9F).look(lk + "\u0433\u043E\u0442\u043E\u0432\u044B\u0439 \u043A\u043B\u043E\u043D"));
-            s.add(new Step(n + ": the ready clone is gone", () -> machine() != null && !machine().isDecaying(), none, 1000, () -> {
-                server("pattern");
-                CloneDissolve.dustLook = 0;
-            }));
-        }
-        return s;
-    }
-
     private static List<Step> planDissolve() {
         List<Step> s = new ArrayList<>();
         Minecraft mc = Minecraft.getMinecraft();
@@ -801,7 +752,7 @@ public final class TestRun {
                 RenderDebug.always(te, String.format(Locale.ROOT, "mrtest destructor on the dead clone: %.3f left, %.6f per tick, field %s, dust in air %d",
                         te.getDecayLeft(0), te.getDecayRate(), HoldField.debugState(te), dust()));
             }
-        }).shots("decayfast", 0.2F, 0.5F, 0.75F)); // 0,5 и 0,75 шага: осталось 0,8 и 0,7 тела — те же доли, что на снимках двух других тел
+        }).shots("decayfast", 0.2F, 0.5F, 0.75F).look("\u0434\u0435\u0441\u0442\u0440\u0443\u043A\u0442\u043E\u0440 \u0440\u0430\u0437\u0431\u0438\u0440\u0430\u0435\u0442 \u043F\u043E\u0433\u0438\u0431\u0448\u0435\u0433\u043E")); // 0,5 и 0,75 шага: осталось 0,8 и 0,7 тела — те же доли, что на снимках двух других тел
         s.add(windowStep("dead clone under the destructor", "window_dead"));
         s.add(new Step("dissolve: fast decay to the end, dust drains 4 s", () -> machine() != null && !machine().isDecaying(), none, 4000, () -> {
             int made = spawned() - Math.max(0, decaySpawn0);
@@ -846,7 +797,7 @@ public final class TestRun {
                     te.euUseNow(), HoldField.debugState(te), dust(), te.getLookLight()));
             expect(Math.abs(rate - fast) < fast * 0.01, "destructor rate is not 20x growth: " + rate);
             expect(HoldField.debugState(te).startsWith("destroying"), "the field did not turn into the destructor: " + HoldField.debugState(te));
-        }).shots("destructor", 0.15F, 0.35F, 0.57F, 0.85F, 0.95F)); // 0,57 и 0,85 шага: осталось 0,8 и 0,7 от тела на момент корзины
+        }).shots("destructor", 0.15F, 0.35F, 0.57F, 0.85F, 0.95F).look("\u043A\u043E\u0440\u0437\u0438\u043D\u0430 \u043F\u043E\u0441\u0440\u0435\u0434\u0438 \u0440\u043E\u0441\u0442\u0430 \u2014 \u0434\u0435\u0441\u0442\u0440\u0443\u043A\u0442\u043E\u0440, \u0434\u0432\u0435 \u0432\u043E\u043B\u043D\u044B")); // 0,57 и 0,85 шага: осталось 0,8 и 0,7 от тела на момент корзины
         s.add(windowStep("body trashed mid-growth", "window_frozen"));
         s.add(new Step("destructor: power off 3 s — the field tears apart like the holding field, the rest crumbles by itself", () -> true, () -> {
             server("poweroff");
@@ -867,11 +818,11 @@ public final class TestRun {
                             + CloneDissolve.dbgNatMax + ", frames with dust " + CloneDissolve.dbgNatDustFrames);
             expect(te.isDecaying() && !te.isDestroying() && Math.abs(rate - nat) < nat * 0.01,
                     "without power the body must crumble at the natural rate: destroying " + te.isDestroying() + ", rate " + rate);
-        }).shots("destructor_nopower", 0.1F, 0.27F, 0.6F)); // срыв поля: 0,3 и 0,8 с после отключения; потом поля нет
+        }).shots("destructor_nopower", 0.1F, 0.27F, 0.6F).look("\u043F\u0438\u0442\u0430\u043D\u0438\u0435 \u043F\u0440\u043E\u043F\u0430\u043B\u043E \u2014 \u0441\u0440\u044B\u0432 \u043F\u043E\u043B\u044F-\u0434\u0435\u0441\u0442\u0440\u0443\u043A\u0442\u043E\u0440\u0430, \u0442\u0435\u043B\u043E \u043A\u0440\u043E\u0448\u0438\u0442\u0441\u044F \u0441\u0430\u043C\u043E")); // срыв поля: 0,3 и 0,8 с после отключения; потом поля нет
         s.add(new Step("destructor: power back — the waves go on, 2 s", () -> true, () -> server("poweron"), 2000, () -> {
             TileReplicator te = machine();
             expect(te != null && (!te.isDecaying() || te.isDestroying()), "the destructor did not come back with power");
-        }).shots("destructor_back", 0.5F));
+        }).shots("destructor_back", 0.5F).look("\u043F\u0438\u0442\u0430\u043D\u0438\u0435 \u0432\u0435\u0440\u043D\u0443\u043B\u043E\u0441\u044C \u2014 \u0434\u0435\u0441\u0442\u0440\u0443\u043A\u0442\u043E\u0440 \u043F\u043E\u043B\u043E\u0441\u043E\u0439"));
         s.add(new Step("destructor: the body is gone, the pattern is removed, dust drains 4 s", () -> machine() != null && !machine().isDecaying(), none, 4000, () -> {
             TileReplicator te = machine();
             if (te == null) {
@@ -899,10 +850,10 @@ public final class TestRun {
                     te.getDecayFrom(), te.getDecayLeft(0), te.getBodyStage(), HoldField.debugState(te), CloneRenderer.dbgBranchWorld));
             expect(te.isTrashing() && te.isDestroying(), "the trash did not start the destructor on the ready clone");
             expect("whole clone waves".equals(CloneRenderer.dbgBranchWorld), "the ready clone is not taken apart by two waves: " + CloneRenderer.dbgBranchWorld);
-        }).shots("trash_ready", 0.3F, 0.6F, 0.9F)); // 0,6 и 0,9 шага: осталось 0,8 и 0,7 тела
+        }).shots("trash_ready", 0.3F, 0.6F, 0.9F).look("\u043A\u043E\u0440\u0437\u0438\u043D\u0430 \u043D\u0430 \u0433\u043E\u0442\u043E\u0432\u043E\u043C \u043A\u043B\u043E\u043D\u0435")); // 0,6 и 0,9 шага: осталось 0,8 и 0,7 тела
         s.add(windowStep("ready clone under the trash", "window_ready"));
         s.add(new Step("destructor: the two waves meet at the belt, 1 s", () -> machine() != null && (!machine().isDecaying()
-                || machine().getDecayLeft(0) <= 0.06F * machine().getDecayFrom()), none, 1000, none).shots("destructor_meet", 0.2F, 0.5F, 0.8F));
+                || machine().getDecayLeft(0) <= 0.06F * machine().getDecayFrom()), none, 1000, none).shots("destructor_meet", 0.2F, 0.5F, 0.8F).look("\u0432\u043E\u043B\u043D\u044B \u0441\u0445\u043E\u0434\u044F\u0442\u0441\u044F \u043D\u0430 \u043F\u043E\u044F\u0441\u0435, \u0432\u0441\u043F\u044B\u0448\u043A\u0430"));
         s.add(new Step("destructor: the ready clone is gone, dust drains 3 s", () -> machine() != null && !machine().isDecaying(), none, 3000, () -> {
             TileReplicator te = machine();
             expect(te != null && te.getPattern().isEmpty(), "the trash did not remove the pattern after the ready clone");
