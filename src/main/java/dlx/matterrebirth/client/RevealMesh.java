@@ -268,6 +268,34 @@ final class RevealMesh {
     }
 
     /** Сбор кусочков по ключам; компиляция — в потоке отрисовки. */
+    /** Кусочки одного набора по ключам и их порядок внутри ключа (Builder.keep). */
+    static final class Kept {
+        final float[][][] q = new float[KEYS][][];
+        final float[][] o = new float[KEYS][];
+    }
+
+    /**
+     * Нарисовать сразу, без списков, кусочки ключа key с порядком от lo (не включая) до hi (включая): ключ на фронте
+     * разборки рисуется по одному кусочку — иначе при медленном распаде ключ живёт секунды и тело уходит порциями.
+     */
+    static void drawKept(Kept k, int key, int fmt, float lo, float hi) {
+        if (k == null || key < 0 || key >= KEYS || k.q[key] == null) {
+            return;
+        }
+        float[][] q = k.q[key];
+        float[] o = k.o[key];
+        Tessellator tess = Tessellator.getInstance();
+        BufferBuilder buf = tess.getBuffer();
+        buf.begin(GL11.GL_QUADS, fmt == FULL ? DefaultVertexFormats.POSITION_TEX_COLOR_NORMAL
+                : fmt == POS_TEX ? DefaultVertexFormats.POSITION_TEX : DefaultVertexFormats.POSITION);
+        for (int i = 0; i < q.length; i++) {
+            if (o[i] > lo && o[i] <= hi) {
+                emit(buf, fmt, q[i]);
+            }
+        }
+        tess.draw();
+    }
+
     static final class Builder {
         private final int[] formats;
         private final List<float[]>[][] lists;
@@ -287,6 +315,48 @@ final class RevealMesh {
             }
             l.add(q);
             used[key] = true;
+        }
+
+        /** Порядок кусочка внутри своего ключа (addOrdered): по нему фронт снимает кусочки по одному, а не ключом разом. */
+        private java.util.IdentityHashMap<float[], Float> orders;
+
+        /** Как add, но с порядком 0..1 (ключ = key(order)): см. keep и drawKept. */
+        void addOrdered(int set, int key, float[] q, float order) {
+            add(set, key, q);
+            if (orders == null) {
+                orders = new java.util.IdentityHashMap<>();
+            }
+            orders.put(q, order);
+        }
+
+        /**
+         * Кусочки набора set по ключам с порядком внутри ключа — оставить в памяти (звать до загрузки списков). У
+         * кусочков без своего порядка он раскладывается по ключу равномерно (по месту кусочка).
+         */
+        Kept keep(int set) {
+            Kept k = new Kept();
+            for (int key = 0; key < KEYS; key++) {
+                List<float[]> l = lists[set][key];
+                if (l == null || l.isEmpty()) {
+                    continue;
+                }
+                int n = l.size();
+                k.q[key] = l.toArray(new float[n][]);
+                k.o[key] = new float[n];
+                for (int i = 0; i < n; i++) {
+                    float[] q = k.q[key][i];
+                    Float f = orders == null ? null : orders.get(q);
+                    if (f != null) {
+                        k.o[key][i] = f;
+                    } else {
+                        int h = Float.floatToIntBits(q[0] + q[10]) * 73856093 ^ Float.floatToIntBits(q[1] + q[11]) * 19349663
+                                ^ Float.floatToIntBits(q[2] + q[12]) * 83492791;
+                        h ^= h >>> 15;
+                        k.o[key][i] = (key + (h & 0xFFFF) / 65536F) / KEYS;
+                    }
+                }
+            }
+            return k;
         }
 
         /** Сетка, загружаемая заранее (staged), — ей отдаст build; null — нет. */

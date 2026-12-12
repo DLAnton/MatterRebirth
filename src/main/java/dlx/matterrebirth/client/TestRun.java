@@ -738,6 +738,13 @@ public final class TestRun {
             server("poweron"); // деструктору нужна энергия (2 × удержание); до этого места распад шёл без питания
             server("decayfast"); // дальше тест ждёт конца распада: естественный шёл бы два времени роста
         }));
+        s.add(new Step("decay: the destructor takes the dead clone apart with two waves, 6 s", () -> true, none, 6000, () -> {
+            TileReplicator te = machine();
+            if (te != null) {
+                RenderDebug.always(te, String.format(Locale.ROOT, "mrtest destructor on the dead clone: %.3f left, %.6f per tick, field %s, dust in air %d",
+                        te.getDecayLeft(0), te.getDecayRate(), HoldField.debugState(te), dust()));
+            }
+        }).shots("decayfast", 0.2F, 0.5F, 0.8F));
         s.add(new Step("dissolve: fast decay to the end, dust drains 4 s", () -> machine() != null && !machine().isDecaying(), none, 4000, () -> {
             int made = spawned() - Math.max(0, decaySpawn0);
             expect(decayTicks == 0 || decayDrawn >= decayTicks * 8 / 10,
@@ -774,14 +781,23 @@ public final class TestRun {
             expect(Math.abs(rate - fast) < fast * 0.01, "destructor rate is not 20x growth: " + rate);
             expect(HoldField.debugState(te).startsWith("destroying"), "the field did not turn into the destructor: " + HoldField.debugState(te));
         }).shots("destructor", 0.15F, 0.35F, 0.55F, 0.75F, 0.95F));
-        s.add(new Step("destructor: power off 3 s — the field goes out, the rest crumbles by itself", () -> true, () -> server("poweroff"), 3000, () -> {
+        s.add(new Step("destructor: power off 3 s — the field goes out, the rest crumbles by itself", () -> true, () -> {
+            server("poweroff");
+            CloneDissolve.dbgNatFrames = CloneDissolve.dbgNatDustFrames = CloneDissolve.dbgNatSum = CloneDissolve.dbgNatMax = 0;
+        }, 3000, () -> {
             TileReplicator te = machine();
             if (te == null) {
                 return;
             }
             double nat = TileReplicator.NATURAL_DECAY / TileReplicator.getCloneGrowTicks(), rate = te.getDecayRate();
-            RenderDebug.always(te, String.format(Locale.ROOT, "mrtest destructor without power: %.3f left, %.6f per tick (natural %.6f), field %s, status %s",
-                    te.getDecayLeft(0), rate, nat, HoldField.debugState(te), te.getStatus()));
+            RenderDebug.always(te, String.format(Locale.ROOT, "mrtest destructor without power: %.3f left, %.6f per tick (natural %.6f), field %s, light %s; "
+                    + "voxels broke off %d in %d frames, dust left in %d of them, most in one frame %d",
+                    te.getDecayLeft(0), rate, nat, HoldField.debugState(te), te.getLookLight(), CloneDissolve.dbgNatSum, CloneDissolve.dbgNatFrames,
+                    CloneDissolve.dbgNatDustFrames, CloneDissolve.dbgNatMax));
+            // равномерно, без порций (Антон 12.12): раньше ключ из ~130 вокселей отрывался разом раз в ~2 с на скорости теста
+            expect(CloneDissolve.dbgNatSum >= 15 && CloneDissolve.dbgNatMax <= 12 && CloneDissolve.dbgNatDustFrames * 6 >= CloneDissolve.dbgNatSum,
+                    "without power the body must crumble evenly, voxel by voxel: " + CloneDissolve.dbgNatSum + " voxels, most in one frame "
+                            + CloneDissolve.dbgNatMax + ", frames with dust " + CloneDissolve.dbgNatDustFrames);
             expect(te.isDecaying() && !te.isDestroying() && Math.abs(rate - nat) < nat * 0.01,
                     "without power the body must crumble at the natural rate: destroying " + te.isDestroying() + ", rate " + rate);
         }).shots("destructor_nopower", 0.6F));

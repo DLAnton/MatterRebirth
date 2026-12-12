@@ -2259,13 +2259,13 @@ final class CloneRenderer {
     /** Группы граней застывшего тела — по текстуре: кожа, мышцы, скелет, нервы, сосуды, объём, органы, мозг, сердце. */
     private static final int FZ_SKIN = 0, FZ_MUSCLE = 1, FZ_SKELETON = 2, FZ_NERVES = 3, FZ_VESSELS = 4, FZ_INNER = 5,
             FZ_ORGANS = 6, FZ_BRAIN = 7, FZ_HEART = 8, FZ_GROUPS = 9;
-    /** Сколько ключей перед фронтом волны светится (воксель горит на месте, потом отрывается). */
-    private static final int FZ_GLOW = 6;
 
     private static final class Frozen {
         java.util.concurrent.Future<Object[]> fu;
         RevealMesh.Builder[] bs;
         RevealMesh[] mesh;
+        /** Кусочки по ключам с порядком внутри ключа: ключ на фронте рисуется по одному кусочку (равномерный распад). */
+        RevealMesh.Kept[] kept;
         int staged;
         Object dust;
         boolean failed;
@@ -2360,6 +2360,7 @@ final class CloneRenderer {
                 try {
                     Object[] r = z.fu.get();
                     z.bs = (RevealMesh.Builder[]) r[0];
+                    z.kept = (RevealMesh.Kept[]) r[2];
                     @SuppressWarnings("unchecked")
                     java.util.List<float[]> cells = (java.util.List<float[]>) r[1];
                     z.cells = cells.size();
@@ -2407,16 +2408,21 @@ final class CloneRenderer {
             GlStateManager.color(1, 1, 1, 1);
             for (int i = 0; i < FZ_GROUPS; i++) {
                 RevealMesh m = z.mesh[i];
-                if (m == null || !m.any(lo, hi) || i == FZ_SKIN && skin == null) {
+                if (m == null || i == FZ_SKIN && skin == null) {
                     continue;
                 }
                 frozenBind(i, skin);
                 frozenPose(i, true);
                 m.draw(0, lo, hi);
+                // ключ на самом фронте — по одному кусочку: при распаде без питания ключ живёт секунды, целиком он уходил бы порцией
+                RevealMesh.drawKept(z.kept[i], kq, RevealMesh.FULL, q, 1);
                 frozenPose(i, false);
             }
-            // перед фронтом волны воксели горят переливом на месте (сложением поверх своих граней), потом отрываются
-            int ge = Math.min(hi, kq + FZ_GLOW);
+            // перед фронтом волны воксели горят переливом на месте (сложением поверх своих граней), потом отрываются:
+            // окно свечения — путь фронта за время горения (как в раскадровке: 0,12 с под деструктором, GLOW_T сам)
+            double perSec = te.getDecayRate() * 20 * Math.max(1, dlx.matterrebirth.MRConfig.DEBUG.debugReplicatorSpeed) / Math.max(1e-6, te.getDecayFrom());
+            float qe = Math.min(1, q + (float) (perSec * (te.isDestroying() ? 0.12F : CloneDissolve.GLOW_T)));
+            int ge = RevealMesh.key(qe);
             float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
             OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240, 240);
             GlStateManager.disableTexture2D();
@@ -2426,19 +2432,17 @@ final class CloneRenderer {
             GlStateManager.depthFunc(GL11.GL_LEQUAL);
             float[] front = lighten(Shimmer.color(te.getWorld()), 0.35F);
             float t = (System.nanoTime() % 100_000_000_000L) / 1e9F, g = 0.75F * (0.85F + 0.15F * (float) Math.sin(t * 9));
-            for (int k = lo; k <= ge; k++) {
-                float a = g * (1 - (k - lo) / (float) FZ_GLOW * 0.6F);
-                for (int i = 0; i < FZ_GROUPS; i++) {
-                    RevealMesh m = z.mesh[i];
-                    if (m == null || !m.any(k, k)) {
-                        continue;
-                    }
-                    frozenPose(i, true);
-                    GlStateManager.resetColor();
-                    GlStateManager.color(front[0] * a, front[1] * a, front[2] * a, 1);
-                    m.draw(1, k, k);
-                    frozenPose(i, false);
+            GlStateManager.resetColor();
+            GlStateManager.color(front[0] * g, front[1] * g, front[2] * g, 1);
+            for (int i = 0; i < FZ_GROUPS; i++) {
+                if (z.mesh[i] == null) {
+                    continue;
                 }
+                frozenPose(i, true);
+                for (int k = Math.max(0, kq); k <= ge; k++) {
+                    RevealMesh.drawKept(z.kept[i], k, RevealMesh.POS, q, qe);
+                }
+                frozenPose(i, false);
             }
             GlStateManager.depthMask(true);
             GlStateManager.disableBlend();
@@ -2641,15 +2645,27 @@ final class CloneRenderer {
         // клетки Cells (cellBox: нормаль, углы, ключ) → воксели пыли {центр, нормаль, размер, порядок}
         java.util.List<float[]> cells = new java.util.ArrayList<>(rec.size());
         for (float[] r : rec) {
+            // порядок пыли — свой у каждого вокселя, а не ступенями по 1/256 пути: при естественном распаде ступень
+            // живёт секунды, и пыль шла порциями (Антон 12.12; принцип — равномерно, без порций)
+            float jit = (CloneDissolve.hash3(cells.size(), 3, 7) - 0.5F) / RevealMesh.KEYS;
             if (r.length == 8) {
+                r[7] = Math.max(0, Math.min(1, destroyOrder(r[0], r[1], r[2]) + jit));
                 cells.add(r);
             } else if (r[9] >= 0) {
                 float sz = Math.max(r[6] - r[3], Math.max(r[7] - r[4], r[8] - r[5])) * 0.5F;
-                cells.add(new float[]{(r[3] + r[6]) * 0.5F, (r[4] + r[7]) * 0.5F, (r[5] + r[8]) * 0.5F, r[0], r[1], r[2],
-                        Math.max(0.1F, Math.min(0.25F, sz)), (r[9] + 0.5F) / RevealMesh.KEYS});
+                float cx = (r[3] + r[6]) * 0.5F, cy = (r[4] + r[7]) * 0.5F, cz = (r[5] + r[8]) * 0.5F;
+                // ключ клетки считан на полвокселя вглубь грани — та же точка и здесь, иначе пыль разойдётся со своей гранью
+                float o = (r[9] + CloneDissolve.hash3(cells.size(), 5, 9)) / RevealMesh.KEYS;
+                cells.add(new float[]{cx, cy, cz, r[0], r[1], r[2], Math.max(0.1F, Math.min(0.25F, sz)), Math.max(0, Math.min(1, o))});
             }
         }
-        return new Object[]{bs, cells};
+        RevealMesh.Kept[] kept = new RevealMesh.Kept[FZ_GROUPS];
+        for (int i = 0; i < FZ_GROUPS; i++) {
+            if (bs[i] != null) {
+                kept[i] = bs[i].keep(0);
+            }
+        }
+        return new Object[]{bs, cells, kept};
     }
 
     private static RevealMesh.Builder frozenBuilder() {

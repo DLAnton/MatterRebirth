@@ -92,6 +92,8 @@ public final class CloneDissolve {
         boolean failed;
         /** Кусочки по частям, пока списки OpenGL загружаются порциями (потом null). */
         RevealMesh.Builder[] bs;
+        /** Только у сетки волн (#waves): кусочки [часть][набор] с порядком — ключ на фронте рисуется по одному вокселю. */
+        RevealMesh.Kept[][] kept;
         /** Расчёт в фоне, нс. */
         long cpuNs;
     }
@@ -569,7 +571,15 @@ public final class CloneDissolve {
             m.sz[i] = vx.sz;
             m.part[i] = vx.part;
             m.inner[i] = vx.inner;
-            cube(bs[vx.part], RevealMesh.key(vx.fv), vx);
+            cube(bs[vx.part], RevealMesh.key(vx.fv), vx, waves ? vx.fv : -1);
+        }
+        if (waves) {
+            m.kept = new RevealMesh.Kept[6][6];
+            for (int p = 0; p < 6; p++) {
+                for (int set = 0; set < 6; set++) {
+                    m.kept[p][set] = bs[p].keep(set);
+                }
+            }
         }
         // 5н-4: воксели кожи по ключам (fv по возрастанию — ключи тоже), внутри ключа — вразнобой
         long[] ord = new long[skinCount];
@@ -612,7 +622,7 @@ public final class CloneDissolve {
      * Куб вокселя в наборы: кожа — пять граней (внутренняя лежит на мышцах, её не видно), цвет — тексель скина;
      * свечение — те же грани без текстуры; объём — все шесть, по сторонам в свои наборы (затенение цветом).
      */
-    private static void cube(RevealMesh.Builder b, int key, V v) {
+    private static void cube(RevealMesh.Builder b, int key, V v, float order) {
         float hx = v.sx / 2, hy = v.sy / 2, hz = v.szz / 2;
         // грани: +x, −x, +y, −y, +z, −z
         for (int f = 0; f < 6; f++) {
@@ -639,10 +649,11 @@ public final class CloneDissolve {
             q[21] = fnx;
             q[22] = fny;
             q[23] = fnz;
-            if (v.inner) {
-                b.add(ax == 1 ? SET_IN_TOP : ax == 0 ? SET_IN_X : SET_IN_Z, key, q);
+            int set = v.inner ? (ax == 1 ? SET_IN_TOP : ax == 0 ? SET_IN_X : SET_IN_Z) : SET_SKIN;
+            if (order >= 0) { // волны: порядок вокселя — фронт снимает воксели по одному, а не ключом разом
+                b.addOrdered(set, key, q, order);
             } else {
-                b.add(SET_SKIN, key, q);
+                b.add(set, key, q);
             }
             b.add(v.inner ? SET_GLOW_IN : SET_GLOW, key, q);
         }
@@ -804,14 +815,25 @@ public final class CloneDissolve {
             }
             GlStateManager.enableTexture2D();
             GlStateManager.color(1, 1, 1, 1);
-            r.draw(SET_SKIN, 0, ke);
+            RevealMesh.Kept[] kp = dead && m.kept != null ? m.kept[p] : null;
+            if (kp != null) { // ключ на самом фронте — по одному вокселю (распад без питания идёт равномерно, не порциями)
+                r.draw(SET_SKIN, 0, ke - 1);
+                RevealMesh.drawKept(kp[SET_SKIN], ke, RevealMesh.FULL, -1, edge);
+            } else {
+                r.draw(SET_SKIN, 0, ke);
+            }
             if (dead) { // тело внутри — цветом отката, затенение по сторонам (цветом: свет при отрисовке тела выключен)
                 GlStateManager.disableTexture2D();
                 float[] shade = {1F, 0.62F, 0.8F};
                 int[] sets = {SET_IN_TOP, SET_IN_X, SET_IN_Z};
                 for (int i = 0; i < 3; i++) {
                     GlStateManager.color(inner[0] * shade[i], inner[1] * shade[i], inner[2] * shade[i], 1);
-                    r.draw(sets[i], 0, ke);
+                    if (kp != null) {
+                        r.draw(sets[i], 0, ke - 1);
+                        RevealMesh.drawKept(kp[sets[i]], ke, RevealMesh.POS, -1, edge);
+                    } else {
+                        r.draw(sets[i], 0, ke);
+                    }
                 }
                 GlStateManager.enableTexture2D();
             }
@@ -819,7 +841,8 @@ public final class CloneDissolve {
         }
         long tg = System.nanoTime();
         // фронт: воксели, которые фронт уже прошёл, светятся переливом на месте (сложением поверх своих граней)
-        if (ke > kf) {
+        boolean byVoxel = dead && m.kept != null;
+        if (byVoxel ? edge > f : ke > kf) {
             OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240, 240);
             GlStateManager.disableTexture2D();
             GlStateManager.enableBlend();
@@ -841,6 +864,15 @@ public final class CloneDissolve {
                 GlStateManager.pushMatrix();
                 if (slump) {
                     CloneRenderer.slumpPart(p);
+                }
+                if (byVoxel) { // светятся ровно те воксели, что вот-вот оторвутся: порядок в (f, edge]
+                    GlStateManager.color(front[0] * g, front[1] * g, front[2] * g, 1);
+                    for (int k = kf; k <= ke; k++) {
+                        RevealMesh.drawKept(m.kept[p][SET_GLOW], k, RevealMesh.POS, f, edge);
+                        RevealMesh.drawKept(m.kept[p][SET_GLOW_IN], k, RevealMesh.POS, f, edge);
+                    }
+                    GlStateManager.popMatrix();
+                    continue;
                 }
                 GlStateManager.color(front[0] * g * g0, front[1] * g * g0, front[2] * g * g0, 1);
                 r.draw(SET_GLOW, kf + 1, mid);
@@ -982,7 +1014,19 @@ public final class CloneDissolve {
         }
         s.frameSpawn += s.spawned - spawned0;
         s.lastDrawMs = System.currentTimeMillis();
+        if (!te.isDestroying() && !Minecraft.getMinecraft().isGamePaused()) { // для теста: ровно ли крошится тело без питания
+            int n = s.spawned - spawned0;
+            dbgNatFrames++;
+            dbgNatSum += n;
+            dbgNatMax = Math.max(dbgNatMax, n);
+            if (n > 0) {
+                dbgNatDustFrames++;
+            }
+        }
     }
+
+    /** Естественный распад застывшего тела (без деструктора): кадров, из них с отрывом пыли, оторвалось всего и больше всего за кадр. */
+    static int dbgNatFrames, dbgNatDustFrames, dbgNatSum, dbgNatMax;
 
     /** Края фронта прошли воксели с ключом в (edge, прежний край]: каждый отрывается пылью. */
     private static void spawn(TileReplicator te, State s, Mesh m, float edge) {
