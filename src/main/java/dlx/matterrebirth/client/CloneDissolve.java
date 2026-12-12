@@ -882,7 +882,12 @@ public final class CloneDissolve {
         }
         if (s == null || s.dust.isEmpty() && s.seeds.isEmpty()) {
             if (s != null) {
-                s.dustNs = System.nanoTime();
+                // часы пыли идут и без пыли в воздухе (прогон 12.12: «2.70 s of 2.95 s» — первые кадры отката без пыли не считались)
+                long n0 = System.nanoTime();
+                if (s.dustNs != 0 && !Minecraft.getMinecraft().isGamePaused()) {
+                    s.dustClock += Math.min(0.1F, (n0 - s.dustNs) / 1e9F);
+                }
+                s.dustNs = n0;
                 frameDone(te, s);
             }
             return;
@@ -908,11 +913,20 @@ public final class CloneDissolve {
         GlStateManager.disableTexture2D();
         GlStateManager.disableLighting();
         GlStateManager.disableCull();
+        Tessellator tess = Tessellator.getInstance();
+        BufferBuilder buf = tess.getBuffer();
+        boolean seeds = !s.seeds.isEmpty();
+        if (seeds) { // 5н-4: частицы роста — плотные кубики, до пыли и ореолов
+            view();
+            GlStateManager.disableBlend();
+            GlStateManager.color(1, 1, 1, 1);
+            buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
+            drawSeeds(s, buf, dt, feet, now, VIEW_CAM);
+            tess.draw();
+        }
         GlStateManager.enableBlend();
         GlStateManager.blendFunc(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE);
         GlStateManager.depthMask(false);
-        Tessellator tess = Tessellator.getInstance();
-        BufferBuilder buf = tess.getBuffer();
         buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
         float[] hot = mixWhite(shimmer, 0.4F), lsh = mixWhite(shimmer, 0.15F);
         float[] o = new float[3];
@@ -940,7 +954,9 @@ public final class CloneDissolve {
                 cubeColor(buf, o[0], o[1], o[2], size / 2, cr, cg, cb);
             }
         }
-        drawSeeds(s, buf, dt, feet, now);
+        if (seeds) {
+            seedHalos(s, buf, VIEW_RT, VIEW_UP);
+        }
         tess.draw();
         GlStateManager.depthMask(true);
         GlStateManager.disableBlend();
@@ -953,6 +969,23 @@ public final class CloneDissolve {
         s.frameNs += tEnd - t0;
         s.dustDrawNs += tEnd - tStep;
         frameDone(te, s);
+    }
+
+    private static final FloatBuffer VIEW_FB = BufferUtils.createFloatBuffer(16);
+    private static final float[] VIEW_M = new float[16], VIEW_CAM = new float[3], VIEW_RT = new float[3], VIEW_UP = new float[3];
+
+    /** Камера и оси экрана в координатах модели машины — из текущей матрицы вида (для граней кубиков и ореолов). */
+    private static void view() {
+        VIEW_FB.clear();
+        GlStateManager.getFloat(GL11.GL_MODELVIEW_MATRIX, VIEW_FB);
+        VIEW_FB.get(VIEW_M);
+        float[] m = VIEW_M;
+        float s2 = Math.max(1e-9F, m[0] * m[0] + m[1] * m[1] + m[2] * m[2]), sc = (float) Math.sqrt(s2);
+        for (int j = 0; j < 3; j++) {
+            VIEW_CAM[j] = -(m[j * 4] * m[12] + m[j * 4 + 1] * m[13] + m[j * 4 + 2] * m[14]) / s2;
+            VIEW_RT[j] = m[j * 4] / sc;
+            VIEW_UP[j] = m[j * 4 + 1] / sc;
+        }
     }
 
     /**
@@ -1666,17 +1699,38 @@ public final class CloneDissolve {
         /** Где сейчас: пиксели клона и клетка пути. */
         float px, py, pz;
         int cell;
+        /**
+         * Путь как в раскадровке (flyPath): точки через PSTEP секунд полёта, от места к излучателю (x, y, z подряд);
+         * tf — время полёта по нему, с. null — путь по клеткам сетки (path, cum).
+         */
+        float[] pts;
+        float tf = GRID_TF;
+        /** Размер вокселя, пиксели машины; до какого времени до прилёта видна (кадр). */
+        float sz = S * CELL;
+        /** Для ореола (второй проход отрисовки): место в модели машины и яркость. */
+        float hx, hy, hz, hk;
         /** Кожа: место вокселя на поверхности (последний отрезок пути — от центра последней клетки к нему), длина отрезка в клетках. */
         float[] end;
         float endLen;
     }
 
     private static final float WAIT = 0.3F;
-    private static final int MAX_SEEDS = 3000, MAX_SEED_SPAWN = 60;
+    /** Цвет UU-материи #C05CD8. */
+    private static final float UU_R = 192 / 255F, UU_G = 92 / 255F, UU_B = 216 / 255F;
+    private static final float[] UU = {UU_R, UU_G, UU_B};
+    /** Шаг записи пути flyPath, с; подшагов расчёта на шаг; сколько секунд полёта считать самое большее. */
+    private static final float PSTEP = 1 / 30F, FLY_MAX = 4;
+    private static final int FLY_SUB = 4;
+    /** Время полёта по пути из клеток сетки (запасной путь), с. */
+    private static final float GRID_TF = 2.2F;
+    /** Предел скорости расчёта пути, пиксели машины в секунду (раскадровка VMAXP). */
+    private static final float FLY_VMAX = 16;
+    /** Цвета раскадровки: UU у места (UUH — на 55 % к белому), ореол (UUC — на 15 %). */
+    private static final float[] UUH = {UU_R + (1 - UU_R) * 0.55F, UU_G + (1 - UU_G) * 0.55F, UU_B + (1 - UU_B) * 0.55F},
+            UUC = {UU_R + (1 - UU_R) * 0.15F, UU_G + (1 - UU_G) * 0.15F, UU_B + (1 - UU_B) * 0.15F};
+    private static final int MAX_SEEDS = 3000, MAX_SEED_SPAWN = 30;
     /** Не дальше скольких ключей вперёд готовить частицы (при ускорении машины). */
     private static final float MAX_LEAD = 96;
-    /** Цвет UU-материи #C05CD8. */
-    private static final float[] UU = {192 / 255F, 92 / 255F, 216 / 255F};
     private static final Dust PICK = new Dust();
 
     /** Случайное число клетки 0..1 (одно и то же в фоне и в кадре). */
@@ -1755,7 +1809,7 @@ public final class CloneDissolve {
                         break;
                     }
                     n++;
-                    Seed sd = skin == null ? seed(fl, c, k, li, Math.min(wait, li * 0.5F)) : skinSeed(fl, skin, c, k, li, Math.min(wait, li * 0.5F));
+                    Seed sd = skin == null ? seed(fl, c, k, li, Math.min(wait, li * 0.5F), true) : skinSeed(fl, skin, c, k, li, Math.min(wait, li * 0.5F));
                     if (sd == null) {
                         s.grNoPath++;
                         continue;
@@ -1782,7 +1836,7 @@ public final class CloneDissolve {
      * У клетки без пути — путь ближайшей клетки с путём, обрезанный там, где он входит в ткань, напечатанную раньше
      * ключа key. null — пути нет вовсе (место замуровано нижними стадиями).
      */
-    private static Seed seed(Flow fl, int c, int key, float lead, float wait) {
+    private static Seed seed(Flow fl, int c, int key, float lead, float wait, boolean fly) {
         int v = c;
         boolean sink = false;
         if (fl.dTop[c] == FAR && fl.dBot[c] == FAR) {
@@ -1846,8 +1900,190 @@ public final class CloneDissolve {
         sd.wait = wait;
         sd.sink = sink;
         sd.cell = sd.path[0];
-        place(sd, 0);
+        if (!sink && fly) {
+            // путь как в раскадровке: полёт пыли отката от места к излучателю (подъём, вихрь, курс по полю путей,
+            // скольжение вдоль препятствий), задом наперёд; не дошёл до излучателя — остаётся путь по клеткам
+            float x = F_X0 + (c % FN_X + 0.5F) * CELL, z = F_Z0 + (c / FN_X % FN_Z + 0.5F) * CELL, hl = (float) Math.sqrt(x * x + z * z);
+            sd.pts = flyPath(fl, x, y, z, hl > 1e-3F ? x / hl : 0, 0, hl > 1e-3F ? z / hl : 1, key - 1, sd.down, sd.r);
+            if (sd.pts != null) {
+                sd.tf = (sd.pts.length / 3 - 1) * PSTEP;
+            }
+        }
+        place(sd, 1, key - 1);
         return sd;
+    }
+
+    private static final float[] FLY_BUF = new float[((int) (FLY_MAX / PSTEP) + 2) * 3], FLY_DIR = new float[3];
+    private static final int[][] SL_AX = {{1, 0, 1}, {0, 1, 1}, {1, 1, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+
+    /** Клетка сетки путей в точке (пиксели клона) или −1 — вне сетки. */
+    private static int cellAt(float x, float y, float z) {
+        int i = (int) Math.floor((x - F_X0) * 4), j = (int) Math.floor((y - F_Y0) * 4), k = (int) Math.floor((z - F_Z0) * 4);
+        return i > 0 && j > 0 && k > 0 && i < FN_X - 1 && j < FN_Y - 1 && k < FN_Z - 1 ? (j * FN_Z + k) * FN_X + i : -1;
+    }
+
+    /**
+     * Направление к излучателю в клетке c (раскадровка flowDir): уклон поля расстояний по шести соседям (занятый сосед —
+     * как на 2 шага дальше); уклона нет — к лучшему из 26 соседей. false — некуда.
+     */
+    private static boolean flowDir(Flow fl, char[] dist, int c, int top, float[] out) {
+        int d0 = dist[c];
+        float[] g = out;
+        for (int a = 0; a < 3; a++) {
+            int m0 = c - F_OFF[a * 2], m1 = c + F_OFF[a * 2];
+            int v0 = dist[m0] == FAR || !fl.free(m0, top) ? d0 + 2 : dist[m0], v1 = dist[m1] == FAR || !fl.free(m1, top) ? d0 + 2 : dist[m1];
+            g[a] = v0 - v1;
+        }
+        // F_OFF: x, z, y → в порядок x, y, z
+        float gx = g[0], gz = g[1], gy = g[2];
+        if (gx * gx + gy * gy + gz * gz < 1e-6F) {
+            int bd = d0;
+            gx = gy = gz = 0;
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        int m = c + dx + dz * FN_X + dy * FN_X * FN_Z;
+                        if (m == c || dist[m] == FAR || !fl.free(m, top) || dist[m] >= bd) {
+                            continue;
+                        }
+                        bd = dist[m];
+                        gx = dx;
+                        gy = dy;
+                        gz = dz;
+                    }
+                }
+            }
+        }
+        float l = (float) Math.sqrt(gx * gx + gy * gy + gz * gz);
+        if (l < 1e-3F) {
+            return false;
+        }
+        out[0] = gx / l;
+        out[1] = gy / l;
+        out[2] = gz / l;
+        return true;
+    }
+
+    /**
+     * Путь частицы как в раскадровке (raspad.js buildPaths): пыль отката летит от места (x, y, z — пиксели клона, n —
+     * нормаль отрыва) к излучателю — скорость поля vel (отрыв, подъём или спуск, вихрь вокруг оси, стягивание к
+     * излучателю), курс по полю путей (свой вихрь — примесью; упёрлась или уходит от излучателя — только по полю),
+     * вдоль препятствия скользит. Препятствия — как у пути по клеткам: стена и клетки своего слоя с ключом не выше top.
+     * Точки — через PSTEP секунд полёта, от места к излучателю. null — за FLY_MAX секунд не дошла или зависла.
+     */
+    private static float[] flyPath(Flow fl, float x, float y, float z, float nx, float ny, float nz, int top, boolean down, float r0) {
+        char[] dist = down ? fl.dBot : fl.dTop;
+        float[] buf = FLY_BUF, dir = FLY_DIR;
+        float ox = x, oy = y, oz = z, a = 0, dt = PSTEP / FLY_SUB, nd = 0, fm = 0, tBest = 0;
+        int best = FAR, n = 1, maxN = (int) (FLY_MAX / PSTEP);
+        buf[0] = x;
+        buf[1] = y;
+        buf[2] = z;
+        for (int j = 1; j <= maxN; j++) {
+            for (int q = 0; q < FLY_SUB; q++) {
+                // скорость в модели машины (как vel у пыли кожи), затем в пиксели клона: x и z — с обратным знаком
+                float am = a + dt / 2, push = 2.25F * (float) Math.exp(-5 * am);
+                float mx = -S * ox, mz = -S * oz, my = FEET_PX + S * oy; // от оси камеры
+                float vx = -nx * push, vy = ny * push, vz = -nz * push;
+                if (down) {
+                    float rad = Math.max(1e-3F, (float) Math.sqrt(mx * mx + mz * mz)), k = smooth((FEET_PX + 3.2F - my) / 2.6F);
+                    vy -= (1.6F + 0.6F * r0) + 3.6F * am;
+                    float rad2 = (1 - k) * 0.9F + (RING_R - rad) * 2.4F * k;
+                    vx += mx / rad * rad2 - mz * 1.1F;
+                    vz += mz / rad * rad2 + mx * 1.1F;
+                } else {
+                    vy += (2 + 0.6F * r0) + 4.8F * am;
+                    float pull = 1.8F * smooth((my - (FEET_PX + 32 * S) + 0.5F) / 2.5F);
+                    vx += -mx * pull - mz * 1.1F;
+                    vz += -mz * pull + mx * 1.1F;
+                }
+                vx = -vx / S;
+                vy = vy / S;
+                vz = -vz / S;
+                float cx = ox + vx * dt, cy = oy + vy * dt, cz = oz + vz * dt;
+                int pc = cellAt(ox, oy, oz);
+                int dp = pc >= 0 && fl.free(pc, top) ? dist[pc] : FAR;
+                if (dp != FAR && a > 0.12F) {
+                    int cc = cellAt(cx, cy, cz);
+                    boolean occ = cc < 0 || !fl.free(cc, top);
+                    int dn = cc < 0 ? FAR : dist[cc];
+                    boolean force = fm > 0 || dn > dp || occ;
+                    if (!force) {
+                        if (dn < best) {
+                            best = dn;
+                            nd = 0;
+                            tBest = a;
+                        } else if (dp > 0 && (nd += dt) > 0.25F) {
+                            fm = 0.3F;
+                            nd = 0;
+                            force = true;
+                        }
+                    }
+                    if (dp > 0 && flowDir(fl, dist, pc, top, dir)) {
+                        float vl = (float) Math.sqrt(vx * vx + vy * vy + vz * vz), sp = Math.max(3 / S, vl);
+                        float dx = dir[0], dy = dir[1], dz = dir[2];
+                        if (force) {
+                            fm -= dt;
+                        } else if (vl > 1e-4F) {
+                            dx += 0.6F * vx / vl;
+                            dy += 0.6F * vy / vl;
+                            dz += 0.6F * vz / vl;
+                            float l = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+                            if (l > 1e-4F) {
+                                dx /= l;
+                                dy /= l;
+                                dz /= l;
+                            }
+                        }
+                        cx = ox + dx * sp * dt;
+                        cy = oy + dy * sp * dt;
+                        cz = oz + dz * sp * dt;
+                    }
+                    if (dp < best) {
+                        best = dp;
+                        tBest = a;
+                    }
+                }
+                float ex = cx - ox, ey = cy - oy, ez = cz - oz, el = (float) Math.sqrt(ex * ex + ey * ey + ez * ez), lim = FLY_VMAX / S * dt;
+                if (el > lim) {
+                    ex *= lim / el;
+                    ey *= lim / el;
+                    ez *= lim / el;
+                }
+                // скольжение: занято — самое длинное перемещение по части осей, которое не заходит в занятое; иначе стоит
+                if (!fl.open(ox + ex, oy + ey, oz + ez, top)) {
+                    float bl = -1, bx = 0, by = 0, bz = 0;
+                    for (int[] ax : SL_AX) {
+                        float sx = ex * ax[0], sy = ey * ax[1], sz = ez * ax[2], l = sx * sx + sy * sy + sz * sz;
+                        if (l > bl && fl.open(ox + sx, oy + sy, oz + sz, top)) {
+                            bl = l;
+                            bx = sx;
+                            by = sy;
+                            bz = sz;
+                        }
+                    }
+                    ex = bx;
+                    ey = by;
+                    ez = bz;
+                }
+                ox += ex;
+                oy += ey;
+                oz += ez;
+                a += dt;
+            }
+            buf[n * 3] = ox;
+            buf[n * 3 + 1] = oy;
+            buf[n * 3 + 2] = oz;
+            n++;
+            int oc = cellAt(ox, oy, oz);
+            if (oc >= 0 && dist[oc] == 0) {
+                return Arrays.copyOf(buf, n * 3);
+            }
+            if (a - tBest > 1) {
+                return null; // зависла: ближе к излучателю не становится
+            }
+        }
+        return null;
     }
 
     /**
@@ -1868,21 +2104,48 @@ public final class CloneDissolve {
             if (fl.wall[c] || fl.dTop[c] == FAR && fl.dBot[c] == FAR) {
                 continue;
             }
-            Seed sd = seed(fl, c, key, lead, wait);
+            Seed sd = seed(fl, c, key, lead, wait, false);
             if (sd == null) {
                 return null;
             }
             float dx = x - (F_X0 + (ci + 0.5F) * CELL), dy = y - (F_Y0 + (cj + 0.5F) * CELL), dz = z - (F_Z0 + (ck + 0.5F) * CELL);
             sd.end = new float[]{x, y, z};
             sd.endLen = (float) Math.sqrt(dx * dx + dy * dy + dz * dz) / CELL;
+            sd.sz = S * m.sz[i];
+            sd.pts = fl.open(x, y, z, key - 1) ? flyPath(fl, x, y, z, m.nx[i], m.ny[i], m.nz[i], key - 1, sd.down, sd.r) : null;
+            sd.tf = sd.pts != null ? (sd.pts.length / 3 - 1) * PSTEP : GRID_TF;
+            place(sd, 1, key - 1);
             return sd;
         }
         return null;
     }
 
-    /** Место частицы на пути: at — пройдено клеток пути (у кожи — вместе с последним отрезком к вокселю). */
-    private static void place(Seed sd, float at) {
+    /**
+     * Место частицы при доле полёта u (0 — у излучателя, 1 — на месте) и фронте печати front. Путь раскадровки — по
+     * времени до прилёта (скорость как у пыли отката задом наперёд); отрезок между точками срезал угол занятой клетки
+     * — частица встаёт в ближнюю точку пути. Путь по клеткам — от излучателя быстро, к месту замедляясь.
+     */
+    private static void place(Seed sd, float u, int front) {
+        if (sd.pts != null) {
+            float[] p = sd.pts;
+            int n = p.length / 3;
+            float f = n < 2 ? 0 : Math.min(n - 1.001F, (1 - u) * sd.tf / PSTEP);
+            int j = (int) f, b = j * 3, b2 = Math.min(n - 1, j + 1) * 3;
+            float t = f - j;
+            sd.px = p[b] + (p[b2] - p[b]) * t;
+            sd.py = p[b + 1] + (p[b2 + 1] - p[b + 1]) * t;
+            sd.pz = p[b + 2] + (p[b2 + 2] - p[b + 2]) * t;
+            if (!sd.fl.open(sd.px, sd.py, sd.pz, front)) {
+                int q = t < 0.5F ? b : b2;
+                sd.px = p[q];
+                sd.py = p[q + 1];
+                sd.pz = p[q + 2];
+            }
+            sd.cell = cellAt(sd.px, sd.py, sd.pz);
+            return;
+        }
         float[] cum = sd.cum;
+        float at = (1 - (1 - u) * (1 - u)) * (cum[cum.length - 1] + sd.endLen);
         if (sd.end != null && at > cum[cum.length - 1]) {
             int a = sd.path[cum.length - 1];
             float t = clamp01((at - cum[cum.length - 1]) / Math.max(1e-3F, sd.endLen));
@@ -1918,7 +2181,7 @@ public final class CloneDissolve {
             if (s.dust.size() >= MAX_DUST) {
                 break;
             }
-            int steps = (sd.down ? sd.fl.dBot : sd.fl.dTop)[sd.cell];
+            int steps = sd.cell < 0 ? FAR : (sd.down ? sd.fl.dBot : sd.fl.dTop)[sd.cell];
             if (sd.u <= 0 || steps == FAR) {
                 continue;
             }
@@ -1945,14 +2208,17 @@ public final class CloneDissolve {
         }
     }
 
-    /** Шаг и отрисовка частиц роста (в общий буфер пыли, сложением). */
-    private static void drawSeeds(State s, BufferBuilder buf, float dt, float feet, long now) {
-        if (s.seeds.isEmpty()) {
-            return;
-        }
+    /**
+     * Шаг и отрисовка частиц роста, вид — как в раскадровке (raspad.js drawDust, рост): плотные кубики (без сложения),
+     * далеко от места — мелкие, цвета UU, к месту растут и светлеют; с 0,2 с до прилёта и раньше частица — четыре
+     * крошки, которые сходятся в один воксель; на месте мерцает, ждёт луча. cam — камера в модели машины (у кубика
+     * рисуются три грани, обращённые к ней). Ореолы — вторым проходом (seedHalos).
+     */
+    private static void drawSeeds(State s, BufferBuilder buf, float dt, float feet, long now, float[] cam) {
         float t = (now % 100_000_000_000L) / 1e9F;
         for (int i = s.seeds.size() - 1; i >= 0; i--) {
             Seed sd = s.seeds.get(i);
+            sd.hk = 0;
             if (s.grKey >= sd.key) { // воксель напечатан
                 if (sd.u >= 1) {
                     s.grArrived++;
@@ -1970,29 +2236,102 @@ public final class CloneDissolve {
                 continue;
             }
             sd.age += dt;
-            // от излучателя быстро, к месту — замедляясь (откат задом наперёд)
-            float e = 1 - (1 - u) * (1 - u), total = sd.cum[sd.cum.length - 1] + sd.endLen;
-            place(sd, e * total);
-            if (!sd.fl.free(sd.cell, s.grKey)) {
+            place(sd, u, s.grKey);
+            if (!sd.fl.open(sd.px, sd.py, sd.pz, s.grKey)) {
                 s.grInside++;
             }
-            float vis = smooth(u / 0.12F) * smooth(sd.age / 0.2F);
+            float ag = (1 - u) * sd.tf; // секунд полёта до места
+            float fade = (1 - smooth((ag - 0.35F) / Math.max(0.1F, sd.tf - 0.35F))) * smooth(sd.age / 0.2F);
             if (sd.sink) {
-                vis *= 1 - smooth((u - 0.88F) / 0.12F);
+                fade *= smooth(ag / 0.25F); // входит в ткань у её поверхности
             }
-            if (vis < 0.02F) {
+            if (fade < 0.01F) {
                 continue;
             }
-            // в полёте — цвет UU; на месте светлеет и мерцает в ожидании луча
-            float near = smooth((u - 0.8F) / 0.2F), gain = 0.7F * vis;
-            if (u >= 1) {
-                gain *= 0.8F + 0.2F * (float) Math.sin(t * 16 + sd.r * 6.283F);
+            float cr, cg, cb;
+            if (u < 1) {
+                float k = smooth(ag / 0.5F), m = 0.85F + 0.3F * sd.r;
+                cr = Math.min(1, (UUH[0] + (UU[0] - UUH[0]) * k) * m);
+                cg = Math.min(1, (UUH[1] + (UU[1] - UUH[1]) * k) * m);
+                cb = Math.min(1, (UUH[2] + (UU[2] - UUH[2]) * k) * m);
+            } else {
+                float m = 0.9F + 0.25F * (0.5F + 0.5F * (float) Math.sin(t * 26 + sd.r * 6));
+                cr = Math.min(1, UUH[0] * m);
+                cg = Math.min(1, UUH[1] * m);
+                cb = Math.min(1, UUH[2] * m);
             }
-            float w = 0.35F * near;
-            float size = S * (sd.end != null ? 0.4F : CELL) * (0.55F + 0.4F * e) * (0.4F + 0.6F * vis); // у кожи воксель 0,5 px
-            cubeColor(buf, CloneRenderer.CENTER_X - S * sd.px, feet + S * sd.py, CloneRenderer.CENTER_Z - S * sd.pz, size / 2,
-                    (UU[0] + (1 - UU[0]) * w) * gain, (UU[1] + (1 - UU[1]) * w) * gain, (UU[2] + (1 - UU[2]) * w) * gain);
+            float x = CloneRenderer.CENTER_X - S * sd.px, y = feet + S * sd.py, z = CloneRenderer.CENTER_Z - S * sd.pz;
+            int kids = ag > 0.2F ? 4 : 1;
+            float pw = (float) Math.pow(fade, 0.7), w0 = 0;
+            for (int ch = 0; ch < kids; ch++) {
+                float ox = x, oy = y, oz = z;
+                if (ch > 0) { // крошка — не дальше препятствия: занято — остаётся у частицы
+                    float k = ag - 0.2F, ang = sd.r * 6.283F + ch * 1.571F;
+                    float ex = (float) Math.cos(ang) * 0.55F * k, ez = (float) Math.sin(ang) * 0.55F * k, ey = (ch - 1.5F) * 0.25F * k;
+                    if (sd.fl.open(sd.px - ex / S, sd.py + ey / S, sd.pz - ez / S, s.grKey)) {
+                        ox += ex;
+                        oy += ey;
+                        oz += ez;
+                    }
+                }
+                // у стенок и под потолком гаснет
+                float w = Math.min(1, Math.min(Math.min((ox - CH_X0) / 1.2F, (CH_X1 - ox) / 1.2F), Math.min((oz - CH_Z0) / 1.2F, (CH_Z1 - oz) / 1.2F)));
+                w = Math.max(0, Math.min(w, Math.min((CH_Y1 - oy) / 1.6F, (oy - CH_Y0 + 0.2F) / 1.1F)));
+                if (ch == 0) {
+                    w0 = w;
+                }
+                float size = sd.sz * (kids > 1 ? 0.55F : 1) * pw * w;
+                if (size < 0.02F) {
+                    continue;
+                }
+                cube3(buf, ox, oy, oz, size / 2, cr, cg, cb, cam);
+            }
+            sd.hx = x;
+            sd.hy = y;
+            sd.hz = z;
+            sd.hk = smooth((sd.tf - ag) / 0.4F) * fade * w0 * 0.22F;
         }
+    }
+
+    private static final float HALO_R = 1.1F;
+    private static final int HALO_N = 6;
+    private static final float[] HALO_C = new float[HALO_N + 1], HALO_S = new float[HALO_N + 1];
+
+    static {
+        for (int i = 0; i <= HALO_N; i++) {
+            HALO_C[i] = (float) Math.cos(Math.PI * 2 * i / HALO_N) * HALO_R;
+            HALO_S[i] = (float) Math.sin(Math.PI * 2 * i / HALO_N) * HALO_R;
+        }
+    }
+
+    /** Ореолы частиц роста (в буфер пыли, сложением): пятно к камере, от цвета UU в середине к нулю на краю. rt, up — оси экрана в модели машины. */
+    private static void seedHalos(State s, BufferBuilder buf, float[] rt, float[] up) {
+        for (Seed sd : s.seeds) {
+            float k = sd.hk;
+            if (k < 0.01F) {
+                continue;
+            }
+            float r = UUC[0] * k, g = UUC[1] * k, b = UUC[2] * k;
+            for (int i = 0; i < HALO_N; i++) {
+                float ax = sd.hx + rt[0] * HALO_C[i] + up[0] * HALO_S[i], ay = sd.hy + rt[1] * HALO_C[i] + up[1] * HALO_S[i],
+                        az = sd.hz + rt[2] * HALO_C[i] + up[2] * HALO_S[i];
+                float bx = sd.hx + rt[0] * HALO_C[i + 1] + up[0] * HALO_S[i + 1], by = sd.hy + rt[1] * HALO_C[i + 1] + up[1] * HALO_S[i + 1],
+                        bz = sd.hz + rt[2] * HALO_C[i + 1] + up[2] * HALO_S[i + 1];
+                buf.pos(sd.hx, sd.hy, sd.hz).color(r, g, b, 1F).endVertex();
+                buf.pos(sd.hx, sd.hy, sd.hz).color(r, g, b, 1F).endVertex();
+                buf.pos(ax, ay, az).color(0F, 0F, 0F, 1F).endVertex();
+                buf.pos(bx, by, bz).color(0F, 0F, 0F, 1F).endVertex();
+            }
+        }
+    }
+
+    /** Три грани кубика, обращённые к камере cam (модель машины). */
+    private static void cube3(BufferBuilder buf, float x, float y, float z, float h, float r, float g, float b, float[] cam) {
+        float x0 = x - h, x1 = x + h, y0 = y - h, y1 = y + h, z0 = z - h, z1 = z + h;
+        float fx = cam[0] > x ? x1 : x0, fy = cam[1] > y ? y1 : y0, fz = cam[2] > z ? z1 : z0;
+        quad(buf, fx, y0, z0, fx, y0, z1, fx, y1, z1, fx, y1, z0, r * 0.8F, g * 0.8F, b * 0.8F);
+        quad(buf, x0, fy, z0, x1, fy, z0, x1, fy, z1, x0, fy, z1, r, g, b);
+        quad(buf, x0, y0, fz, x1, y0, fz, x1, y1, fz, x0, y1, fz, r * 0.9F, g * 0.9F, b * 0.9F);
     }
 
     /** Для /mrtest: частиц роста в воздухе; итоги: вылетело, встало на место, напечатано до прилёта, внутри напечатанного, без пути. */
