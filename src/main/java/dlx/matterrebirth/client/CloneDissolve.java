@@ -247,7 +247,7 @@ public final class CloneDissolve {
     private static final int SET_SKIN = 0, SET_GLOW = 1, SET_IN_TOP = 2, SET_IN_X = 3, SET_IN_Z = 4, SET_GLOW_IN = 5;
 
     /** Картинка скина: ARGB, ширина, высота; null — ещё не загружена. */
-    private static int[] pixels(ResourceLocation skin, int[] size) {
+    static int[] pixels(ResourceLocation skin, int[] size) {
         Minecraft.getMinecraft().getTextureManager().bindTexture(skin);
         int w = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH);
         int h = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_HEIGHT);
@@ -269,8 +269,9 @@ public final class CloneDissolve {
      * Сетка скина, готовая к показу, или null — ещё считается в фоне или грузит списки (вызывающий рисует ровный срез).
      * Каждый вызов двигает работу: готовый расчёт — порция списков OpenGL (одна на кадр, общая с сетками стадий).
      */
-    private static Mesh mesh(CloneSkins.Skin skin, boolean slim) {
-        String key = skin.texture + (slim ? "#slim" : "");
+    private static Mesh mesh(CloneSkins.Skin skin, boolean slim, boolean waves) {
+        // waves (5н-9): порядок вокселей — двумя волнами от макушки и ступней к поясу (распад, деструктор); иначе — снизу вверх (кожа)
+        String key = skin.texture + (slim ? "#slim" : "") + (waves ? "#waves" : "");
         Mesh m = MESHES.get(key);
         Work w = WORK.get(key);
         if (w != null) {
@@ -305,7 +306,7 @@ public final class CloneDissolve {
         // Обычный класс вместо лямбды: первый запрос сетки за игру стоил 2–6 мс сверх чтения картинки (прогоны 8, 9, 11:
         // кадр 8,27 мс, из них 6,3 мс не расписаны) — предположительно первая привязка лямбды; время постановки — в раскладке кадра
         long ts = System.nanoTime();
-        nw.fu = CloneRenderer.PRE.submit(new Job(px, w0, h0, slim, g));
+        nw.fu = CloneRenderer.PRE.submit(new Job(px, w0, h0, slim, waves, g));
         fSubmitNs += System.nanoTime() - ts;
         WORK.put(key, nw);
         return m;
@@ -315,9 +316,10 @@ public final class CloneDissolve {
     private static final class Job implements java.util.concurrent.Callable<Mesh> {
         private final int[] px;
         private final int w, h, g;
-        private final boolean slim;
+        private final boolean slim, waves;
 
-        Job(int[] px, int w, int h, boolean slim, int g) {
+        Job(int[] px, int w, int h, boolean slim, boolean waves, int g) {
+            this.waves = waves;
             this.px = px;
             this.w = w;
             this.h = h;
@@ -331,7 +333,7 @@ public final class CloneDissolve {
                 return null; // F3+T до начала
             }
             long t = System.nanoTime();
-            Mesh r = compute(px, w, h, slim);
+            Mesh r = compute(px, w, h, slim, waves);
             r.cpuNs = System.nanoTime() - t;
             return r;
         }
@@ -423,12 +425,12 @@ public final class CloneDissolve {
      * Прогрев (кожа растёт, погибший ещё цел): сетка считается и грузится заранее, чтобы к началу отката или распада
      * была готова. Дёшево: готовая — один поиск в таблице.
      */
-    static void prepare(TileReplicator te, CloneSkins.Skin skin, boolean slim) {
+    static void prepare(TileReplicator te, CloneSkins.Skin skin, boolean slim, boolean waves) {
         if (skin == null || shadow || !on()) {
             return;
         }
         long t0 = System.nanoTime();
-        mesh(skin, slim);
+        mesh(skin, slim, waves);
         State s = state(te);
         long d = System.nanoTime() - t0;
         s.frameNs += d;
@@ -443,7 +445,7 @@ public final class CloneDissolve {
     }
 
     /** Расчёт сетки без OpenGL (фоновый поток): воксели, ключи, кусочки по частям. */
-    private static Mesh compute(int[] px, int w, int h, boolean slim) {
+    private static Mesh compute(int[] px, int w, int h, boolean slim, boolean waves) {
         float[][] boxes = slim ? CloneRenderer.MUSCLE_BOXES_SLIM : CloneRenderer.MUSCLE_BOXES;
         List<V> all = new ArrayList<>();
         for (int p = 0; p < 6; p++) {
@@ -530,6 +532,11 @@ public final class CloneDissolve {
             float n = 0.65F * noise(vx.x / N1, vx.y / N1, vx.z / N1) + 0.35F * noise(vx.x / N2 + 31, vx.y / N2 + 17, vx.z / N2 + 7);
             float ye = vx.y + (n * 2 - 1) * RELIEF + (rnd.nextFloat() - 0.5F) * JITTER;
             vx.fv = clamp01((ye - LO) / (HI - LO));
+        }
+        if (waves) { // 5н-9: первыми уходят макушка и ступни, последним — пояс (тот же порядок, что у застывшего тела)
+            for (V vx : all) {
+                vx.fv = 1 - CloneRenderer.destroyOrder(vx.x, vx.y, vx.z);
+            }
         }
         all.sort((a, b) -> Float.compare(a.fv, b.fv));
 
@@ -653,6 +660,8 @@ public final class CloneDissolve {
         float prevF = Float.NaN, rate, edge = Float.NaN;
         long prevNs;
         boolean dead;
+        /** Обмякшая поза и бледный скин погибшего (dead без slump — живой клон или застывшее тело под корзиной). */
+        boolean slump;
         Mesh mesh;
         final List<Dust> dust = new ArrayList<>();
         long dustNs;
@@ -718,12 +727,20 @@ public final class CloneDissolve {
      * частицы материи на места вокселей ведёт stageGrow.
      */
     static boolean drawBody(TileReplicator te, float f, boolean slim, CloneSkins.Skin skin, boolean dead, int grow) {
+        return drawBody(te, f, slim, skin, dead, dead, grow);
+    }
+
+    /**
+     * dead — разборка тела двумя волнами (5н-9): f — доля оставшегося от того, что было в начале; slump — обмякшая поза
+     * и бледный скин погибшего (без неё — целый живой клон под корзиной).
+     */
+    static boolean drawBody(TileReplicator te, float f, boolean slim, CloneSkins.Skin skin, boolean dead, boolean slump, int grow) {
         if (skin == null) {
             return false;
         }
         long t0 = System.nanoTime();
         State s = state(te);
-        Mesh m = shadow ? MESHES.get(skin.texture + (slim ? "#slim" : "")) : mesh(skin, slim);
+        Mesh m = shadow ? MESHES.get(skin.texture + (slim ? "#slim" : "") + (dead ? "#waves" : "")) : mesh(skin, slim, dead);
         long t1 = System.nanoTime();
         s.meshNs += t1 - t0;
         if (m == null || m.failed) { // сетка ещё считается в фоне или грузит списки: этот кадр — ровный срез
@@ -731,8 +748,9 @@ public final class CloneDissolve {
             return false;
         }
         int spawned0 = s.spawned;
-        if (s.dead != dead || s.mesh != m) {
+        if (s.dead != dead || s.slump != slump || s.mesh != m) {
             s.dead = dead;
+            s.slump = slump;
             s.mesh = m;
             s.prevF = s.edge = Float.NaN;
         }
@@ -769,7 +787,7 @@ public final class CloneDissolve {
             kf = Math.max(-1, ke - GROW_GLOW);
         }
         int shimmer = grow >= 0 ? grow : Shimmer.color(te.getWorld());
-        Minecraft.getMinecraft().getTextureManager().bindTexture(dead ? PaleSkins.get(skin.texture) : skin.texture);
+        Minecraft.getMinecraft().getTextureManager().bindTexture(slump ? PaleSkins.get(skin.texture) : skin.texture);
         float[] inner = new float[3];
         for (int i = 0; i < 3; i++) {
             inner[i] = (shimmer >> (16 - 8 * i) & 255) / 255F * 0.55F;
@@ -781,7 +799,7 @@ public final class CloneDissolve {
                 continue;
             }
             GlStateManager.pushMatrix();
-            if (dead) {
+            if (slump) {
                 CloneRenderer.slumpPart(p);
             }
             GlStateManager.enableTexture2D();
@@ -821,7 +839,7 @@ public final class CloneDissolve {
                     continue;
                 }
                 GlStateManager.pushMatrix();
-                if (dead) {
+                if (slump) {
                     CloneRenderer.slumpPart(p);
                 }
                 GlStateManager.color(front[0] * g * g0, front[1] * g * g0, front[2] * g * g0, 1);
@@ -905,6 +923,66 @@ public final class CloneDissolve {
     }
 
     private static final Random RND = new Random();
+    /** Низ уцелевшего тела (нижняя волна разборки) в модели машины — для преград пыли в этом вызове renderDust. */
+    private static float hBot = -1e4F;
+
+    /**
+     * 5н-9: воксели застывшего тела (CloneRenderer.frozenBody) для пыли: cells — {x, y, z, nx, ny, nz, размер, порядок
+     * снятия 0..1} в пикселях клона. Сетки граней у него свои — здесь только то, что нужно spawn.
+     */
+    static Object dustMesh(List<float[]> cells) {
+        List<float[]> all = new ArrayList<>(cells);
+        all.sort((a, b) -> Float.compare(b[7], a[7])); // fv = 1 − порядок, по возрастанию
+        int n = all.size();
+        Mesh m = new Mesh();
+        m.fv = new float[n];
+        m.x = new float[n];
+        m.y = new float[n];
+        m.z = new float[n];
+        m.nx = new float[n];
+        m.ny = new float[n];
+        m.nz = new float[n];
+        m.sz = new float[n];
+        m.part = new int[n];
+        m.inner = new boolean[n];
+        for (int i = 0; i < n; i++) {
+            float[] c = all.get(i);
+            m.x[i] = c[0];
+            m.y[i] = c[1];
+            m.z[i] = c[2];
+            m.nx[i] = c[3];
+            m.ny[i] = c[4];
+            m.nz[i] = c[5];
+            m.sz[i] = c[6];
+            m.fv[i] = 1 - c[7];
+        }
+        m.order = new int[0];
+        m.keyStart = new int[RevealMesh.KEYS + 1];
+        m.pixels = true;
+        m.built = System.currentTimeMillis();
+        return m;
+    }
+
+    /** 5н-9: пыль застывшего тела: волны прошли воксели с порядком до 1 − w (w — доля оставшегося от начального). */
+    static void frozenDust(TileReplicator te, Object mesh, float w) {
+        if (shadow || !(mesh instanceof Mesh) || !on()) {
+            return;
+        }
+        State s = state(te);
+        Mesh m = (Mesh) mesh;
+        if (!s.dead || s.slump || s.mesh != m) {
+            s.dead = true;
+            s.slump = false;
+            s.mesh = m;
+            s.prevF = s.edge = Float.NaN;
+        }
+        int spawned0 = s.spawned;
+        if (!Minecraft.getMinecraft().isGamePaused()) {
+            spawn(te, s, m, w);
+        }
+        s.frameSpawn += s.spawned - spawned0;
+        s.lastDrawMs = System.currentTimeMillis();
+    }
 
     /** Края фронта прошли воксели с ключом в (edge, прежний край]: каждый отрывается пылью. */
     private static void spawn(TileReplicator te, State s, Mesh m, float edge) {
@@ -922,7 +1000,7 @@ public final class CloneDissolve {
             }
             Dust d = new Dust();
             float x = m.x[i], y = m.y[i], z = m.z[i], nx = m.nx[i], ny = m.ny[i], nz = m.nz[i];
-            if (s.dead) {
+            if (s.slump) {
                 float[] a = slumpMatrix(m.part[i]);
                 float tx = a[0] * x + a[4] * y + a[8] * z + a[12], ty = a[1] * x + a[5] * y + a[9] * z + a[13], tz = a[2] * x + a[6] * y + a[10] * z + a[14];
                 float ux = a[0] * nx + a[4] * ny + a[8] * nz, uy = a[1] * nx + a[5] * ny + a[9] * nz, uz = a[2] * nx + a[6] * ny + a[10] * nz;
@@ -942,7 +1020,7 @@ public final class CloneDissolve {
             d.nz = -nz;
             d.sz = S * m.sz[i];
             d.inner = m.inner[i];
-            d.pale = s.dead;
+            d.pale = s.slump;
             for (int k = 0; k < 6; k++) {
                 d.r[k] = RND.nextFloat();
             }
@@ -1007,8 +1085,12 @@ public final class CloneDissolve {
         }
         s.dustClock += dt;
         float feet = CloneRenderer.feetPx(te, partialTicks);
-        float[][] boxes = bodyBoxes(te, feet, s.dead);
-        float hT = s.dead ? feet + S * (LO + te.getDecayLeft(partialTicks) * (HI - LO) - RELIEF) : 1e4F;
+        float[][] boxes = bodyBoxes(te, feet, s.slump);
+        // 5н-9: разборка идёт двумя волнами к поясу — уцелевшее тело (преграда пыли) между нижним и верхним фронтом
+        boolean dec = s.dead && te.isDecaying(); // после разборки состояние «dead» остаётся до следующего показа тела
+        float wv = dec ? Math.max(0, Math.min(1, te.getDecayLeft(partialTicks) / Math.max(1e-6F, te.getDecayFrom()))) : 1;
+        float hT = dec ? feet + S * (CloneRenderer.DW_Y + wv * CloneRenderer.DW_UP) : s.dead ? feet : 1e4F;
+        hBot = dec ? feet + S * (CloneRenderer.DW_Y - wv * CloneRenderer.DW_DN) : -1e4F;
         int shimmer = Shimmer.color(te.getWorld());
         step(s, dt, feet, boxes, hT);
         long tStep = System.nanoTime();
@@ -1367,11 +1449,11 @@ public final class CloneDissolve {
     /** Коробка тела, в которой точка (с запасом m; у погибшего тело только ниже hT), или null. */
     private static float[] inBody(float[][] boxes, float x, float y, float z, float hT, float m) {
         for (float[] b : boxes) {
-            float y1 = Math.min(b[4], hT);
-            if (y1 <= b[1]) {
+            float y1 = Math.min(b[4], hT), y0 = Math.max(b[1], hBot);
+            if (y1 <= y0) {
                 continue;
             }
-            if (x > b[0] - m && x < b[3] + m && y > b[1] - m && y < y1 + m && z > b[2] - m && z < b[5] + m) {
+            if (x > b[0] - m && x < b[3] + m && y > y0 - m && y < y1 + m && z > b[2] - m && z < b[5] + m) {
                 return b;
             }
         }
@@ -2731,7 +2813,7 @@ public final class CloneDissolve {
         return x * x * (3 - 2 * x);
     }
 
-    private static float hash3(int x, int y, int z) {
+    static float hash3(int x, int y, int z) {
         int h = x * 374761393 + y * 668265263 + z * 1274126177;
         h = (h ^ (h >>> 13)) * 1274126177;
         return ((h ^ (h >>> 16)) & 0xFFFFFFFFL) / 4294967296F;

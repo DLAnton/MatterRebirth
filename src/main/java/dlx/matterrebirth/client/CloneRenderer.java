@@ -179,7 +179,9 @@ final class CloneRenderer {
     // --- рост волной (раскадровка clone-birth, Антон 21.11) ---
 
     /** Волны: скелет от центров окостенения, нервы от мозга, сосуды и органы от сердца, мышцы (номера — как у слоёв; 5 — кожа). */
-    private static final int SKELETON_WAVE = 1, NERVE_WAVE = 2, VESSEL_WAVE = 3, MUSCLE_WAVE = 4, ORGAN_WAVE = 6;
+    private static final int SKELETON_WAVE = 1, NERVE_WAVE = 2, VESSEL_WAVE = 3, MUSCLE_WAVE = 4, ORGAN_WAVE = 6, DESTROY_WAVE = 7;
+    /** Отбор клеток застывшего тела (Cells.cutKind): кожа, выросшая снизу до своей высоты. */
+    private static final int SKIN_CUT = 8;
     /** Слой, который растёт на стадии i (0..5): нервы, сосуды, органы, скелет, мышцы, кожа (Антон 21.11). */
     private static final int[] STAGE_LAYER = {2, 3, 6, 1, 4, 5};
     /** Центр волны сосудов: над сердцем (heart12.CENTER + (0,3; 1,1), сердце поднято 21.11), как в раскадровке. */
@@ -260,6 +262,7 @@ final class CloneRenderer {
         dropPrebuilds(); // до сброса дерева печати: фоновая работа его читает
         RenderDebug.event(null, "resources reloaded: clone meshes and lists freed, rebuilt on next draw");
         CloneDissolve.reload();
+        dropFrozen();
         RenderDebug.reset();
         innerVessels = innerNerves = innerOrgans = innerVesselsOut = innerNervesOut = null;
         brainBoxes = heartBoxes = null;
@@ -374,12 +377,13 @@ final class CloneRenderer {
      * до полупрозрачного слоя (стекло ложится поверх).
      */
     static void render(RenderReplicator renderer, TileReplicator te, float partialTicks) {
-        boolean dead = te.isDecaying();
+        boolean decaying = te.isDecaying();
+        boolean dead = decaying && te.isDead(); // обмякшая поза — только у погибшего; тело под корзиной стоит как стояло
         int st = te.getStage();
         float f = te.getShownGrowth(partialTicks);
         // меньше 1/20 пикселя клона не рисуется: иначе на площадке видны донца коробок ступней
         boolean growing = growing(te, f);
-        if (!dead && st == 0 && !growing) {
+        if (!decaying && st == 0 && !growing) {
             return;
         }
         GlStateManager.pushMatrix();
@@ -433,8 +437,8 @@ final class CloneRenderer {
     static boolean renderGui(TileReplicator te, float f, float x, float y, float z, float unit) {
         int st = te.getStage();
         boolean growing = growing(te, f);
-        boolean dead = te.isDecaying();
-        if (!dead && st == 0 && !growing) {
+        boolean decaying = te.isDecaying(), dead = decaying && te.isDead(); // обмякшая поза — только у погибшего
+        if (!decaying && st == 0 && !growing) {
             return false;
         }
         boolean depth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST), lit = GL11.glIsEnabled(GL11.GL_LIGHTING);
@@ -1222,11 +1226,19 @@ final class CloneRenderer {
     private static void body(TileReplicator te, float f, boolean growing, float left) {
         dbg = RenderDebug.on();
         DRAWN.setLength(0);
-        boolean dead = te.isDecaying();
-        int st = te.getStage();
+        boolean decaying = te.isDecaying();
+        boolean dead = decaying && te.isDead();
+        // 5н-9: тело под корзиной застыло таким, каким было (стадия и доля её роста), и режется двумя волнами
+        boolean frozen = decaying && !dead;
+        int st = frozen ? te.getBodyStage() : te.getStage();
+        if (frozen) {
+            f = te.getBodyPart();
+            growing = st < TileReplicator.STAGES && f * 32 >= 0.05F;
+        }
+        float waves = decaying ? Math.max(0, Math.min(1, left / Math.max(1e-6F, te.getDecayFrom()))) : 1;
         int g = st + 1;
         CloneSkins.Skin skin = null;
-        if (dead || st + (growing ? 1 : 0) >= 5) { // скин нужен и мышцам: при тонком скине руки тонкие
+        if (decaying || st + (growing ? 1 : 0) >= 5) { // скин нужен и мышцам: при тонком скине руки тонкие
             ItemStack pattern = te.getPattern();
             UUID id = pattern.isEmpty() ? null : ItemBloodSample.getOwnerId(pattern);
             skin = id != null ? CloneSkins.get(id, ItemBloodSample.getOwnerName(pattern), ItemBloodSample.getSkin(pattern))
@@ -1248,9 +1260,9 @@ final class CloneRenderer {
             float clip = left >= 1 ? ALL : left * DECAY_TOP;
             hookReload();
             if (left >= 1 && !dbgGui) {
-                CloneDissolve.prepare(te, skin, slim); // 5н-1+: сетки распада — заранее, пока тело цело
+                CloneDissolve.prepare(te, skin, slim, true); // 5н-1+: сетки распада — заранее, пока тело цело
             }
-            if (left < 1 && !dbgGui && CloneDissolve.on() && CloneDissolve.drawBody(te, left, slim, skin, true, -1)) {
+            if (left < 1 && !dbgGui && CloneDissolve.on() && CloneDissolve.drawBody(te, waves, slim, skin, true, -1)) {
                 drawn("dead voxels (5н)"); // 5н-1: распад вокселями рельефным фронтом, тело внутри — объёмом
             } else {
                 layer(5, -ALL, clip, slim, skin, NO_TINT, true);
@@ -1259,6 +1271,17 @@ final class CloneRenderer {
                     cut(5, clip, slim, skin, Shimmer.color(te.getWorld()), true); // распад — перелив, как кольца (Антон 14.11)
                 }
             }
+        } else if (frozen && st >= TileReplicator.STAGES && skin != null) {
+            // целый живой клон под корзиной: те же воксели кожи и объём, что у погибшего, но в своей позе и со своим скином
+            hookReload();
+            if (!dbgGui && CloneDissolve.on() && CloneDissolve.drawBody(te, waves, slim, skin, true, false, -1)) {
+                drawn("whole clone under destructor waves (5н-9)");
+            } else { // сетка ещё считается (или распад вокселями выключен): ровные срезы сверху и снизу
+                layer(5, DW_Y - waves * DW_DN, DW_Y + waves * DW_UP, slim, skin, NO_TINT, false);
+                drawn("whole clone, plain cuts");
+            }
+        } else if (frozen && st < TileReplicator.STAGES && !dbgGui && CloneDissolve.on() && frozenBody(te, st, f, waves, slim, skin)) {
+            drawn("frozen body under destructor waves (5н-9)");
         } else {
             hookReload();
             if (!warm(te, st)) {
@@ -1309,7 +1332,7 @@ final class CloneRenderer {
             } else if (layer == 4) {
                 muscleWave(te, f, slim);
                 if (!dbgGui && f > 0.5F) {
-                    CloneDissolve.prepare(te, skin, slim); // 5н-4: сетка вокселей кожи — заранее, к началу её роста
+                    CloneDissolve.prepare(te, skin, slim, false); // 5н-4: сетка вокселей кожи — заранее, к началу её роста
                 }
             } else if (layer == 5) {
                 // кожа — печать снизу вверх со светящимся срезом
@@ -1329,7 +1352,7 @@ final class CloneRenderer {
             }
         }
         ph(dead ? "dead body" : "growing layer");
-        if (!dead && !dbgGui) {
+        if (!decaying && !dbgGui) {
             // 5н-4: рост стадий 0–4 — частицы материи летят из излучателей на места будущей печати
             CloneDissolve.stageGrow(te, growing && st <= 5 ? st : -1, f, CloneDissolve.rollback(te));
             // 5н-2: откат стадий 0–4 — воксели, которые сняла обратная волна, улетают пылью к излучателям
@@ -2208,6 +2231,468 @@ final class CloneRenderer {
         return out;
     }
 
+    // --- 5н-9: застывшее тело под волнами деструктора ---
+
+    /** Волны разборки (раскадровка: Y_W, Y_UP, Y_DN, CELL_W, DJ_N): пояс, пути до макушки и ступней, ячейка, разброс. */
+    static final float DW_Y = 16, DW_UP = 16.5F, DW_DN = 16;
+    private static final float DW_CELL = 0.5F, DW_J = 0.07F;
+
+    /**
+     * Порядок снятия точки тела волнами деструктора, 0..1 (пиксели клона): 0 — первыми (макушка и ступни), 1 —
+     * последними (пояс); по ячейкам 0,5 px, с разбросом на столбец ячеек — фронт рельефный. Формула раскадровки
+     * (cellD = 1 − cellU + colJ, время = (d + DJ_N) / (1 + 2·DJ_N)).
+     */
+    static float destroyOrder(float x, float y, float z) {
+        int cx = (int) Math.floor(x / DW_CELL), cz = (int) Math.floor(z / DW_CELL);
+        float cy = ((float) Math.floor(y / DW_CELL) + 0.5F) * DW_CELL;
+        float u = Math.min(1, cy >= DW_Y ? (cy - DW_Y) / DW_UP : (DW_Y - cy) / DW_DN);
+        float fx = cx * DW_CELL / 1.6F, fz = cz * DW_CELL / 1.6F;
+        int ix = (int) Math.floor(fx), iz = (int) Math.floor(fz);
+        float tx = fx - ix, tz = fz - iz, sx = tx * tx * (3 - 2 * tx), sz = tz * tz * (3 - 2 * tz);
+        float a = CloneDissolve.hash3(ix, 555, iz), b = CloneDissolve.hash3(ix + 1, 555, iz);
+        float c = CloneDissolve.hash3(ix, 555, iz + 1), e = CloneDissolve.hash3(ix + 1, 555, iz + 1);
+        float n = (a + (b - a) * sx) + ((c + (e - c) * sx) - (a + (b - a) * sx)) * sz;
+        float d = 1 - u + DW_J * (CloneDissolve.hash3(cx, 777, cz) - 0.5F) + 0.06F * (n - 0.5F);
+        return Math.max(0, Math.min(1, (d + DW_J) / (1 + 2 * DW_J)));
+    }
+
+    /** Группы граней застывшего тела — по текстуре: кожа, мышцы, скелет, нервы, сосуды, объём, органы, мозг, сердце. */
+    private static final int FZ_SKIN = 0, FZ_MUSCLE = 1, FZ_SKELETON = 2, FZ_NERVES = 3, FZ_VESSELS = 4, FZ_INNER = 5,
+            FZ_ORGANS = 6, FZ_BRAIN = 7, FZ_HEART = 8, FZ_GROUPS = 9;
+    /** Сколько ключей перед фронтом волны светится (воксель горит на месте, потом отрывается). */
+    private static final int FZ_GLOW = 6;
+
+    private static final class Frozen {
+        java.util.concurrent.Future<Object[]> fu;
+        RevealMesh.Builder[] bs;
+        RevealMesh[] mesh;
+        int staged;
+        Object dust;
+        boolean failed;
+        long used, startNs;
+        int cells;
+    }
+
+    private static final java.util.Map<String, Frozen> FROZEN = new java.util.HashMap<>();
+
+    /** F3+T: сетки застывших тел — прочь (идущий расчёт дождаться). */
+    private static void dropFrozen() {
+        for (Frozen z : FROZEN.values()) {
+            freeFrozen(z);
+        }
+        FROZEN.clear();
+    }
+
+    private static void freeFrozen(Frozen z) {
+        if (z.fu != null && z.bs == null) {
+            try {
+                Object[] r = z.fu.get();
+                z.bs = r == null ? null : (RevealMesh.Builder[]) r[0];
+            } catch (Exception ignored) {
+                // расчёт не удался: освобождать нечего
+            }
+        }
+        if (z.mesh != null) {
+            for (RevealMesh m : z.mesh) {
+                if (m != null) {
+                    m.delete();
+                }
+            }
+        } else if (z.bs != null) {
+            for (RevealMesh.Builder b : z.bs) {
+                if (b != null) {
+                    b.discard();
+                }
+            }
+        }
+    }
+
+    /**
+     * Застывшее тело стадии st с долей роста part под волнами деструктора: w — доля оставшегося от начального. Все
+     * слои, какие были в камере, одной сеткой на текстуру; ключ кусочка — порядок снятия (destroyOrder), поэтому
+     * слои режутся одним рельефным фронтом сверху и снизу. Сетка считается в фоне и грузится порциями; пока её нет —
+     * false (тело рисуется как стояло).
+     */
+    private static boolean frozenBody(TileReplicator te, int st, float part, float w, boolean slim, CloneSkins.Skin skin) {
+        hookReload();
+        if (!warm(te, st)) {
+            return false;
+        }
+        boolean skinPart = st == 5 && part > 0 && skin != null;
+        String key = st + "|" + Math.round(part * 256) + "|" + slim + "|" + (skinPart ? skin.texture : "");
+        Frozen z = FROZEN.get(key);
+        long now = System.currentTimeMillis();
+        if (z == null) {
+            if (FROZEN.size() >= 6) { // другие машины давно разобраны
+                java.util.Iterator<Frozen> it = FROZEN.values().iterator();
+                while (it.hasNext()) {
+                    Frozen o = it.next();
+                    if (now - o.used > 30_000) {
+                        freeFrozen(o);
+                        it.remove();
+                    }
+                }
+            }
+            z = new Frozen();
+            z.startNs = System.nanoTime();
+            java.awt.image.BufferedImage img = null;
+            if (skinPart) { // картинку скина (OpenGL) читает поток отрисовки
+                int[] size = new int[2];
+                int[] px = CloneDissolve.pixels(skin.texture, size);
+                if (px != null) {
+                    img = new java.awt.image.BufferedImage(size[0], size[1], java.awt.image.BufferedImage.TYPE_INT_ARGB);
+                    img.setRGB(0, 0, size[0], size[1], px, 0, size[0]);
+                }
+            }
+            java.awt.image.BufferedImage skinImg = img;
+            z.fu = PRE.submit(() -> frozenCompute(st, part, slim, skinImg));
+            FROZEN.put(key, z);
+        }
+        z.used = now;
+        if (z.failed) {
+            return false;
+        }
+        if (z.mesh == null) {
+            if (z.bs == null) {
+                if (!z.fu.isDone()) {
+                    return false;
+                }
+                try {
+                    Object[] r = z.fu.get();
+                    z.bs = (RevealMesh.Builder[]) r[0];
+                    @SuppressWarnings("unchecked")
+                    java.util.List<float[]> cells = (java.util.List<float[]>) r[1];
+                    z.cells = cells.size();
+                    z.dust = CloneDissolve.dustMesh(cells);
+                } catch (Exception e) {
+                    z.failed = true;
+                    RenderDebug.always(te, "frozen body mesh failed: " + e);
+                    return false;
+                }
+            }
+            if (!stageSlot()) {
+                return false;
+            }
+            long t0 = System.nanoTime();
+            while (z.staged < FZ_GROUPS) {
+                RevealMesh.Builder b = z.bs[z.staged];
+                if (b != null && !b.stage(Math.max(200_000, STAGE_BUDGET - (System.nanoTime() - t0)))) {
+                    return false;
+                }
+                z.staged++;
+                if (System.nanoTime() - t0 > STAGE_BUDGET) {
+                    break;
+                }
+            }
+            if (z.staged < FZ_GROUPS) {
+                return false;
+            }
+            z.mesh = new RevealMesh[FZ_GROUPS];
+            int faces = 0;
+            for (int i = 0; i < FZ_GROUPS; i++) {
+                if (z.bs[i] != null) {
+                    z.mesh[i] = z.bs[i].build();
+                    faces += z.mesh[i].quads[0];
+                }
+            }
+            z.bs = null;
+            RenderDebug.event(te, String.format(java.util.Locale.ROOT, "built frozen body: stage %d, %.0f%% of it%s, %d faces, %d cells for dust, "
+                    + "ready %.0f ms after the trash", st, part * 100, slim ? ", slim" : "", faces, z.cells, (System.nanoTime() - z.startNs) / 1e6));
+        }
+        float q = 1 - w;
+        int kq = q <= 0 ? -1 : q >= 1 ? RevealMesh.KEYS - 1 : RevealMesh.key(q);
+        int lo = kq + 1, hi = RevealMesh.KEYS - 1;
+        if (lo <= hi) {
+            GlStateManager.enableTexture2D();
+            GlStateManager.color(1, 1, 1, 1);
+            for (int i = 0; i < FZ_GROUPS; i++) {
+                RevealMesh m = z.mesh[i];
+                if (m == null || !m.any(lo, hi) || i == FZ_SKIN && skin == null) {
+                    continue;
+                }
+                frozenBind(i, skin);
+                frozenPose(i, true);
+                m.draw(0, lo, hi);
+                frozenPose(i, false);
+            }
+            // перед фронтом волны воксели горят переливом на месте (сложением поверх своих граней), потом отрываются
+            int ge = Math.min(hi, kq + FZ_GLOW);
+            float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
+            OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240, 240);
+            GlStateManager.disableTexture2D();
+            GlStateManager.enableBlend();
+            GlStateManager.blendFunc(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE);
+            GlStateManager.depthMask(false);
+            GlStateManager.depthFunc(GL11.GL_LEQUAL);
+            float[] front = lighten(Shimmer.color(te.getWorld()), 0.35F);
+            float t = (System.nanoTime() % 100_000_000_000L) / 1e9F, g = 0.75F * (0.85F + 0.15F * (float) Math.sin(t * 9));
+            for (int k = lo; k <= ge; k++) {
+                float a = g * (1 - (k - lo) / (float) FZ_GLOW * 0.6F);
+                for (int i = 0; i < FZ_GROUPS; i++) {
+                    RevealMesh m = z.mesh[i];
+                    if (m == null || !m.any(k, k)) {
+                        continue;
+                    }
+                    frozenPose(i, true);
+                    GlStateManager.resetColor();
+                    GlStateManager.color(front[0] * a, front[1] * a, front[2] * a, 1);
+                    m.draw(1, k, k);
+                    frozenPose(i, false);
+                }
+            }
+            GlStateManager.depthMask(true);
+            GlStateManager.disableBlend();
+            GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
+            if (st == 5) {
+                frozenCaps(te, q, slim);
+            }
+            GlStateManager.enableTexture2D();
+            GlStateManager.color(1, 1, 1, 1);
+            OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
+        }
+        CloneDissolve.frozenDust(te, z.dust, w);
+        return true;
+    }
+
+    private static void frozenBind(int group, CloneSkins.Skin skin) {
+        switch (group) {
+            case FZ_SKIN:
+                bind(skin.texture);
+                break;
+            case FZ_MUSCLE:
+                bind(MUSCLE);
+                break;
+            case FZ_SKELETON:
+                bind(FreshSkeletonTexture.LOCATION);
+                break;
+            case FZ_NERVES:
+                bind(NERVES);
+                break;
+            case FZ_VESSELS:
+                bind(VESSELS);
+                break;
+            case FZ_INNER:
+                bind(INNER_PALETTE);
+                break;
+            case FZ_ORGANS:
+                bind(ORGANS_PALETTE);
+                break;
+            case FZ_BRAIN:
+                bind(BRAIN);
+                break;
+            default:
+                bind(HEART);
+        }
+    }
+
+    /** Сердце лежит в своих координатах (сдвиг и наклон, как heart); остальное — в координатах клона. */
+    private static void frozenPose(int group, boolean push) {
+        if (group != FZ_HEART) {
+            return;
+        }
+        if (push) {
+            GlStateManager.pushMatrix();
+            GlStateManager.translate(heartX, heartY, heartZ);
+            GlStateManager.rotate((float) Math.toDegrees(heartTilt), 0, 0, 1);
+        } else {
+            GlStateManager.popMatrix();
+        }
+    }
+
+    /**
+     * Крышки срезов (раскадровка drawCapsD; Антон 09.12: «видно, что тело пустотелое»): когда мышцы выращены — по
+     * плоскости на коробку тела у верхнего и нижнего фронта, чуть внутри уцелевшего, цветом поля. q — доля пройденного.
+     */
+    private static void frozenCaps(TileReplicator te, float q, boolean slim) {
+        float u = 1 + DW_J - (q + 0.6F * DW_J) * (1 + 2 * DW_J); // доля пути от пояса, где сейчас фронт (минус запас)
+        if (u <= 0.01F || u >= 1) {
+            return;
+        }
+        float yU = DW_Y + u * DW_UP, yD = DW_Y - u * DW_DN;
+        float[] c = lighten(Shimmer.color(te.getWorld()), 0.25F);
+        GlStateManager.color(c[0] * 0.85F, c[1] * 0.85F, c[2] * 0.85F, 1);
+        Tessellator tess = Tessellator.getInstance();
+        BufferBuilder buf = tess.getBuffer();
+        buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION);
+        for (float[] b : slim ? MUSCLE_BOXES_SLIM : MUSCLE_BOXES) {
+            for (int side = 0; side < 2; side++) {
+                float y = side == 0 ? yU : yD, in = 0.05F;
+                if (y <= b[1] + 0.02F || y >= b[4] - 0.02F) {
+                    continue;
+                }
+                buf.pos(b[0] + in, y, b[2] + in).endVertex();
+                buf.pos(b[0] + in, y, b[5] - in).endVertex();
+                buf.pos(b[3] - in, y, b[5] - in).endVertex();
+                buf.pos(b[3] - in, y, b[2] + in).endVertex();
+            }
+        }
+        tess.draw();
+    }
+
+    /** Клетки (Cells) застывшего тела в группу b: ключ — порядок снятия, свечение — набор 1, клетки — в rec для пыли. */
+    private static Cells frozenCells(RevealMesh.Builder b, java.awt.image.BufferedImage img, int sub, java.util.List<float[]> rec) {
+        Cells c = new Cells(b, img, CELL1, DESTROY_WAVE, 0, 1, -1, -1);
+        c.sub = sub;
+        c.rec = rec;
+        return c;
+    }
+
+    /**
+     * Расчёт сетки застывшего тела без OpenGL (поток PRE): {кусочки по группам, клетки для пыли}. Слои — те же, что
+     * рисует body для стадии st; у растущего слоя — только клетки, напечатанные к доле part (тот же ключ волны печати).
+     */
+    private static Object[] frozenCompute(int st, float part, boolean slim, java.awt.image.BufferedImage skinImg) {
+        RevealMesh.Builder[] bs = new RevealMesh.Builder[FZ_GROUPS];
+        java.util.List<float[]> rec = new java.util.ArrayList<>();
+        int cut = revealed(part);
+        Box box = new Box(null, -ALL, ALL, NO_TINT, FACES);
+        if (st == 5) {
+            Cells c = frozenCells(bs[FZ_MUSCLE] = frozenBuilder(), image(MUSCLE), 2, rec);
+            box.sink = c;
+            for (Part p : Part.values()) {
+                c.part = p.ordinal();
+                muscle(box, p, slim);
+            }
+            if (part > 0) { // кожа росла снизу вверх
+                c = frozenCells(bs[FZ_SKIN] = frozenBuilder(), skinImg, 2, rec);
+                c.cutKind = SKIN_CUT;
+                c.cutMax = cut;
+                box.sink = c;
+                for (Part p : Part.values()) {
+                    c.part = p.ordinal();
+                    skin(box, p, slim);
+                }
+            }
+        } else {
+            if (st >= 4 || st == 3 && part > 0) {
+                Cells c = frozenCells(bs[FZ_SKELETON] = frozenBuilder(), FreshSkeletonTexture.alphaImage(), 2, rec);
+                if (st == 3) {
+                    c.cutKind = SKELETON_WAVE;
+                    c.cutMax = cut;
+                }
+                box.sink = c;
+                for (Part p : Part.values()) {
+                    c.part = p.ordinal();
+                    skeleton(box, p);
+                }
+            }
+            for (int g = 2; g <= 3; g++) { // оболочки нервов (стадия 0) и сосудов (стадия 1)
+                int own = g - 2;
+                if (st > own || st == own && part > 0) {
+                    Cells c = frozenCells(bs[g == 2 ? FZ_NERVES : FZ_VESSELS] = frozenBuilder(), image(g == 2 ? NERVES : VESSELS), 1, rec);
+                    if (st == own) {
+                        c.cutKind = g;
+                        c.cutMax = cut;
+                    }
+                    box.sink = c;
+                    for (Part p : Part.values()) {
+                        c.part = p.ordinal();
+                        shell(box, p, g == 3 ? VESSEL_SHELL : NERVE_SHELL);
+                    }
+                }
+            }
+            if (st == 4 && part > 0) { // мышцы: у каждой части своя доля роста
+                RevealMesh.Builder b = bs[FZ_MUSCLE] = frozenBuilder();
+                java.awt.image.BufferedImage img = image(MUSCLE);
+                for (Part p : Part.values()) {
+                    Cells c = frozenCells(b, img, 2, rec);
+                    c.part = p.ordinal();
+                    c.cutKind = MUSCLE_WAVE;
+                    c.cutMax = revealed(muscleProg(p.ordinal(), part));
+                    box.sink = c;
+                    muscle(box, p, slim);
+                }
+            }
+            loadInner();
+            boolean out = st >= 3;
+            if (st >= 1 || part > 0) {
+                frozenInner(bs, FZ_INNER, out ? innerNervesOut : innerNerves, INNER_PAL_W, st == 0 ? NERVE_WAVE : 0, cut, rec);
+            }
+            if (st >= 2 || st == 1 && part > 0) {
+                frozenInner(bs, FZ_INNER, out ? innerVesselsOut : innerVessels, INNER_PAL_W, st == 1 ? VESSEL_WAVE : 0, cut, rec);
+            }
+            if (st >= 3 || st == 2 && part > 0) {
+                frozenInner(bs, FZ_ORGANS, innerOrgans, ORGAN_PAL_W, st == 2 ? ORGAN_WAVE : 0, cut, rec);
+            }
+            if ((st >= 1 || part > 0) && brainBoxes != null && brainBoxes.length > 0) {
+                Cells c = frozenCells(bs[FZ_BRAIN] = frozenBuilder(), image(BRAIN), 1, rec);
+                c.part = Part.HEAD.ordinal();
+                c.hide = brainBoxes;
+                if (st == 0) {
+                    c.cutKind = NERVE_WAVE;
+                    c.cutMax = cut;
+                }
+                box.sink = c;
+                organBoxes(box, brainBoxes, BRAIN_TW, BRAIN_TH);
+            }
+            if ((st >= 2 || st == 1 && part > 0) && heartBoxes != null && heartBoxes.length > 0) {
+                Cells c = frozenCells(bs[FZ_HEART] = frozenBuilder(), image(HEART), 1, null); // свои координаты: без пыли
+                c.part = Part.BODY.ordinal();
+                c.place(heartX, heartY, heartZ, heartTilt);
+                c.hide = heartBoxes;
+                if (st == 1) {
+                    c.cutKind = VESSEL_WAVE;
+                    c.cutMax = cut;
+                }
+                box.sink = c;
+                organBoxes(box, heartBoxes, HEART_TW, HEART_TH);
+            }
+        }
+        // клетки Cells (cellBox: нормаль, углы, ключ) → воксели пыли {центр, нормаль, размер, порядок}
+        java.util.List<float[]> cells = new java.util.ArrayList<>(rec.size());
+        for (float[] r : rec) {
+            if (r.length == 8) {
+                cells.add(r);
+            } else if (r[9] >= 0) {
+                float sz = Math.max(r[6] - r[3], Math.max(r[7] - r[4], r[8] - r[5])) * 0.5F;
+                cells.add(new float[]{(r[3] + r[6]) * 0.5F, (r[4] + r[7]) * 0.5F, (r[5] + r[8]) * 0.5F, r[0], r[1], r[2],
+                        Math.max(0.1F, Math.min(0.25F, sz)), (r[9] + 0.5F) / RevealMesh.KEYS});
+            }
+        }
+        return new Object[]{bs, cells};
+    }
+
+    private static RevealMesh.Builder frozenBuilder() {
+        return new RevealMesh.Builder(RevealMesh.FULL, RevealMesh.POS);
+    }
+
+    /**
+     * Грани объёма (нервы, сосуды, органы внутри туловища и головы) кусками по 2 вокселя — в группу застывшего тела;
+     * cutKind ≠ 0 — только напечатанное к моменту корзины.
+     */
+    private static void frozenInner(RevealMesh.Builder[] bs, int group, int[][] quads, int palW, int cutKind, int cutMax,
+                                    java.util.List<float[]> rec) {
+        if (quads == null || quads.length == 0) {
+            return;
+        }
+        if (bs[group] == null) {
+            bs[group] = frozenBuilder();
+        }
+        int n = 0;
+        for (int[] e : quads) {
+            for (int a = e[2]; a < e[2] + e[4]; a += 2) {
+                for (int b = e[3]; b < e[3] + e[5]; b += 2) {
+                    float[] q = innerQuad(e, a, b, Math.min(a + 2, e[2] + e[4]), Math.min(b + 2, e[3] + e[5]), palW);
+                    float x = (q[0] + q[5] + q[10] + q[15]) * 0.25F, y = (q[1] + q[6] + q[11] + q[16]) * 0.25F,
+                            z = (q[2] + q[7] + q[12] + q[17]) * 0.25F;
+                    if (cutKind != 0) {
+                        float pw = wave(cutKind, Part.BODY.ordinal(), x, y, z);
+                        if (pw >= 1 ? cutMax < RevealMesh.KEYS - 1 : RevealMesh.key(pw) > cutMax) {
+                            continue;
+                        }
+                    }
+                    float o = destroyOrder(x, y, z);
+                    int k = RevealMesh.key(o);
+                    bs[group].add(0, k, q);
+                    bs[group].add(1, k, q);
+                    if ((n++ & 3) == 0) { // пыль — от каждого четвёртого куска: объём плотный
+                        rec.add(new float[]{x, y, z, q[21], q[22], q[23], 0.2F, (k + 0.5F) / RevealMesh.KEYS});
+                    }
+                }
+            }
+        }
+    }
+
     // --- сетки волны ---
 
     /**
@@ -2215,6 +2700,9 @@ final class CloneRenderer {
      * оно не собралось — formulaWave.
      */
     static float wave(int w, int part, float x, float y, float z) {
+        if (w == DESTROY_WAVE) {
+            return destroyOrder(x, y, z);
+        }
         if (w == MUSCLE_WAVE) { // вещество мышц — по коробкам (muscleTree), без пробной сборки
             if (treeCollect != 0) {
                 return 0.5F;
@@ -3895,7 +4383,20 @@ final class CloneRenderer {
             return RevealMesh.key(wave(waveKind, part, px + x * pc - y * ps, py + x * ps + y * pc, pz + z));
         }
 
+        /**
+         * 5н-9: ≠ 0 — брать только клетки, уже напечатанные к моменту корзины: ключ волны cutKind в точке клетки не
+         * больше cutMax (SKIN_CUT — кожа: высота не больше cutMax ключей из 32 px); остальные клетки пропускаются.
+         */
+        int cutKind, cutMax;
+
         private int key(float x, float y, float z) {
+            if (cutKind != 0) {
+                float wx = px + x * pc - y * ps, wy = py + x * ps + y * pc, wz = pz + z;
+                float pw = cutKind == SKIN_CUT ? wy / 32F : wave(cutKind, part, wx, wy, wz);
+                if (pw >= 1 ? cutMax < RevealMesh.KEYS - 1 : RevealMesh.key(pw) > cutMax) {
+                    return -1;
+                }
+            }
             if (snap) {
                 x = ((float) Math.floor(x / VOX) + 0.5F) * VOX;
                 y = ((float) Math.floor(y / VOX) + 0.5F) * VOX;

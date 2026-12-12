@@ -735,6 +735,7 @@ public final class TestRun {
                     String.format(Locale.ROOT, "decay moved %.4f of the body in %d ticks, the rate says %.4f", decayLeft0 - left, ticks, want));
             double nat = TileReplicator.NATURAL_DECAY / grow, fast = TileReplicator.FAST_DECAY / grow;
             expect(Math.abs(rate - nat) < nat * 0.01 || Math.abs(rate - fast) < fast * 0.01, "decay rate is neither natural nor fast: " + rate);
+            server("poweron"); // деструктору нужна энергия (2 × удержание); до этого места распад шёл без питания
             server("decayfast"); // дальше тест ждёт конца распада: естественный шёл бы два времени роста
         }));
         s.add(new Step("dissolve: fast decay to the end, dust drains 4 s", () -> machine() != null && !machine().isDecaying(), none, 4000, () -> {
@@ -749,6 +750,58 @@ public final class TestRun {
             expect(CloneDissolve.dbgWorstNs < WORST_FRAME_NS, String.format("dissolve frame worst over the %.0f ms limit: %s",
                     WORST_FRAME_NS / 1e6, CloneDissolve.dbgWorstWhat));
         }));
+        // 5н-8 (часть 2) и 5н-9: корзина посреди роста — поле-деструктор, тело режется двумя волнами к поясу
+        s.add(new Step("destructor: power on, muscles from 40%, growing 2 s", () -> true, () -> {
+            server("poweron");
+            server("grow4");
+        }, 2000, () -> expect(machine() != null && machine().getStage() == 4 && !machine().isDecaying(), "the clone did not start growing muscles")));
+        s.add(new Step("destructor: trash mid-growth, two waves take the body apart, 4 s", () -> true, () -> {
+            server("trash");
+            decayLeft0 = -1;
+        }, 4000, () -> {
+            TileReplicator te = machine();
+            if (te == null) {
+                return;
+            }
+            expect(te.isDecaying() && te.isDestroying(), "trash with power did not start the destructor: decaying " + te.isDecaying()
+                    + ", destroying " + te.isDestroying() + ", status " + te.getStatus());
+            expect(te.getBodyStage() == 4 && te.isTrashing() && !te.getPattern().isEmpty(),
+                    "frozen body is stage " + te.getBodyStage() + ", trashing " + te.isTrashing());
+            double grow = TileReplicator.getCloneGrowTicks(), fast = TileReplicator.FAST_DECAY / grow, rate = te.getDecayRate();
+            RenderDebug.always(te, String.format(Locale.ROOT, "mrtest destructor: body %.3f of a whole at the trash, %.3f left, %.6f per tick "
+                    + "(fast %.6f), %.0f EU/t, field %s, dust in air %d, status %s", te.getDecayFrom(), te.getDecayLeft(0), rate, fast,
+                    te.euUseNow(), HoldField.debugState(te), dust(), te.getStatus()));
+            expect(Math.abs(rate - fast) < fast * 0.01, "destructor rate is not 20x growth: " + rate);
+            expect(HoldField.debugState(te).startsWith("destroying"), "the field did not turn into the destructor: " + HoldField.debugState(te));
+        }).shots("destructor", 0.15F, 0.35F, 0.55F, 0.75F, 0.95F));
+        s.add(new Step("destructor: power off 3 s — the field goes out, the rest crumbles by itself", () -> true, () -> server("poweroff"), 3000, () -> {
+            TileReplicator te = machine();
+            if (te == null) {
+                return;
+            }
+            double nat = TileReplicator.NATURAL_DECAY / TileReplicator.getCloneGrowTicks(), rate = te.getDecayRate();
+            RenderDebug.always(te, String.format(Locale.ROOT, "mrtest destructor without power: %.3f left, %.6f per tick (natural %.6f), field %s, status %s",
+                    te.getDecayLeft(0), rate, nat, HoldField.debugState(te), te.getStatus()));
+            expect(te.isDecaying() && !te.isDestroying() && Math.abs(rate - nat) < nat * 0.01,
+                    "without power the body must crumble at the natural rate: destroying " + te.isDestroying() + ", rate " + rate);
+        }).shots("destructor_nopower", 0.6F));
+        s.add(new Step("destructor: power back — the waves go on, 2 s", () -> true, () -> server("poweron"), 2000, () -> {
+            TileReplicator te = machine();
+            expect(te != null && (!te.isDecaying() || te.isDestroying()), "the destructor did not come back with power");
+        }).shots("destructor_back", 0.5F));
+        s.add(new Step("destructor: the body is gone, the pattern is removed, dust drains 4 s", () -> machine() != null && !machine().isDecaying(), none, 4000, () -> {
+            TileReplicator te = machine();
+            if (te == null) {
+                return;
+            }
+            RenderDebug.always(te, String.format(Locale.ROOT, "mrtest destructor end: pattern %s, stage %d, status %s, dust in air %d, dissolve frame worst %.2f ms",
+                    te.getPattern().isEmpty() ? "removed" : "still there", te.getStage(), te.getStatus(), dust(), CloneDissolve.dbgWorstNs / 1e6));
+            expect(te.getPattern().isEmpty(), "the trash did not remove the pattern after the disassembly");
+            expect(dust() == 0, "dust still in air 4 s after the disassembly: " + dust());
+            expect(CloneDissolve.dbgWorstNs < WORST_FRAME_NS, String.format("dissolve frame worst over the %.0f ms limit: %s",
+                    WORST_FRAME_NS / 1e6, CloneDissolve.dbgWorstWhat));
+            server("pattern"); // машина теста остаётся с шаблоном — следующий прогон начнётся как обычно
+        }).shots("destructor_end", 0.1F));
         return s;
     }
 

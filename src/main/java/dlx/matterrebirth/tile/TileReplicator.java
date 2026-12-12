@@ -746,6 +746,9 @@ public class TileReplicator extends TileEntity implements ITickable {
                 return BlockReplicator.Light.ROLLBACK;
             case DEAD:
                 return decay > 0 ? BlockReplicator.Light.ROLLBACK : BlockReplicator.Light.ALERT;
+            case DISASSEMBLY:
+            case DECAY:
+                return BlockReplicator.Light.ROLLBACK; // тело разбирается: кольца переливаются, как при распаде
             case OVERLOAD:
                 return BlockReplicator.Light.ALERT;
             case NO_POWER:
@@ -1193,6 +1196,8 @@ public class TileReplicator extends TileEntity implements ITickable {
                 refundAcc = 0;
                 decay = 0;
                 decayUu = 0;
+                destroy = destroyOn = dropPattern = regrow = false;
+                bodyStage = 0;
                 dead = false;
                 paused = false;
                 health = 0;
@@ -1257,6 +1262,12 @@ public class TileReplicator extends TileEntity implements ITickable {
                 if (stage > 0 || progress > 0) {
                     die();
                 }
+                break;
+            case "trash": // /mrtest dissolve (5н-8): корзина, как кнопкой в окне
+                onButton(BUTTON_TRASH);
+                break;
+            case "pattern": // после корзины теста: снова взять шаблон из хранилища (стрелка «следующий»)
+                onButton(BUTTON_NEXT);
                 break;
             case "decayfast": // /mrtest dissolve (5н-8): идущий распад — на быструю разборку
                 if (decay > 0) {
@@ -2332,7 +2343,8 @@ public class TileReplicator extends TileEntity implements ITickable {
     /** Пауза: есть шаблон и клон ещё растёт (у готового клона пауза тёмная). */
     public boolean canPause() {
         // в «Диапаузе» и «Перегрузке» рост и так стоит: пауза неактивна (Антон 07.11); со стоящей паузой статус PAUSED, снять её можно
-        return !pattern.isEmpty() && stage < STAGES && status != Status.CHARGING && status != Status.OVERLOAD;
+        return !pattern.isEmpty() && stage < STAGES && status != Status.CHARGING && status != Status.OVERLOAD
+                && !(decay > 0 && dropPattern); // тело под корзиной: расти нечему
     }
 
     /** Корзина: есть шаблон. Если в камере что-то есть, окно сначала спрашивает подтверждение (решение Антона 07.11). */

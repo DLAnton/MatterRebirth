@@ -126,6 +126,8 @@ final class HoldField {
         double t0;
         float fq = 1, cq0, rq0;
         boolean fresh = true, seen;
+        /** 5н-9: поле-деструктор идёт волнами от излучателей; band — поля удержания не было, видна только полоса перед фронтом. */
+        boolean destroy, band;
         /** Рябь: удары лучей и частиц по полю (FieldShell.HIT чисел на удар), время прошлого удара лучей. */
         final float[] hits = new float[MAX_HITS * FieldShell.HIT];
         int hitN;
@@ -442,7 +444,7 @@ final class HoldField {
 
     static String debugState(TileReplicator te) {
         Field f = FIELDS.get(te);
-        return f == null ? "none" : NAMES[f.st];
+        return f == null ? "none" : f.destroy ? (f.band ? "destroying (band)" : "destroying") : NAMES[f.st];
     }
 
     // --- отрисовка ---
@@ -471,8 +473,24 @@ final class HoldField {
         } else if (now < f.t0 - 1) {
             f.t0 = now; // время мира перевели назад
         }
-        to(f, want, now);
-        step(f, now);
+        boolean destr = te.isDestroying();
+        if (destr) {
+            if (!f.destroy) { // корзина или самоочистка: поле удержания мгновенно становится деструктором; не было поля — волны идут сразу
+                f.destroy = true;
+                f.band = f.st == OFF || f.st == COLLAPSE || f.st == RELEASE;
+                f.st = ON;
+                f.t0 = now;
+                f.hitN = 0;
+            }
+        } else {
+            if (f.destroy) { // деструктор погас (нет энергии) или тело разобрано
+                f.destroy = false;
+                f.st = OFF;
+                f.t0 = now;
+            }
+            to(f, want, now);
+            step(f, now);
+        }
         boolean shown = f.st != OFF;
         if (light != BlockReplicator.Light.OFF) {
             te.holoColor(ringRgb, light == BlockReplicator.Light.IDLE ? IDLE_DIM : 1, !shown);
@@ -480,7 +498,7 @@ final class HoldField {
             te.holoColor(GROW_RGB, 1, true);
         }
         if (RenderDebug.on()) {
-            RenderDebug.state(te, "holding field", NAMES[f.st] + (shown && far ? " (not drawn beyond detail distance)" : "")
+            RenderDebug.state(te, "holding field", (f.destroy ? f.band ? "destructor waves (band)" : "destructor waves" : NAMES[f.st]) + (shown && far ? " (not drawn beyond detail distance)" : "")
                     + (shown && light != BlockReplicator.Light.OFF ? ", color " + light.getName() : ""));
         }
         if (!shown || far) {
@@ -504,8 +522,16 @@ final class HoldField {
         k.fglow = 1;
         k.soft = 0;
         k.tearMode = false;
+        k.band = 0;
         float op = 1;
-        if (f.st == FORM) {
+        if (f.destroy) {
+            // волны от излучателей к поясу (раскадровка: d2 = pr · EMAX · 1,04; вспышка, когда сошлись на поясе)
+            float pr = 1 - Math.max(0, Math.min(1, te.getDecayLeft(partialTicks) / Math.max(1e-6F, te.getDecayFrom())));
+            k.diss = pr * s.emMax * 1.04F;
+            k.soft = 0.36F;
+            k.band = f.band ? 2.5F : 0;
+            op = 1.25F + 1.4F * (float) Math.exp(-Math.pow((pr - 1) / 0.05F, 2));
+        } else if (f.st == FORM) {
             float q = a / FORM_T;
             k.form = ez(q) * r;
             op = 1 + 0.8F * (float) Math.exp(-Math.pow((q - 0.15F) / 0.2F, 2));
@@ -524,7 +550,7 @@ final class HoldField {
             k.soft = 1;
         }
         k.op = Math.min(3, op) * c[3];
-        k.rip = MRConfig.PERFORMANCE.fieldRipple ? ripples(te, f, s, now, CloneRenderer.feetPx(te, partialTicks)) : null;
+        k.rip = MRConfig.PERFORMANCE.fieldRipple && !f.destroy ? ripples(te, f, s, now, CloneRenderer.feetPx(te, partialTicks)) : null;
 
         GlStateManager.pushMatrix();
         GlStateManager.translate(CloneRenderer.CENTER_X, CloneRenderer.feetPx(te, partialTicks), CloneRenderer.CENTER_Z);

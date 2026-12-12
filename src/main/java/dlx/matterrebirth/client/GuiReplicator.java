@@ -477,7 +477,8 @@ public class GuiReplicator extends GuiContainer {
     private boolean pauseOn() {
         return powered() && hasPattern() && container.getStage() < TileReplicator.STAGES
                 && container.getStatus() != TileReplicator.Status.CHARGING
-                && container.getStatus() != TileReplicator.Status.OVERLOAD;
+                && container.getStatus() != TileReplicator.Status.OVERLOAD
+                && !container.getTile().isTrashing(); // тело под корзиной: расти нечему, шаблон уйдёт в конце (5н-8)
     }
 
     private boolean repeatOn() {

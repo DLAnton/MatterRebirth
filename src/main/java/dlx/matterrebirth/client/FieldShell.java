@@ -290,6 +290,8 @@ final class FieldShell {
         /** Срыв (tearMode: порог «рваный фронт») или отпускание (путь от излучателей): скрыта часть с порогом меньше diss; минус — нет. */
         float diss = -1, soft;
         boolean tearMode;
+        /** Поле-деструктор без поля удержания (5н-9): видна только полоса перед фронтом, яркость гаснет на band px пути; 0 — нет. */
+        float band;
     }
 
     private static final float[] COS = new float[1024];
@@ -357,6 +359,12 @@ final class FieldShell {
                 r += ((k.r + (sr - k.r) * 0.5F) * 0.8F + 0.1F) * rp;
                 g += ((k.g + (sg - k.g) * 0.5F) * 0.8F + 0.1F) * rp;
                 b += ((k.b + (sb - k.b) * 0.5F) * 0.8F + 0.1F) * rp;
+            }
+            if (k.band > 0 && diss >= 0 && dd > 0) { // волна деструктора: полоса перед фронтом (раскадровка: c *= exp(−d2/band))
+                float fa = expNeg(dd / k.band);
+                r *= fa;
+                g *= fa;
+                b *= fa;
             }
             float glow = 0;
             if (diss >= 0 && dd * dd < edge * 6) {
