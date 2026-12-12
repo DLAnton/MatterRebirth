@@ -777,6 +777,8 @@ public final class CloneDissolve {
         Flow fl;
         int cell, next = -1, top;
         float px, py, pz, q = 1;
+        /** Путь как в раскадровке (flyPath): точки через PSTEP секунд от места к излучателю; null — идёт по клеткам (flowStep). */
+        float[] pts;
     }
 
     /** Поза погибшего по частям: матрица (по столбцам) из CloneRenderer.slump, считается один раз. */
@@ -1098,6 +1100,37 @@ public final class CloneDissolve {
             float left = dt;
             if (d.fl != null) { // 5н-2: по полю путей к излучателю, в обход напечатанного
                 d.top = d.fl.st == s.stStage ? s.stTop : -1;
+                if (d.pts != null) { // путь раскадровки: место — по возрасту
+                    d.age += left;
+                    left = 0;
+                    float[] p = d.pts;
+                    int n = p.length / 3;
+                    float f = Math.min(n - 1, d.age / PSTEP);
+                    int j = Math.min(n - 1, (int) f), b = j * 3, b2 = Math.min(n - 1, j + 1) * 3;
+                    float t = f - j;
+                    float x = p[b] + (p[b2] - p[b]) * t, y = p[b + 1] + (p[b2 + 1] - p[b + 1]) * t, z = p[b + 2] + (p[b2 + 2] - p[b + 2]) * t;
+                    if (!d.fl.open(x, y, z, d.top)) { // отрезок срезал угол — в ближнюю точку пути
+                        int q = t < 0.5F ? b : b2;
+                        x = p[q];
+                        y = p[q + 1];
+                        z = p[q + 2];
+                    }
+                    if (!d.fl.open(x, y, z, d.top)) { // путь закрылся (питание вернулось, слой снова растёт): догорает на месте
+                        d.ret = false;
+                        d.b0 = Math.min(d.b0, d.age);
+                    } else {
+                        d.px = x;
+                        d.py = y;
+                        d.pz = z;
+                        if (f >= n - 1) { // у излучателя: возвращённая гаснет, остальные догорают
+                            if (d.ret) {
+                                d.age = Math.max(d.age, LIFE - 0.3F);
+                            } else {
+                                d.b0 = Math.min(d.b0, d.age);
+                            }
+                        }
+                    }
+                }
                 while (left > 1e-6F) {
                     float h = Math.min(SUB_DT, left);
                     left -= h;
@@ -1552,6 +1585,10 @@ public final class CloneDissolve {
                     // не успевает долететь за жизнь — быстрее, с пределом
                     float tl = LIFE - 0.5F, reach = (d.down ? 1.6F * tl + 1.8F * tl * tl : 2 * tl + 2.4F * tl * tl) / S;
                     d.q = clamp(steps * CELL / reach, 1, 3);
+                    if (made < MAX_SEED_SPAWN) { // полёт как в раскадровке (не больше стольких за кадр; остальные — по клеткам)
+                        float hl = (float) Math.sqrt(d.px * d.px + d.pz * d.pz);
+                        d.pts = flyPath(fl, d.px, d.py, d.pz, hl > 1e-3F ? d.px / hl : 0, 0, hl > 1e-3F ? d.pz / hl : 1, top, d.down, d.r[0]);
+                    }
                     d.x = CloneRenderer.CENTER_X - S * d.px;
                     d.y = feet + S * d.py;
                     d.z = CloneRenderer.CENTER_Z - S * d.pz;
