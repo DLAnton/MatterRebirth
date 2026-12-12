@@ -765,8 +765,16 @@ public final class TestRun {
         s.add(new Step("destructor: trash mid-growth, two waves take the body apart, 4 s", () -> true, () -> {
             server("trash");
             decayLeft0 = -1;
+            HoldField.dbgReset();
+            HoldField.dbgGpuOn = true;
         }, 4000, () -> {
             TileReplicator te = machine();
+            int fn = Math.max(1, HoldField.dbgFrames);
+            RenderDebug.always(te, String.format(Locale.ROOT, "mrtest destructor field: %.3f ms per frame (vertex colours, front and running stripes %.3f ms), worst %.2f ms "
+                            + "over %d frames, GPU %.3f ms per frame (%d samples), edge vertices per frame %d", HoldField.dbgSumNs / 1e6 / fn, HoldField.dbgShadeNs / 1e6 / fn,
+                    HoldField.dbgWorstNs / 1e6, HoldField.dbgFrames, HoldField.dbgGpuNs / 1e6 / Math.max(1, HoldField.dbgGpuN), HoldField.dbgGpuN,
+                    HoldField.dbgEdgeSum / Math.max(1, HoldField.dbgEdgeFrames)));
+            HoldField.dbgGpuOn = false;
             if (te == null) {
                 return;
             }

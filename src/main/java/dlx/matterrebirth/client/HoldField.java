@@ -523,6 +523,8 @@ final class HoldField {
         k.soft = 0;
         k.tearMode = false;
         k.band = 0;
+        k.stripe = 0;
+        k.gain = -1;
         float op = 1;
         if (f.destroy) {
             // волны от излучателей к поясу (раскадровка: d2 = pr · EMAX · 1,04; вспышка, когда сошлись на поясе)
@@ -530,6 +532,8 @@ final class HoldField {
             k.diss = pr * s.emMax * 1.04F;
             k.soft = 0.36F;
             k.band = f.band ? 2.5F : 0;
+            k.gain = 0.5F / 0.9F; // раскадровка: фронт волны (…·0,5 + 0,1)·exp(−d2²/0,3)
+            k.stripe = 0.7F / 0.5F; // полосы (…·0,7 + 0,1) красятся цветом свечения кромки
             op = 1.25F + 1.4F * (float) Math.exp(-Math.pow((pr - 1) / 0.05F, 2));
         } else if (f.st == FORM) {
             float q = a / FORM_T;
@@ -567,7 +571,7 @@ final class HoldField {
         int[] quads = s.quads, vc = m.vcol, qc = m.qcol;
         if (k.diss >= 0 || k.form >= 0) {
             seen = s.shade(k, camX, camY, camZ, vc, m.sd, m.vglow);
-            m.edgeN = s.bands(m.sd, vc, m.vglow, qc, m.ep, m.ec, 0.12F + k.soft * 0.5F);
+            m.edgeN = s.bands(m.sd, vc, m.vglow, qc, m.ep, m.ec, 0.12F + k.soft * 0.5F, k.stripe, k.time, k.band);
             m.eposF.clear();
             m.eposF.put(m.ep, 0, m.edgeN * 3);
             m.ecolI.clear();

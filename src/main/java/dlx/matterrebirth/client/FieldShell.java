@@ -292,6 +292,10 @@ final class FieldShell {
         boolean tearMode;
         /** Поле-деструктор без поля удержания (5н-9): видна только полоса перед фронтом, яркость гаснет на band px пути; 0 — нет. */
         float band;
+        /** Поле-деструктор: бегущие полосы перед фронтом волны (раскадровка: agg); 0 — нет. */
+        float stripe;
+        /** Яркость свечения кромки срыва/волны; минус — по мягкости (1 − soft·0,6). Деструктор: 0,5/0,9 (раскадровка: mix·0,5 + 0,1). */
+        float gain = -1;
     }
 
     private static final float[] COS = new float[1024];
@@ -321,7 +325,7 @@ final class FieldShell {
     int shade(Look k, float camX, float camY, float camZ, int[] out, float[] sd, int[] glowOut) {
         int seen = 0;
         float form = k.form, diss = k.diss, t = k.time;
-        float edge = 0.12F + k.soft * 0.5F, dissGain = 1 - k.soft * 0.6F;
+        float edge = 0.12F + k.soft * 0.5F, dissGain = k.gain >= 0 ? k.gain : 1 - k.soft * 0.6F;
         for (int i = 0; i < nv; i++) {
             float dd = 0, fd = 0, d = 1e9F;
             if (diss >= 0) {
@@ -425,7 +429,7 @@ final class FieldShell {
         return m;
     }
 
-    private static int emit(float[] p, int n, float[] ePos, int[] eCol, int at, float w) {
+    private static int emit(float[] p, int n, float[] ePos, int[] eCol, int at, float w, float stripe, float ph, float band) {
         if (n < 3) {
             return at;
         }
@@ -433,6 +437,10 @@ final class FieldShell {
             for (int j = 0; j < 4; j++) {
                 int v = (j == 0 ? 0 : Math.min(i + j - 1, n - 1)) * A;
                 float d = p[v + 3], g = (float) Math.exp(-d * d / w);
+                if (stripe > 0 && d > 0) { // раскадровка: exp(−d2²/1,1) · w², w = 0,5 + 0,5·sin(d2·16 − time·14); полоса — ещё и exp(−d2/band)
+                    float wv = 0.5F + 0.5F * (float) Math.sin(d * STRIPE_K - ph);
+                    g += stripe * expNeg(d * d / 1.1F) * wv * wv * (band > 0 ? expNeg(d / band) : 1);
+                }
                 int r = (int) (p[v + 4] + p[v + 7] * g), gr = (int) (p[v + 5] + p[v + 8] * g), b = (int) (p[v + 6] + p[v + 9] * g);
                 ePos[at * 3] = p[v];
                 ePos[at * 3 + 1] = p[v + 1];
@@ -450,8 +458,40 @@ final class FieldShell {
      * шейдерпаком текстурная кромка гасла: прогон 14). Возвращает число вершин в ePos/eCol.
      */
     int bands(float[] sd, int[] vcol, int[] vglow, int[] qcol, float[] ePos, int[] eCol, float w) {
-        float sw = (float) Math.sqrt(w), far = LEVELS[LEVELS.length - 1] * sw;
-        int at = 0, cap = eCol.length - 4 * 6 * (LEVELS.length + 1);
+        return bands(sd, vcol, vglow, qcol, ePos, eCol, w, 0, 0, 0);
+    }
+
+    /** Волновое число и скорость фазы бегущих полос деструктора (раскадровка: sin(d2·16 − time·14), time в секундах). */
+    private static final float STRIPE_K = 16, STRIPE_W = 14, STRIPE_FAR = 2.2F;
+    private final float[] lv = new float[40];
+
+    /**
+     * То же с бегущими полосами деструктора (stripe > 0): полосы уже грани оболочки, поэтому грани перед фронтом
+     * режутся по уровням, которые едут вместе с полосами — через четверть периода (гребень, склон, впадина, склон).
+     */
+    int bands(float[] sd, int[] vcol, int[] vglow, int[] qcol, float[] ePos, int[] eCol, float w, float stripe, float time, float band) {
+        float sw = (float) Math.sqrt(w), ph = 0;
+        int nl = 0;
+        if (stripe > 0) {
+            double phase = (double) STRIPE_W * time, quarter = Math.PI / 2;
+            float pm = (float) (phase % quarter);
+            ph = (float) (phase % (Math.PI * 2));
+            for (int i = 0; nl < lv.length; i++) {
+                float d = (pm + i * (float) quarter) / STRIPE_K;
+                if (d > STRIPE_FAR) {
+                    break;
+                }
+                if (d >= 0.03F) {
+                    lv[nl++] = d;
+                }
+            }
+        } else {
+            for (float l : LEVELS) {
+                lv[nl++] = l * sw;
+            }
+        }
+        float far = lv[nl - 1];
+        int at = 0, cap = eCol.length - 4 * 6 * (nl + 1);
         for (int q = 0; q < quads.length; q += 4) {
             float lo = 1e9F, hi = -1e9F;
             for (int j = 0; j < 4; j++) {
@@ -488,20 +528,20 @@ final class FieldShell {
                 cur = pa;
                 nxt = pb;
             }
-            for (int l = 0; l < LEVELS.length && n >= 3; l++) {
-                float lv = LEVELS[l] * sw;
-                if (hi <= lv) {
+            for (int l = 0; l < nl && n >= 3; l++) {
+                float cut = lv[l];
+                if (hi <= cut) {
                     break;
                 }
-                if (lo < lv) {
-                    at = emit(pc, clip(cur, n, pc, lv, -1), ePos, eCol, at, w);
-                    n = clip(cur, n, nxt, lv, 1);
+                if (lo < cut) {
+                    at = emit(pc, clip(cur, n, pc, cut, -1), ePos, eCol, at, w, stripe, ph, band);
+                    n = clip(cur, n, nxt, cut, 1);
                     float[] t = cur;
                     cur = nxt;
                     nxt = t;
                 }
             }
-            at = emit(cur, n, ePos, eCol, at, w);
+            at = emit(cur, n, ePos, eCol, at, w, stripe, ph, band);
         }
         return at;
     }
