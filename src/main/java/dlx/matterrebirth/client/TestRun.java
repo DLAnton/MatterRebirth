@@ -92,6 +92,14 @@ public final class TestRun {
             shot = name;
             return this;
         }
+
+        /** Шаг, на который нужно смотреть Антону (12.12): полоска прогресса выделяется рамкой и строкой «СМОТРИ: …». */
+        String look;
+
+        Step look(String what) {
+            look = what;
+            return this;
+        }
     }
 
     private static final long STEP_TIMEOUT_MS = 20 * 60 * 1000;
@@ -510,7 +518,8 @@ public final class TestRun {
         BooleanSupplier idle = () -> machine() != null && !machine().isDecaying() && !machine().getPattern().isEmpty();
         for (int v = 0; v < 2; v++) {
             int look = v;
-            String n = v == 0 ? "variant A (all dust the same)" : "variant B (under the skin dimmer, as in the storyboard)", f = v == 0 ? "dustA_" : "dustB_";
+            String n = v == 0 ? "variant A (all dust the same)" : "variant B (under the skin dimmer, as in the storyboard)", f = v == 0 ? "dustA_" : "dustB_",
+                    lk = v == 0 ? "\u043F\u044B\u043B\u044C, \u0432\u0430\u0440\u0438\u0430\u043D\u0442 A (\u0432\u0441\u044F \u043E\u0434\u0438\u043D\u0430\u043A\u043E\u0432\u0430\u044F) \u2014 " : "\u043F\u044B\u043B\u044C, \u0432\u0430\u0440\u0438\u0430\u043D\u0442 B (\u043F\u043E\u0434 \u043A\u043E\u0436\u0435\u0439 \u0442\u0443\u0441\u043A\u043B\u0435\u0435) \u2014 ";
             s.add(new Step(n + ": a ready clone, 1.5 s", idle, () -> {
                 CloneDissolve.dustLook = look;
                 server("poweron");
@@ -520,7 +529,7 @@ public final class TestRun {
                 server("die");
                 server("decayfast");
             }, 6000, () -> RenderDebug.always(machine(), "mrtest dust " + n + ", dead clone: " + (machine() == null ? 0 : machine().getDecayLeft(0)) + " left, dust in air " + dust()))
-                    .shots(f + "dead", 0.5F, 0.75F));
+                    .shots(f + "dead", 0.5F, 0.75F).look(lk + "\u043F\u043E\u0433\u0438\u0431\u0448\u0438\u0439"));
             s.add(new Step(n + ": the dead clone is gone", () -> machine() != null && !machine().isDecaying(), none, 1000, none));
             s.add(new Step(n + ": muscles from 40%, growing 2 s", idle, () -> {
                 server("poweron");
@@ -528,7 +537,7 @@ public final class TestRun {
             }, 2000, none));
             s.add(new Step(n + ": body MID-GROWTH under the trash, 4 s", () -> true, () -> server("trash"), 4000,
                     () -> RenderDebug.always(machine(), "mrtest dust " + n + ", mid-growth: " + (machine() == null ? 0 : machine().getDecayLeft(0)) + " left, dust in air " + dust()))
-                    .shots(f + "growth", 0.57F, 0.85F));
+                    .shots(f + "growth", 0.57F, 0.85F).look(lk + "\u0442\u0435\u043B\u043E \u043F\u043E\u0441\u0440\u0435\u0434\u0438 \u0440\u043E\u0441\u0442\u0430"));
             s.add(new Step(n + ": the body is gone", () -> machine() != null && !machine().isDecaying(), none, 1000, () -> server("pattern")));
             s.add(new Step(n + ": a ready clone, 1.5 s", idle, () -> {
                 server("poweron");
@@ -536,7 +545,7 @@ public final class TestRun {
             }, 1500, none));
             s.add(new Step(n + ": READY clone under the trash, 5 s", () -> true, () -> server("trash"), 5000,
                     () -> RenderDebug.always(machine(), "mrtest dust " + n + ", ready clone: " + (machine() == null ? 0 : machine().getDecayLeft(0)) + " left, dust in air " + dust()))
-                    .shots(f + "ready", 0.6F, 0.9F));
+                    .shots(f + "ready", 0.6F, 0.9F).look(lk + "\u0433\u043E\u0442\u043E\u0432\u044B\u0439 \u043A\u043B\u043E\u043D"));
             s.add(new Step(n + ": the ready clone is gone", () -> machine() != null && !machine().isDecaying(), none, 1000, () -> {
                 server("pattern");
                 CloneDissolve.dustLook = 0;
@@ -1079,6 +1088,16 @@ public final class TestRun {
         // правый нижний угол (Антон 12.12: «все прогрессбары тестов пусть будут там»)
         int w = Math.max(182, font.getStringWidth(head) + 2);
         int x = event.getResolution().getScaledWidth() - w - 8, y = event.getResolution().getScaledHeight() - 28 - 6;
+        String look = index < steps.size() && holding ? steps.get(index).look : null;
+        if (look != null) { // нужен взгляд человека: жёлтая мигающая рамка и строка над полоской
+            String line = "\u0421\u041C\u041E\u0422\u0420\u0418: " + look;
+            w = Math.max(w, font.getStringWidth(line) + 2);
+            x = event.getResolution().getScaledWidth() - w - 8;
+            boolean lit = System.currentTimeMillis() / 400 % 2 == 0;
+            Gui.drawRect(x - 5, y - 16, x + w + 5, y + 30, lit ? 0xFFFFD21E : 0xFFB08A00);
+            Gui.drawRect(x - 3, y - 14, x + w + 3, y - 2, 0xE0000000);
+            font.drawStringWithShadow(line, x + (w - font.getStringWidth(line)) / 2F, y - 12, 0xFFD21E);
+        }
         Gui.drawRect(x - 3, y - 2, x + w + 3, y + 28, 0x90000000);
         font.drawStringWithShadow(head, x + (w - font.getStringWidth(head)) / 2F, y, 0xFFFFFF);
         Gui.drawRect(x, y + 11, x + w, y + 16, 0xFF404040);
