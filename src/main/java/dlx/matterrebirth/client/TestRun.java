@@ -734,7 +734,7 @@ public final class TestRun {
         s.add(new Step("field (" + mode + "): power on, muscles from 40%, the holding field forms, 3 s", () -> true, () -> {
             MRConfig.PERFORMANCE.hologram = true;
             MRConfig.PERFORMANCE.fieldVolume = true;
-            MRConfig.PERFORMANCE.fieldRipple = true;
+            MRConfig.PERFORMANCE.fieldRipple = false;
             server("poweron");
             server("grow4");
             HoldField.debugForm(machine());
@@ -758,6 +758,17 @@ public final class TestRun {
             expect(HoldField.dbgFrames > 0, "holding field was not drawn while holding (" + mode + "; setting on, player near)");
             expect("holding".equals(HoldField.debugState(machine())), "holding field left the holding state (" + mode + "): " + HoldField.debugState(machine()));
         }).shots("field_hold" + tag, 0.5F, 0.75F));
+        s.add(new Step("field (" + mode + "): ripples on, measuring 2 s", () -> true, () -> {
+            MRConfig.PERFORMANCE.fieldRipple = true;
+            HoldField.dbgReset();
+        }, 2000, () -> {
+            int n = Math.max(1, HoldField.dbgFrames);
+            RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest field ripples (%s): field %.3f ms per frame with ripples, of them ripples %.3f ms (%d hits, %d vertices in rings per frame), "
+                    + "worst %.2f ms over %d frames", mode, HoldField.dbgSumNs / 1e6 / n, HoldField.dbgRippleNs / 1e6 / n, HoldField.dbgHitSum / n, HoldField.dbgRipVerts / n,
+                    HoldField.dbgWorstNs / 1e6, HoldField.dbgFrames));
+            expect(HoldField.dbgHitSum > 0, "no ripple hits on the holding field while the beams print (" + mode + ")");
+            MRConfig.PERFORMANCE.fieldRipple = false;
+        }).shots("field_ripple" + tag, 0.5F, 0.9F));
         s.add(new Step("field (" + mode + "): power off, the field collapses with a torn front, 1.6 s", () -> true, () -> {
             HoldField.dbgReset();
             HoldField.dbgGpuOn = true;

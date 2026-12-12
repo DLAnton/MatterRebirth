@@ -82,7 +82,7 @@ final class HoldField {
                 }
             }
             int np = CloneDissolve.fieldHits(te, PART);
-            for (int i = 0; i < np && n < MAX_HITS; i++) {
+            for (int i = 0; i < np && n < MAX_HITS && n - beams < MAX_HITS - MAX_BEAM_HITS; i++) {
                 int o = n++ * FieldShell.HIT;
                 h[o] = PART[i * 3];
                 h[o + 1] = PART[i * 3 + 1];
