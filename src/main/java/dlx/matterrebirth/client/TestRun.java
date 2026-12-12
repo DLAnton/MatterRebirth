@@ -15,6 +15,7 @@ import net.minecraft.command.ICommandSender;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraft.util.ScreenShotHelper;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.RayTraceResult;
 import net.minecraft.util.text.TextComponentString;
@@ -25,6 +26,9 @@ import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
@@ -68,6 +72,14 @@ public final class TestRun {
 
         Step mid(Runnable r) {
             mid = r;
+            return this;
+        }
+
+        /** Снимок экрана в конце шага (после проверок): имя файла без номера и расширения. */
+        String shot;
+
+        Step shot(String name) {
+            shot = name;
             return this;
         }
     }
@@ -214,6 +226,7 @@ public final class TestRun {
         builtStart = CloneDissolve.dbgBuilt;
         MRConfig.DEBUG.debugLog = true;
         MRConfig.DEBUG.debugReplicatorSpeed = speed;
+        shotNo = 0;
         steps = dissolve ? planDissolve() : plan();
         index = 0;
         holding = false;
@@ -399,6 +412,31 @@ public final class TestRun {
         return te == null ? 0 : CloneDissolve.debugSpawned(te);
     }
 
+    private static int shotNo;
+
+    /**
+     * Снимок всего экрана в screenshots/mrtest (Антон 05.12 и 12.12: визуал Claude смотрит по снимкам прогона; у
+     * /mrtest dissolve их не было — свечение частиц роста 12.12 заметил Антон, а не журнал). Игра стоит, пока пишется
+     * файл, поэтому снимки — только в конце шагов, после проверок времени.
+     */
+    private static void shot(String name) {
+        Minecraft mc = Minecraft.getMinecraft();
+        long t0 = System.nanoTime();
+        try {
+            File dir = new File(new File(mc.gameDir, "screenshots"), "mrtest");
+            dir.mkdirs();
+            File f = new File(dir, String.format("%02d_%s.png", ++shotNo, name));
+            BufferedImage img = ScreenShotHelper.createScreenshot(mc.displayWidth, mc.displayHeight, mc.getFramebuffer());
+            ImageIO.write(img, "png", f);
+            TileReplicator te = machine();
+            RenderDebug.always(te, "mrtest shot " + f.getName() + " (" + img.getWidth() + "x" + img.getHeight() + ", "
+                    + (System.nanoTime() - t0) / 1_000_000L + " ms): dust in air " + dust() + ", matter particles in air "
+                    + (te == null ? 0 : CloneDissolve.debugSeeds(te)) + ", folder " + dir);
+        } catch (Exception e) {
+            RenderDebug.always(machine(), "mrtest shot " + name + " failed: " + e);
+        }
+    }
+
     /** 5н-4: итоги частиц роста машины (вылетело, встало на место, напечатано до прилёта, внутри напечатанного, без пути). */
     private static int[] grow() {
         TileReplicator te = machine();
@@ -430,7 +468,7 @@ public final class TestRun {
                         + ", printed before arrival " + g[2] + ", inside printed " + g[3] + ", no way in " + g[4]);
                 expect(te != null && te.getStage() == stage, "clone is not at stage " + stage + ": stage " + (te == null ? -1 : te.getStage()));
                 expect(g[0] > growMark, "no matter particle flew in during growth of stage " + stage);
-            }));
+            }).shot("stage" + n + "_growth"));
             s.add(new Step("dissolve: power off, stage " + n + " rollback 5 s", () -> true, () -> {
                 stageMark = stageSpawned();
                 server("poweroff");
@@ -442,7 +480,7 @@ public final class TestRun {
                 expect(light(BlockReplicator.Light.ROLLBACK), "no rollback of stage " + stage + " 5 s after power off");
                 expect(te == null || CloneDissolve.debugSeeds(te) == 0, "matter particles of growth still in air during rollback of stage " + stage);
                 expect(made > 0, "no voxel broke off during rollback of stage " + stage);
-            }));
+            }).shot("stage" + n + "_rollback"));
         }
         // 5н-4: кожа растёт тем же рельефом вокселей, что уходит при откате, частицы материи встают на места вокселей
         s.add(new Step("dissolve: clone at skin 85%, growing 3 s", () -> true, () -> {
@@ -457,13 +495,13 @@ public final class TestRun {
             expect(te != null && te.getStage() == TileReplicator.STAGES - 1, "clone is not at the skin stage: stage " + (te == null ? -1 : te.getStage()));
             expect(drawn(1500), "growing skin is not drawn with voxels (setting on, player near)");
             expect(g[0] > growMark, "no matter particle flew in during skin growth");
-        }));
+        }).shot("skin_growth"));
         s.add(new Step("dissolve: power off, skin rollback 6 s", () -> true, () -> server("poweroff"), 6000, () -> {
             expect(light(BlockReplicator.Light.ROLLBACK), "no rollback 6 s after power off, light " + (machine() == null ? null : machine().getLookLight()));
             expect(drawn(1500), "skin rollback is not drawn with voxels (setting on, player near)");
             expect(spawned() > 0, "no voxel broke off during skin rollback");
             clockCheck("rollback");
-        }).mid(TestRun::clockMark));
+        }).mid(TestRun::clockMark).shot("skin_rollback"));
         s.add(new Step("dissolve: game paused (Esc) 3 s during rollback", () -> true, () -> mc.displayGuiScreen(new GuiIngameMenu()), 3000,
                 () -> {
                     TileReplicator te = machine();
@@ -511,7 +549,7 @@ public final class TestRun {
         s.add(new Step("dissolve: clone dies, decay starts", () -> true, () -> {
             server("die");
             decaySpawn0 = -1;
-        }, 2000, () -> expect(machine() != null && machine().isDecaying(), "decay did not start after the clone died")));
+        }, 2000, () -> expect(machine() != null && machine().isDecaying(), "decay did not start after the clone died")).shot("decay"));
         s.add(new Step("dissolve: decay to the end, dust drains 4 s", () -> machine() != null && !machine().isDecaying(), none, 4000, () -> {
             int made = spawned() - Math.max(0, decaySpawn0);
             expect(decayTicks == 0 || decayDrawn >= decayTicks * 8 / 10,
@@ -665,6 +703,9 @@ public final class TestRun {
             if (fail != null) {
                 finish("FAILED at step " + (index + 1) + " (" + st.name + "): " + fail);
                 return;
+            }
+            if (st.shot != null) {
+                shot(st.shot);
             }
             RenderDebug.always(machine(), "mrtest step " + (index + 1) + "/" + steps.size() + " end: " + st.name);
             holding = false;

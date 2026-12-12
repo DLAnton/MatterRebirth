@@ -587,6 +587,9 @@ public final class CloneDissolve {
         boolean grSeen;
         /** Сетка кожи, которая в этом кадре рисовалась растущей (drawBody), — источник частиц роста кожи; stageGrow забирает. */
         Mesh grMesh;
+        /** Камера в модели машины (view) и счётчик кадров до следующего чтения. */
+        final float[] cam = new float[3];
+        int camAge;
         /** Для /mrtest: вылетело, встало на место до печати, напечатано раньше прилёта, кадров-частиц внутри напечатанного, без пути. */
         int grSpawned, grArrived, grLate, grInside, grNoPath;
     }
@@ -919,11 +922,11 @@ public final class CloneDissolve {
         BufferBuilder buf = tess.getBuffer();
         boolean seeds = !s.seeds.isEmpty();
         if (seeds) { // 5н-4: частицы роста — плотные кубики, до пыли и ореолов
-            view();
+            view(s);
             GlStateManager.disableBlend();
             GlStateManager.color(1, 1, 1, 1);
             buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
-            drawSeeds(s, buf, dt, feet, now, VIEW_CAM);
+            drawSeeds(s, buf, dt, feet, now, s.cam);
             tess.draw();
         }
         GlStateManager.enableBlend();
@@ -956,9 +959,6 @@ public final class CloneDissolve {
                 cubeColor(buf, o[0], o[1], o[2], size / 2, cr, cg, cb);
             }
         }
-        if (seeds) {
-            seedHalos(s, buf, VIEW_RT, VIEW_UP);
-        }
         tess.draw();
         GlStateManager.depthMask(true);
         GlStateManager.disableBlend();
@@ -974,19 +974,23 @@ public final class CloneDissolve {
     }
 
     private static final FloatBuffer VIEW_FB = BufferUtils.createFloatBuffer(16);
-    private static final float[] VIEW_M = new float[16], VIEW_CAM = new float[3], VIEW_RT = new float[3], VIEW_UP = new float[3];
+    private static final float[] VIEW_M = new float[16];
 
-    /** Камера и оси экрана в координатах модели машины — из текущей матрицы вида (для граней кубиков и ореолов). */
-    private static void view() {
+    /**
+     * Камера в координатах модели машины — из текущей матрицы вида (какие три грани кубика частицы рисовать). Матрицу
+     * читает раз в 15 кадров: чтение из OpenGL может ждать видеокарту, а камера за это время грани не сменит.
+     */
+    private static void view(State s) {
+        if (s.camAge++ % 15 != 0) {
+            return;
+        }
         VIEW_FB.clear();
         GlStateManager.getFloat(GL11.GL_MODELVIEW_MATRIX, VIEW_FB);
         VIEW_FB.get(VIEW_M);
         float[] m = VIEW_M;
-        float s2 = Math.max(1e-9F, m[0] * m[0] + m[1] * m[1] + m[2] * m[2]), sc = (float) Math.sqrt(s2);
+        float s2 = Math.max(1e-9F, m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
         for (int j = 0; j < 3; j++) {
-            VIEW_CAM[j] = -(m[j * 4] * m[12] + m[j * 4 + 1] * m[13] + m[j * 4 + 2] * m[14]) / s2;
-            VIEW_RT[j] = m[j * 4] / sc;
-            VIEW_UP[j] = m[j * 4 + 1] / sc;
+            s.cam[j] = -(m[j * 4] * m[12] + m[j * 4 + 1] * m[13] + m[j * 4 + 2] * m[14]) / s2;
         }
     }
 
@@ -1585,7 +1589,7 @@ public final class CloneDissolve {
                     // не успевает долететь за жизнь — быстрее, с пределом
                     float tl = LIFE - 0.5F, reach = (d.down ? 1.6F * tl + 1.8F * tl * tl : 2 * tl + 2.4F * tl * tl) / S;
                     d.q = clamp(steps * CELL / reach, 1, 3);
-                    if (made < MAX_SEED_SPAWN) { // полёт как в раскадровке (не больше стольких за кадр; остальные — по клеткам)
+                    if (made < MAX_SEED_SPAWN && System.nanoTime() - t0 < SPAWN_NS) { // полёт как в раскадровке (в пределах времени кадра; остальные — по клеткам)
                         float hl = (float) Math.sqrt(d.px * d.px + d.pz * d.pz);
                         d.pts = flyPath(fl, d.px, d.py, d.pz, hl > 1e-3F ? d.px / hl : 0, 0, hl > 1e-3F ? d.pz / hl : 1, top, d.down, d.r[0]);
                     }
@@ -1744,14 +1748,14 @@ public final class CloneDissolve {
         float tf = GRID_TF;
         /** Размер вокселя, пиксели машины; до какого времени до прилёта видна (кадр). */
         float sz = S * CELL;
-        /** Для ореола (второй проход отрисовки): место в модели машины и яркость. */
-        float hx, hy, hz, hk;
         /** Кожа: место вокселя на поверхности (последний отрезок пути — от центра последней клетки к нему), длина отрезка в клетках. */
         float[] end;
         float endLen;
     }
 
     private static final float WAIT = 0.3F;
+    /** Сколько времени кадра можно потратить на пути новых частиц (расчёт пути раскадровки — до 0,2 мс), нс. */
+    private static final long SPAWN_NS = 1_500_000;
     /** Цвет UU-материи #C05CD8. */
     private static final float UU_R = 192 / 255F, UU_G = 92 / 255F, UU_B = 216 / 255F;
     private static final float[] UU = {UU_R, UU_G, UU_B};
@@ -1762,9 +1766,8 @@ public final class CloneDissolve {
     private static final float GRID_TF = 2.2F;
     /** Предел скорости расчёта пути, пиксели машины в секунду (раскадровка VMAXP). */
     private static final float FLY_VMAX = 16;
-    /** Цвета раскадровки: UU у места (UUH — на 55 % к белому), ореол (UUC — на 15 %). */
-    private static final float[] UUH = {UU_R + (1 - UU_R) * 0.55F, UU_G + (1 - UU_G) * 0.55F, UU_B + (1 - UU_B) * 0.55F},
-            UUC = {UU_R + (1 - UU_R) * 0.15F, UU_G + (1 - UU_G) * 0.15F, UU_B + (1 - UU_B) * 0.15F};
+    /** Цвет раскадровки: UU у места (UUH — на 55 % к белому). */
+    private static final float[] UUH = {UU_R + (1 - UU_R) * 0.55F, UU_G + (1 - UU_G) * 0.55F, UU_B + (1 - UU_B) * 0.55F};
     private static final int MAX_SEEDS = 3000, MAX_SEED_SPAWN = 30;
     /** Не дальше скольких ключей вперёд готовить частицы (при ускорении машины). */
     private static final float MAX_LEAD = 96;
@@ -1839,7 +1842,7 @@ public final class CloneDissolve {
             for (int k = Math.max(0, s.grKey + 1); k <= k1 && made < MAX_SEED_SPAWN; k++) {
                 int[] arr = skin == null ? fl.byKey[k] : null;
                 int n = s.grCount[k], len = skin == null ? arr.length : skin.keyStart[k + 1] - skin.keyStart[k];
-                while (n < len && made < MAX_SEED_SPAWN && s.seeds.size() < MAX_SEEDS) {
+                while (n < len && made < MAX_SEED_SPAWN && s.seeds.size() < MAX_SEEDS && System.nanoTime() - t0 < SPAWN_NS) {
                     int c = skin == null ? arr[n] : skin.order[skin.keyStart[k] + n];
                     float li = lead * (1 - 0.4F * (skin == null ? cellHash(c) : hash3(c, 5, 11)));
                     if (k - front > li) {
@@ -2146,10 +2149,12 @@ public final class CloneDissolve {
                 return null;
             }
             float dx = x - (F_X0 + (ci + 0.5F) * CELL), dy = y - (F_Y0 + (cj + 0.5F) * CELL), dz = z - (F_Z0 + (ck + 0.5F) * CELL);
-            sd.end = new float[]{x, y, z};
-            sd.endLen = (float) Math.sqrt(dx * dx + dy * dy + dz * dz) / CELL;
             sd.sz = S * m.sz[i];
-            sd.pts = fl.open(x, y, z, key - 1) ? flyPath(fl, x, y, z, m.nx[i], m.ny[i], m.nz[i], key - 1, sd.down, sd.r) : null;
+            if (fl.open(x, y, z, key - 1)) {
+                sd.end = new float[]{x, y, z};
+                sd.endLen = (float) Math.sqrt(dx * dx + dy * dy + dz * dz) / CELL;
+            } // иначе место над вокселем занято (прогон 12.12: 820 кадров-частиц «внутри напечатанного»): ждёт в свободной клетке рядом
+            sd.pts = sd.end != null ? flyPath(fl, x, y, z, m.nx[i], m.ny[i], m.nz[i], key - 1, sd.down, sd.r) : null;
             sd.tf = sd.pts != null ? (sd.pts.length / 3 - 1) * PSTEP : GRID_TF;
             place(sd, 1, key - 1);
             return sd;
@@ -2249,13 +2254,13 @@ public final class CloneDissolve {
      * Шаг и отрисовка частиц роста, вид — как в раскадровке (raspad.js drawDust, рост): плотные кубики (без сложения),
      * далеко от места — мелкие, цвета UU, к месту растут и светлеют; с 0,2 с до прилёта и раньше частица — четыре
      * крошки, которые сходятся в один воксель; на месте мерцает, ждёт луча. cam — камера в модели машины (у кубика
-     * рисуются три грани, обращённые к ней). Ореолы — вторым проходом (seedHalos).
+     * рисуются три грани, обращённые к ней). Ореола раскадровки нет: в игре частицы с ним «заметно светились», Антон
+     * 12.12 — «неуместно».
      */
     private static void drawSeeds(State s, BufferBuilder buf, float dt, float feet, long now, float[] cam) {
         float t = (now % 100_000_000_000L) / 1e9F;
         for (int i = s.seeds.size() - 1; i >= 0; i--) {
             Seed sd = s.seeds.get(i);
-            sd.hk = 0;
             if (s.grKey >= sd.key) { // воксель напечатан
                 if (sd.u >= 1) {
                     s.grArrived++;
@@ -2299,7 +2304,7 @@ public final class CloneDissolve {
             }
             float x = CloneRenderer.CENTER_X - S * sd.px, y = feet + S * sd.py, z = CloneRenderer.CENTER_Z - S * sd.pz;
             int kids = ag > 0.2F ? 4 : 1;
-            float pw = (float) Math.pow(fade, 0.7), w0 = 0;
+            float pw = (float) Math.pow(fade, 0.7);
             for (int ch = 0; ch < kids; ch++) {
                 float ox = x, oy = y, oz = z;
                 if (ch > 0) { // крошка — не дальше препятствия: занято — остаётся у частицы
@@ -2314,50 +2319,11 @@ public final class CloneDissolve {
                 // у стенок и под потолком гаснет
                 float w = Math.min(1, Math.min(Math.min((ox - CH_X0) / 1.2F, (CH_X1 - ox) / 1.2F), Math.min((oz - CH_Z0) / 1.2F, (CH_Z1 - oz) / 1.2F)));
                 w = Math.max(0, Math.min(w, Math.min((CH_Y1 - oy) / 1.6F, (oy - CH_Y0 + 0.2F) / 1.1F)));
-                if (ch == 0) {
-                    w0 = w;
-                }
                 float size = sd.sz * (kids > 1 ? 0.55F : 1) * pw * w;
                 if (size < 0.02F) {
                     continue;
                 }
                 cube3(buf, ox, oy, oz, size / 2, cr, cg, cb, cam);
-            }
-            sd.hx = x;
-            sd.hy = y;
-            sd.hz = z;
-            sd.hk = smooth((sd.tf - ag) / 0.4F) * fade * w0 * 0.22F;
-        }
-    }
-
-    private static final float HALO_R = 1.1F;
-    private static final int HALO_N = 6;
-    private static final float[] HALO_C = new float[HALO_N + 1], HALO_S = new float[HALO_N + 1];
-
-    static {
-        for (int i = 0; i <= HALO_N; i++) {
-            HALO_C[i] = (float) Math.cos(Math.PI * 2 * i / HALO_N) * HALO_R;
-            HALO_S[i] = (float) Math.sin(Math.PI * 2 * i / HALO_N) * HALO_R;
-        }
-    }
-
-    /** Ореолы частиц роста (в буфер пыли, сложением): пятно к камере, от цвета UU в середине к нулю на краю. rt, up — оси экрана в модели машины. */
-    private static void seedHalos(State s, BufferBuilder buf, float[] rt, float[] up) {
-        for (Seed sd : s.seeds) {
-            float k = sd.hk;
-            if (k < 0.01F) {
-                continue;
-            }
-            float r = UUC[0] * k, g = UUC[1] * k, b = UUC[2] * k;
-            for (int i = 0; i < HALO_N; i++) {
-                float ax = sd.hx + rt[0] * HALO_C[i] + up[0] * HALO_S[i], ay = sd.hy + rt[1] * HALO_C[i] + up[1] * HALO_S[i],
-                        az = sd.hz + rt[2] * HALO_C[i] + up[2] * HALO_S[i];
-                float bx = sd.hx + rt[0] * HALO_C[i + 1] + up[0] * HALO_S[i + 1], by = sd.hy + rt[1] * HALO_C[i + 1] + up[1] * HALO_S[i + 1],
-                        bz = sd.hz + rt[2] * HALO_C[i + 1] + up[2] * HALO_S[i + 1];
-                buf.pos(sd.hx, sd.hy, sd.hz).color(r, g, b, 1F).endVertex();
-                buf.pos(sd.hx, sd.hy, sd.hz).color(r, g, b, 1F).endVertex();
-                buf.pos(ax, ay, az).color(0F, 0F, 0F, 1F).endVertex();
-                buf.pos(bx, by, bz).color(0F, 0F, 0F, 1F).endVertex();
             }
         }
     }
