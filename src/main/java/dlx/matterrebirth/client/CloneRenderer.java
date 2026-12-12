@@ -2420,7 +2420,7 @@ final class CloneRenderer {
             }
             // перед фронтом волны воксели горят переливом на месте (сложением поверх своих граней), потом отрываются:
             // окно свечения — путь фронта за время горения (как в раскадровке: 0,12 с под деструктором, GLOW_T сам)
-            double perSec = te.getDecayRate() * 20 * Math.max(1, dlx.matterrebirth.MRConfig.DEBUG.debugReplicatorSpeed) / Math.max(1e-6, te.getDecayFrom());
+            double perSec = te.getDecayRate() * 20 * Math.max(1, dlx.matterrebirth.init.MRConfig.DEBUG.debugReplicatorSpeed) / Math.max(1e-6, te.getDecayFrom());
             float qe = Math.min(1, q + (float) (perSec * (te.isDestroying() ? 0.12F : CloneDissolve.GLOW_T)));
             int ge = RevealMesh.key(qe);
             float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
