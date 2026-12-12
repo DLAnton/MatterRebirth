@@ -120,7 +120,7 @@ public final class TestRun {
     private static final long RELOAD_WAIT_MS = 30 * 1000;
     private static boolean holding, midDone;
     /** /mrtest dissolve: режим, причина провала из проверки шага, замеры. */
-    private static boolean dissolve, wasDissolve;
+    private static boolean dissolve, wasDissolve, destrOnly;
     /** /mrtest dissolve (5н-1+): сколько сеток было готово к началу прогона; предел худшего кадра распада, нс. */
     private static int builtStart, stageMark;
     private static final long WORST_FRAME_NS = 8_000_000;
@@ -166,7 +166,7 @@ public final class TestRun {
 
         @Override
         public String getUsage(ICommandSender sender) {
-            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest stop";
+            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest destr [speed 1-16] | /mrtest stop";
         }
 
         @Override
@@ -187,7 +187,8 @@ public final class TestRun {
             }
             int speed = 4;
             int a0 = 0;
-            dissolve = args.length > 0 && "dissolve".equals(args[0]);
+            destrOnly = args.length > 0 && "destr".equals(args[0]);
+            dissolve = destrOnly || args.length > 0 && "dissolve".equals(args[0]);
             if (dissolve) {
                 a0 = 1;
             }
@@ -262,7 +263,7 @@ public final class TestRun {
         MRConfig.DEBUG.debugReplicatorSpeed = runSpeed = speed;
         shotNo = 0;
         shotRun = new java.text.SimpleDateFormat("yyyy-MM-dd_HH.mm.ss").format(new java.util.Date());
-        steps = dissolve ? planDissolve() : plan();
+        steps = destrOnly ? planDestr() : dissolve ? planDissolve() : plan();
         index = 0;
         holding = false;
         waitStart = runStart = lastMove = System.currentTimeMillis();
@@ -505,6 +506,40 @@ public final class TestRun {
     private static int growMark;
 
     /** 5н-1: откат кожи и распад погибшего вокселями (раскадровка «Распад клона»). */
+    /**
+     * /mrtest destr (ВРЕМЕННО, Антон 12.12: «Мне нужен временный тест, чтобы я записал»): поле-деструктор подряд на погибшем,
+     * теле посреди роста и готовом клоне; без снимков — запись экрана идёт без рывков.
+     */
+    private static List<Step> planDestr() {
+        List<Step> s = new ArrayList<>();
+        Runnable none = () -> {
+        };
+        BooleanSupplier idle = () -> machine() != null && !machine().isDecaying() && !machine().getPattern().isEmpty();
+        BooleanSupplier gone = () -> machine() != null && !machine().isDecaying();
+        s.add(new Step("destr: a ready clone, 1.5 s", idle, () -> {
+            server("poweron");
+            server("ready");
+        }, 1500, none));
+        s.add(new Step("destr: DEAD clone under the destructor", () -> true, () -> {
+            server("die");
+            server("decayfast");
+        }, 3000, none).look("\u0434\u0435\u0441\u0442\u0440\u0443\u043A\u0442\u043E\u0440 \u2014 \u043F\u043E\u0433\u0438\u0431\u0448\u0438\u0439"));
+        s.add(new Step("destr: the dead clone is gone", gone, none, 1500, none).look("\u0434\u0435\u0441\u0442\u0440\u0443\u043A\u0442\u043E\u0440 \u2014 \u043F\u043E\u0433\u0438\u0431\u0448\u0438\u0439, \u0434\u043E \u043A\u043E\u043D\u0446\u0430"));
+        s.add(new Step("destr: muscles from 40%, growing 2 s", idle, () -> {
+            server("poweron");
+            server("grow4");
+        }, 2000, none));
+        s.add(new Step("destr: body MID-GROWTH under the trash", () -> true, () -> server("trash"), 3000, none).look("\u0434\u0435\u0441\u0442\u0440\u0443\u043A\u0442\u043E\u0440 \u2014 \u0442\u0435\u043B\u043E \u043F\u043E\u0441\u0440\u0435\u0434\u0438 \u0440\u043E\u0441\u0442\u0430"));
+        s.add(new Step("destr: the body is gone", gone, none, 1500, () -> server("pattern")).look("\u0434\u0435\u0441\u0442\u0440\u0443\u043A\u0442\u043E\u0440 \u2014 \u0442\u0435\u043B\u043E \u043F\u043E\u0441\u0440\u0435\u0434\u0438 \u0440\u043E\u0441\u0442\u0430, \u0434\u043E \u043A\u043E\u043D\u0446\u0430"));
+        s.add(new Step("destr: a ready clone, 1.5 s", idle, () -> {
+            server("poweron");
+            server("ready");
+        }, 1500, none));
+        s.add(new Step("destr: READY clone under the trash", () -> true, () -> server("trash"), 3000, none).look("\u0434\u0435\u0441\u0442\u0440\u0443\u043A\u0442\u043E\u0440 \u2014 \u0433\u043E\u0442\u043E\u0432\u044B\u0439 \u043A\u043B\u043E\u043D"));
+        s.add(new Step("destr: the ready clone is gone", gone, none, 1500, () -> server("pattern")).look("\u0434\u0435\u0441\u0442\u0440\u0443\u043A\u0442\u043E\u0440 \u2014 \u0433\u043E\u0442\u043E\u0432\u044B\u0439 \u043A\u043B\u043E\u043D, \u0434\u043E \u043A\u043E\u043D\u0446\u0430"));
+        return s;
+    }
+
     private static List<Step> planDissolve() {
         List<Step> s = new ArrayList<>();
         Minecraft mc = Minecraft.getMinecraft();
@@ -1039,7 +1074,7 @@ public final class TestRun {
         // правый нижний угол (Антон 12.12: «все прогрессбары тестов пусть будут там»)
         int w = Math.max(182, font.getStringWidth(head) + 2);
         int x = event.getResolution().getScaledWidth() - w - 8, y = event.getResolution().getScaledHeight() - 28 - 6;
-        String look = index < steps.size() && holding ? steps.get(index).look : null;
+        String look = index < steps.size() && (holding || index > 0 && steps.get(index - 1).look != null) ? steps.get(index).look : null;
         if (look != null) { // нужен взгляд человека: жёлтая мигающая рамка и строка над полоской
             String line = "\u0421\u041C\u041E\u0422\u0420\u0418: " + look;
             w = Math.max(w, font.getStringWidth(line) + 2);
