@@ -1370,6 +1370,7 @@ public final class CloneDissolve {
      */
     private static final int[] QV = new int[16 * 64];
     private static int qn;
+    private static boolean qSlow;
     private static final boolean LE = java.nio.ByteOrder.nativeOrder() == java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private static int rgb(float r, float g, float b) {
@@ -1406,10 +1407,23 @@ public final class CloneDissolve {
 
     /** Накопленные грани — в буфер отрисовки (перед каждым tess.draw()). */
     private static void qFlush(BufferBuilder buf) {
-        if (qn > 0) {
-            buf.addVertexData(qn == QV.length ? QV : Arrays.copyOf(QV, qn));
-            qn = 0;
+        if (qn == 0) {
+            return;
         }
+        if (buf.getVertexFormat().getIntegerSize() == 4) {
+            buf.addVertexData(qn == QV.length ? QV : Arrays.copyOf(QV, qn));
+        } else { // формат вершины расширен (шейдеры): пачкой нельзя — по вершине, как раньше
+            if (!qSlow) {
+                qSlow = true;
+                RenderDebug.always(null, "dissolve particles: vertex format is " + buf.getVertexFormat().getIntegerSize() + " ints per vertex, writing vertex by vertex");
+            }
+            for (int i = 0; i < qn; i += 4) {
+                int c = QV[i + 3];
+                buf.pos(Float.intBitsToFloat(QV[i]), Float.intBitsToFloat(QV[i + 1]), Float.intBitsToFloat(QV[i + 2]))
+                        .color(LE ? c & 255 : c >>> 24, LE ? c >> 8 & 255 : c >> 16 & 255, LE ? c >> 16 & 255 : c >> 8 & 255, 255).endVertex();
+            }
+        }
+        qn = 0;
     }
 
     /**
