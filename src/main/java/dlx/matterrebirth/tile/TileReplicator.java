@@ -259,8 +259,17 @@ public class TileReplicator extends TileEntity implements ITickable {
      * 1/4, настройка refundPercent, Антон 06.12).
      */
     private static double refundShare = 0.25;
-    /** Распад погибшего клона сверху вниз, тики (около минуты, Антон 09.11). */
-    public static final int DECAY_TICKS = 1200;
+    /**
+     * Разборка тела (5н-8, Антон 07–08.12): естественный распад без поля — вдвое медленнее роста (при росте 20 мин
+     * целое тело 40 мин), быстрая разборка — в 20 раз быстрее роста (целое тело 60 с). Всё от «Времени роста клона»
+     * без ускорителей.
+     */
+    public static final double NATURAL_DECAY = 0.5, FAST_DECAY = 20;
+
+    /** Доля целого тела, разбираемая за тик. */
+    private static double decayRate(boolean fast) {
+        return (fast ? FAST_DECAY : NATURAL_DECAY) / Math.max(1, getCloneGrowTicks());
+    }
     /** Тревожный сигнал, пока здоровье падает: раз в 3 секунды. */
     private static final int ALARM_INTERVAL = 60;
     /**
@@ -290,8 +299,12 @@ public class TileReplicator extends TileEntity implements ITickable {
     private double paid;
     /** Дробная часть возвращаемой UU, mB (0..1): откат и распад отдают UU в бак целыми mB, остаток копится здесь. */
     private double refundAcc;
-    /** Распад погибшего клона: сколько тиков осталось (0 — не распадается). Клиент между пакетами считает сам. */
-    private int decay;
+    /**
+     * Сколько тела ещё не разобрано, 0..1 от целого (5н-8, общая шкала: рост и разрушение меряются одним временем
+     * роста клона без ускорителей), и скорость разборки за тик — естественный распад или поле-деструктор.
+     */
+    private double decay;
+    private double decayRate;
     /** UU распада, ещё не пришедшая в бак, mB. */
     private double decayUu;
     // считаются каждый тик, не сохраняются
@@ -506,7 +519,7 @@ public class TileReplicator extends TileEntity implements ITickable {
             tickShownGrowth();
             tickHologram();
             if (decay > 0) {
-                decay--; // распад на клиенте идёт сам, пакет приходит только в начале и в конце
+                decay = Math.max(0, decay - decayRate); // распад на клиенте идёт сам, пакет приходит в начале, в конце и при смене скорости
             }
             // тревога отката — на красном пике перелива (Антон 14.11); у распада тревоги нет: клон уже погиб
             if (getLookLight() == BlockReplicator.Light.ROLLBACK && !isDecaying()
@@ -1084,7 +1097,7 @@ public class TileReplicator extends TileEntity implements ITickable {
     /** Состояние машины одной строкой для лога. */
     private String debugDetails() {
         return String.format(Locale.ROOT,
-                "stage %d progress %.1f%% paid %.3f tank %d mB EU %.0f/%.0f reserve %s health %.2f decay %d (%.1f mB) refundAcc %.2f oc %d",
+                "stage %d progress %.1f%% paid %.3f tank %d mB EU %.0f/%.0f reserve %s health %.2f body left %.4f (%.1f mB) refundAcc %.2f oc %d",
                 stage, getStageProgress() * 100, paid, tank.getFluidAmount(), sink.getEnergyStored(), sink.getCapacity(),
                 inventory.getStackInSlot(ReplicatorInventory.RESERVE).isEmpty() ? "none"
                         : String.format(Locale.ROOT, "%.0f", ElectricItem.manager.getCharge(inventory.getStackInSlot(ReplicatorInventory.RESERVE))),
@@ -1227,9 +1240,15 @@ public class TileReplicator extends TileEntity implements ITickable {
             case "poweron":
                 debugNoInput = false;
                 break;
-            case "die": // /mrtest dissolve (5н-1): клон погибает, начинается распад
+            case "die": // /mrtest dissolve (5н-1): клон погибает, начинается распад (скорость — по «растить заново»)
                 if (stage > 0 || progress > 0) {
                     die();
+                }
+                break;
+            case "decayfast": // /mrtest dissolve (5н-8): идущий распад — на быструю разборку
+                if (decay > 0) {
+                    decayRate = decayRate(true);
+                    sync();
                 }
                 break;
             case "end":
@@ -1416,7 +1435,8 @@ public class TileReplicator extends TileEntity implements ITickable {
     }
 
     /**
-     * Гибель клона (5г, Антон 09.11): тело около минуты распадается сверху вниз, 1/4 UU всех шести стадий (по их ценам)
+     * Гибель клона (5г, Антон 09.11; скорость — 5н-8): тело распадается сверху вниз (само — за два времени роста, с
+     * «растить заново» — быстро, за 1/20 времени роста), 1/4 UU всех шести стадий (по их ценам)
      * за это время приходит в бак; шаблон остаётся. Рост стоит на паузе: «Начать рост» прерывает распад (остаток UU
      * приходит сразу) и начинает рост. С «растить заново» рост начинается сам в конце распада; без него «Клон погиб»
      * держится и после распада, пока игрок не начнёт рост, не нажмёт корзину или не сменит шаблон.
@@ -1434,20 +1454,21 @@ public class TileReplicator extends TileEntity implements ITickable {
         health = 0;
         lifeUu = 0;
         healthFalling = false;
-        decay = DECAY_TICKS;
+        decay = 1;
+        decayRate = decayRate(repeat);
         decayUu = grown * refundShare;
         paused = true;
         dead = true;
         status = Status.DEAD;
         sync();
-        debug(String.format(Locale.ROOT, "clone died: decay starts, %.1f mB will return over %d ticks, repeat %s",
-                decayUu, DECAY_TICKS, repeat));
+        debug(String.format(Locale.ROOT, "clone died: decay starts, %.1f mB will return over %d ticks (%s), repeat %s",
+                decayUu, (int) Math.ceil(1 / decayRate), repeat ? "fast, growth restarts after it" : "natural, twice the growth time", repeat));
     }
 
     /** Один тик распада: равная доля оставшейся UU уходит в бак; в конце с «растить заново» рост начинается сам. */
     private void tickDecay() {
-        double part = decayUu / decay;
-        decay--;
+        double step = Math.min(decay, decayRate), part = decayUu * step / decay;
+        decay = decay - step < 1e-9 ? 0 : decay - step;
         decayUu = decay > 0 ? Math.max(0, decayUu - part) : 0;
         returnUu(part);
         if (decay > 0) {
@@ -1465,11 +1486,16 @@ public class TileReplicator extends TileEntity implements ITickable {
     /** Распад прерван (новый рост, корзина, смена шаблона): остаток его UU приходит в бак сразу. */
     private void finishDecay() {
         if (decay > 0 || decayUu > 0) {
-            debug(String.format(Locale.ROOT, "decay interrupted at %d ticks left: rest %.1f mB returned at once", decay, decayUu));
+            debug(String.format(Locale.ROOT, "decay interrupted at %.1f%% of the body left: rest %.1f mB returned at once", decay * 100, decayUu));
             returnUu(decayUu);
             decayUu = 0;
             decay = 0;
         }
+    }
+
+    /** Доля целого тела, разбираемая за тик сейчас (для журнала и /mrtest). */
+    public double getDecayRate() {
+        return decay > 0 ? decayRate : 0;
     }
 
     /** Погибший клон ещё распадается (на клиенте — для отрисовки). */
@@ -1479,7 +1505,7 @@ public class TileReplicator extends TileEntity implements ITickable {
 
     /** Сколько тела ещё не распалось, 0..1 (между тиками — плавно). */
     public float getDecayLeft(float partialTicks) {
-        return decay <= 0 ? 0 : Math.max(0, Math.min(1, (decay - partialTicks) / DECAY_TICKS));
+        return decay <= 0 ? 0 : (float) Math.max(0, Math.min(1, decay - partialTicks * decayRate));
     }
 
     /** Здоровье клона для экрана и компаратора: целое, вверх (0 только у погибшего). */
@@ -2179,6 +2205,11 @@ public class TileReplicator extends TileEntity implements ITickable {
         } else if (id == BUTTON_REPEAT) {
             if (!pattern.isEmpty()) {
                 repeat = !repeat;
+                if (decay > 0) { // «растить заново» посреди распада меняет его скорость
+                    decayRate = decayRate(repeat);
+                    debug(String.format(Locale.ROOT, "repeat %s during decay: %.1f%% of the body left, now %d ticks to the end", repeat, decay * 100,
+                            (int) Math.ceil(decay / decayRate)));
+                }
                 sync();
             }
         }
@@ -2625,7 +2656,9 @@ public class TileReplicator extends TileEntity implements ITickable {
         progress = stage < STAGES ? Math.max(0, Math.min(stageTotal(), tag.getDouble("Progress"))) : 0;
         paid = stage < STAGES ? Math.max(0, Math.min(1, tag.getDouble("Paid"))) : 0;
         refundAcc = Math.max(0, Math.min(1, tag.getDouble("RefundAcc")));
-        decay = Math.max(0, Math.min(DECAY_TICKS, tag.getInteger("Decay")));
+        // до 5н-8 распад был таймером «Decay» в 1200 тиков
+        decay = tag.hasKey("BodyLeft") ? Math.max(0, Math.min(1, tag.getDouble("BodyLeft"))) : Math.max(0, Math.min(1200, tag.getInteger("Decay"))) / 1200.0;
+        decayRate = tag.hasKey("DecayRate") ? Math.max(1e-7, tag.getDouble("DecayRate")) : decayRate(true);
         decayUu = decay > 0 ? Math.max(0, tag.getDouble("DecayUu")) : 0;
         charging = tag.getBoolean("Charging");
         // у готового клона без записи здоровья (мир до 4в) — полное здоровье
@@ -2699,7 +2732,8 @@ public class TileReplicator extends TileEntity implements ITickable {
         tag.setIntArray("StageTimes", times.clone());
         tag.setDouble("Paid", paid);
         tag.setDouble("RefundAcc", refundAcc);
-        tag.setInteger("Decay", decay);
+        tag.setDouble("BodyLeft", decay);
+        tag.setDouble("DecayRate", decayRate);
         tag.setDouble("DecayUu", decayUu);
         tag.setBoolean("Charging", charging);
         tag.setDouble("Health", health);

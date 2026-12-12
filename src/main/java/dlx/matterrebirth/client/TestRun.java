@@ -131,6 +131,8 @@ public final class TestRun {
     private static int runSpeed;
     private static int rollMid;
     private static boolean wasHolo, wasFieldVolume, wasRipple;
+    private static float decayLeft0;
+    private static long decayTick0;
     /** Тест выключил шейдеры и ещё не вернул. */
     private static boolean shadersOff;
     private static boolean registered;
@@ -714,7 +716,28 @@ public final class TestRun {
             server("die");
             decaySpawn0 = -1;
         }, 2000, () -> expect(machine() != null && machine().isDecaying(), "decay did not start after the clone died")).shots("decay", 0.3F, 0.6F));
-        s.add(new Step("dissolve: decay to the end, dust drains 4 s", () -> machine() != null && !machine().isDecaying(), none, 4000, () -> {
+        s.add(new Step("decay: its own speed 2 s (natural: twice the growth time; with repeat: fast)", () -> true, () -> {
+            decayLeft0 = machine() == null ? 0 : machine().getDecayLeft(0);
+            decayTick0 = machine() == null ? 0 : machine().getWorld().getTotalWorldTime();
+        }, 2000, () -> {
+            TileReplicator te = machine();
+            if (te == null) {
+                return;
+            }
+            float left = te.getDecayLeft(0);
+            long ticks = te.getWorld().getTotalWorldTime() - decayTick0;
+            int speed = Math.max(1, MRConfig.DEBUG.debugReplicatorSpeed);
+            double rate = te.getDecayRate(), want = rate * ticks * speed, grow = TileReplicator.getCloneGrowTicks();
+            RenderDebug.always(te, String.format(Locale.ROOT, "mrtest decay speed: body left %.4f -> %.4f over %d ticks at machine speed x%d, %.6f of the body per tick = whole body in %.1f min "
+                    + "(growth %.1f min: natural decay x2 = %.1f min, fast 1/20 = %.1f min)", decayLeft0, left, ticks, speed, rate, rate > 0 ? 1 / rate / 1200 : 0,
+                    grow / 1200, grow / 1200 * 2, grow / 1200 / 20));
+            expect(rate > 0 && Math.abs(decayLeft0 - left - want) <= Math.max(0.002, want * 0.25),
+                    String.format(Locale.ROOT, "decay moved %.4f of the body in %d ticks, the rate says %.4f", decayLeft0 - left, ticks, want));
+            double nat = TileReplicator.NATURAL_DECAY / grow, fast = TileReplicator.FAST_DECAY / grow;
+            expect(Math.abs(rate - nat) < nat * 0.01 || Math.abs(rate - fast) < fast * 0.01, "decay rate is neither natural nor fast: " + rate);
+            server("decayfast"); // дальше тест ждёт конца распада: естественный шёл бы два времени роста
+        }));
+        s.add(new Step("dissolve: fast decay to the end, dust drains 4 s", () -> machine() != null && !machine().isDecaying(), none, 4000, () -> {
             int made = spawned() - Math.max(0, decaySpawn0);
             expect(decayTicks == 0 || decayDrawn >= decayTicks * 8 / 10,
                     "decay drawn with voxels only " + decayDrawn + " of " + decayTicks + " ticks");
