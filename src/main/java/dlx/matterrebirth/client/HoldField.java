@@ -205,6 +205,10 @@ final class HoldField {
     /** Запас вершин на грани у кромки, разрезанные ступенями свечения (FieldShell.bands). */
     private static final int EDGE_VERTS = 200000;
     static int dbgEdgeFrames, dbgEdgeSum;
+    /** Сколько раз кладётся полоса свечения кромки при включённом шейдерпаке. */
+    private static final int SHADER_EDGE_PASSES = 3;
+    private static boolean pack;
+    private static int packTick;
 
     private static final Mesh[] MESH = new Mesh[2];
     @SuppressWarnings("unchecked")
@@ -483,7 +487,15 @@ final class HoldField {
                 m.ecol.position(0);
                 GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 12, m.epos);
                 GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 4, m.ecol);
-                GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.edgeN);
+                // с шейдерпаком сложение идёт до сведения яркости кадра: днём один слой полосы почти не виден (прогон 15),
+                // поэтому полоса кладётся несколько раз; без шейдерпака — один
+                if (packTick-- <= 0) {
+                    packTick = 120;
+                    pack = RenderReplicator.shaderPackInUse();
+                }
+                for (int i = pack ? SHADER_EDGE_PASSES : 1; i > 0; i--) {
+                    GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.edgeN);
+                }
             }
             GlStateManager.glDisableClientState(GL11.GL_COLOR_ARRAY);
             GlStateManager.glDisableClientState(GL11.GL_VERTEX_ARRAY);

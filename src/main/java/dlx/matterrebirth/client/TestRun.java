@@ -737,7 +737,7 @@ public final class TestRun {
             server("grow4");
             HoldField.debugForm(machine());
         }, 3000, () -> expect("holding".equals(HoldField.debugState(machine())), "holding field is not holding 3 s after power on (" + mode + "): " + HoldField.debugState(machine())))
-                .shots("field_form" + tag, 0.1F, 0.2F, 0.3F, 0.42F));
+                .shots("field_form" + tag, 0.14F, 0.26F, 0.38F, 0.5F));
         s.add(new Step("field (" + mode + "): holding, measuring 4 s", () -> true, () -> {
             HoldField.dbgReset();
             HoldField.dbgGpuOn = true;
