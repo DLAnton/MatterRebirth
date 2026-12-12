@@ -165,10 +165,18 @@ final class RenderDebug {
     }
 
     /** Важная строка (итог стадии, калибровка): всегда, мимо ограничения частоты. */
+    /**
+     * Сколько времени заняла сама запись строк журнала (12.12: долгий кадр клона совпадал по тику со строкой журнала —
+     * запись в файл идёт в потоке отрисовки и попадает в замер кадра как работа мода).
+     */
+    static long writeNs;
+
     static void always(TileReplicator te, String text) {
         if (on()) {
             long t = te != null && te.getWorld() != null ? te.getWorld().getTotalWorldTime() : -1;
+            long w0 = System.nanoTime();
             MatterRebirth.LOG.info("[MR-render {}{}] {}", where(te), t >= 0 ? " t" + t : "", text);
+            writeNs += System.nanoTime() - w0;
         }
     }
 
@@ -192,7 +200,9 @@ final class RenderDebug {
             return;
         }
         long t = te != null && te.getWorld() != null ? te.getWorld().getTotalWorldTime() : -1;
+        long w0 = System.nanoTime();
         MatterRebirth.LOG.info("[MR-render {}{}] {}", where(te), t >= 0 ? " t" + t : "", text);
+        writeNs += System.nanoTime() - w0;
     }
 
     private static String where(TileReplicator te) {

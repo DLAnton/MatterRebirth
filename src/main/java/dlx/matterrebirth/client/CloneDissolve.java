@@ -1976,6 +1976,8 @@ public final class CloneDissolve {
     private static final float[] UUH = {UU_R + (1 - UU_R) * 0.55F, UU_G + (1 - UU_G) * 0.55F, UU_B + (1 - UU_B) * 0.55F};
     private static final int MAX_SEEDS = 3000, MAX_SEED_SPAWN = 30;
     /** Сколько частиц роста на всю стадию 0–4 (раскадровка v7: st0g…st4g); доля вокселей кожи с частицей. */
+    /** На сколько ключей назад (до прошлого занятого ключа печати) растягивать вылет частиц одного слоя. */
+    private static final int GAP_MAX = 16;
     private static final int[] GROW_N = {4559, 3166, 1830, 5283, 8149};
     private static final float SKIN_SHARE = 0.45F;
     /** Сколько пылинок отката на всю стадию 0–4 (раскадровка v7: вокселей в st0r…st4r). */
@@ -2055,20 +2057,33 @@ public final class CloneDissolve {
             float share = (skin != null ? SKIN_SHARE : Math.max(0.1F, Math.min(1, GROW_N[st] / (float) Math.max(1, fl.cells))))
                     * MRConfig.PERFORMANCE.matterParticles / 100F;
             float size = S * CELL * Math.min(1.5F, (float) Math.cbrt(1 / Math.min(1, share)));
-            int made = 0, k1 = Math.min(RevealMesh.KEYS - 1, (int) Math.floor(front + lead) + 1);
+            int made = 0, k1 = Math.min(RevealMesh.KEYS - 1, (int) Math.floor(front + lead) + 1 + GAP_MAX);
             for (int k = Math.max(0, s.grKey + 1); k <= k1 && made < MAX_SEED_SPAWN; k++) {
                 int[] arr = skin == null ? fl.byKey[k] : null;
                 int n = s.grCount[k], len = skin == null ? arr.length : skin.keyStart[k + 1] - skin.keyStart[k];
+                if (len == 0) {
+                    continue;
+                }
+                // Ключи печати идут слоями (дерево печати: шаг фронта 1/2 px — занят примерно каждый шестой ключ мышц), и на
+                // обычной скорости машины рой вылетал порцией раз в ~7 с, а между порциями камера стояла пустой (прогон 9,
+                // 12.12). В раскадровке у каждого вокселя своё время: частицы слоя вылетают равномерно за весь промежуток
+                // от прошлого занятого ключа, ранние ждут луча на месте.
+                int gap = 1;
+                while (gap < GAP_MAX && k - gap >= 0 && (skin == null ? fl.byKey[k - gap].length : skin.keyStart[k - gap + 1] - skin.keyStart[k - gap]) == 0) {
+                    gap++;
+                }
                 while (n < len && made < MAX_SEED_SPAWN && s.seeds.size() < MAX_SEEDS && System.nanoTime() - t0 < SPAWN_NS) {
                     int c = skin == null ? arr[n] : skin.order[skin.keyStart[k] + n];
                     float li = lead * (1 - 0.4F * (skin == null ? cellHash(c) : hash3(c, 5, 11)));
-                    if (k - front > li) {
+                    float early = (gap - 1) * (1 - (n + 0.5F) / len); // на сколько ключей раньше своего слоя встаёт на место
+                    if (k - early - front > li) {
                         break;
                     }
                     n++;
                     int cnt = (int) share + (hash3(c, 7, 13) < share - (int) share ? 1 : 0); // остальные клетки несёт соседняя частица
                     for (int q = 0; q < cnt && s.seeds.size() < MAX_SEEDS; q++) {
-                        Seed sd = skin == null ? seed(fl, c, k, li, Math.min(wait, li * 0.5F), true) : skinSeed(fl, skin, c, k, li, Math.min(wait, li * 0.5F));
+                        Seed sd = skin == null ? seed(fl, c, k, li + early, Math.min(wait, li * 0.5F) + early, true)
+                                : skinSeed(fl, skin, c, k, li + early, Math.min(wait, li * 0.5F) + early);
                         if (sd == null) {
                             s.grNoPath++;
                             break;

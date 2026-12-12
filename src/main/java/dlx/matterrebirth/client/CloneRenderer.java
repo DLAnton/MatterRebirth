@@ -401,6 +401,7 @@ final class CloneRenderer {
         PHASES.setLength(0);
         phT = t0;
         long gc0 = RenderDebug.on() ? gcMs() : 0;
+        long wr0 = RenderDebug.writeNs;
         int gcN0 = gcCount;
         body(te, f, growing, te.getDecayLeft(partialTicks));
         long dt = System.nanoTime() - t0;
@@ -408,8 +409,10 @@ final class CloneRenderer {
         if (dt > SLOW_FRAME && RenderDebug.on()) { // измерение, а не догадка: что именно в этом кадре стоило время
             // пауза сборщика мусора попадает в замер как наша работа: рядом — сколько её было за этот кадр (12.12)
             long gc = gcMs() - gc0;
-            RenderDebug.event(te, String.format("slow clone frame %.1f ms at stage %d%s: built this frame [%s]; parts over 0.3 ms [%s]; garbage collector %d ms (%d runs)",
-                    dt / 1e6, st, growing ? " growing" : "", FRAME_BUILT, PHASES, gc, gcCount - gcN0));
+            // always: строку срезал ограничитель частоты (прогон 9: в итоге 2 кадра, в журнале одна строка)
+            RenderDebug.always(te, String.format(java.util.Locale.ROOT, "slow clone frame %.1f ms at stage %d%s: built this frame [%s]; parts over 0.3 ms [%s]; "
+                            + "garbage collector %d ms (%d runs); writing journal lines %.1f ms", dt / 1e6, st, growing ? " growing" : "", FRAME_BUILT, PHASES,
+                    gc, gcCount - gcN0, (RenderDebug.writeNs - wr0) / 1e6));
             dbgSlow++;
         }
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
