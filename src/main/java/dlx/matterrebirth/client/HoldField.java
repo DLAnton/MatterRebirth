@@ -192,20 +192,50 @@ final class HoldField {
         IntBuffer colInts;
         int[] vcol, qcol;
         int quads;
-        /** Грани у кромки формирования/срыва, разрезанные по самой кромке, и её бахрома (на кадр). */
-        ByteBuffer epos, ecol;
-        FloatBuffer eposF;
-        IntBuffer ecolI;
-        float[] sd, ep;
-        int[] ec;
-        int edgeN;
+        /** Расстояние вершины до кромки формирования/срыва и оно же координатой текстуры-профиля (на кадр). */
+        ByteBuffer tex;
+        FloatBuffer texF;
+        float[] sd, qtex;
+        boolean edge;
     }
 
-    /** Запас вершин на разрезанные грани у кромки (у рваного срыва их больше всего). */
-    private static final int EDGE_VERTS = 48000;
-    /** Сила линии по кромке и ширина её бахромы, px машины. */
-    private static final float EDGE_GAIN = 1.6F, EDGE_FEATHER = 0.45F;
-    static int dbgEdgeSum;
+    /**
+     * Кромка поля для каждого пикселя: расстояние до кромки (px машины) идёт координатой в текстуру-профиль шириной
+     * 2·EDGE_RANGE. MASK режет поле по кромке (скрыто / видно), LINE — тонкая линия шириной EDGE_LINE с коротким
+     * спадом EDGE_TAIL. Так край резкий и постоянной ширины при любой сетке; свой шейдер не нужен.
+     */
+    private static final float EDGE_RANGE = 2, EDGE_LINE = 0.07F, EDGE_TAIL = 0.16F, EDGE_GAIN = 1.5F;
+    private static final int EDGE_TEX = 512;
+    private static int maskTex = -1, lineTex = -1;
+    private static final float[] EDGE_RGB = new float[3];
+    static int dbgEdgeFrames;
+
+    private static int profile(boolean line) {
+        java.nio.IntBuffer px = BufferUtils.createIntBuffer(EDGE_TEX);
+        for (int i = 0; i < EDGE_TEX; i++) {
+            float d = ((i + 0.5F) / EDGE_TEX - 0.5F) * 2 * EDGE_RANGE, v;
+            if (d < 0) {
+                v = 0;
+            } else if (!line) {
+                v = 1;
+            } else {
+                v = d < EDGE_LINE ? 1 : 0.55F * (float) Math.exp(-(d - EDGE_LINE) / EDGE_TAIL);
+                if (i == EDGE_TEX - 1) {
+                    v = 0; // дальше края текстуры линии нет
+                }
+            }
+            int b = (int) (v * 255 + 0.5F);
+            px.put(i, b << 24 | b << 16 | b << 8 | b);
+        }
+        int id = GlStateManager.generateTexture();
+        GlStateManager.bindTexture(id);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, org.lwjgl.opengl.GL12.GL_CLAMP_TO_EDGE);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, org.lwjgl.opengl.GL12.GL_CLAMP_TO_EDGE);
+        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, EDGE_TEX, 1, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, px);
+        return id;
+    }
 
     private static final Mesh[] MESH = new Mesh[2];
     @SuppressWarnings("unchecked")
@@ -262,12 +292,10 @@ final class HoldField {
         m.vcol = new int[s.nv];
         m.qcol = new int[m.quads * 4];
         m.sd = new float[s.nv];
-        m.ec = new int[EDGE_VERTS];
-        m.ep = new float[EDGE_VERTS * 3];
-        m.epos = BufferUtils.createByteBuffer(EDGE_VERTS * 12);
-        m.eposF = m.epos.asFloatBuffer();
-        m.ecol = BufferUtils.createByteBuffer(EDGE_VERTS * 4);
-        m.ecolI = m.ecol.asIntBuffer();
+        m.qtex = new float[m.quads * 4 * 2];
+        java.util.Arrays.fill(m.qtex, 0.5F);
+        m.tex = BufferUtils.createByteBuffer(m.quads * 4 * 8);
+        m.texF = m.tex.asFloatBuffer();
         MESH[v] = m;
         RenderDebug.always(null, String.format(java.util.Locale.ROOT, "built holding field shell%s: %d vertices, %d quads, background cpu %.1f ms, "
                 + "path from emitters up to %.2f px", slim ? " slim" : "", s.nv, m.quads, s.cpuNs / 1e6, s.emMax));
@@ -285,7 +313,7 @@ final class HoldField {
 
     static void dbgReset() {
         dbgSumNs = dbgWorstNs = dbgShadeNs = dbgGpuNs = 0;
-        dbgFrames = dbgGpuN = dbgSeenSum = 0;
+        dbgFrames = dbgGpuN = dbgSeenSum = dbgEdgeFrames = 0;
     }
 
     private static void gpuBegin() {
@@ -444,19 +472,26 @@ final class HoldField {
         int[] quads = s.quads, vc = m.vcol, qc = m.qcol;
         if (k.diss >= 0 || k.form >= 0) {
             seen = s.shade(k, camX, camY, camZ, vc, m.sd);
-            m.edgeN = s.cut(m.sd, vc, qc, m.ep, m.ec, FieldShell.edgeColor(k, EDGE_GAIN), EDGE_FEATHER);
-            m.eposF.clear();
-            m.eposF.put(m.ep, 0, m.edgeN * 3);
-            m.ecolI.clear();
-            m.ecolI.put(m.ec, 0, m.edgeN);
+            float[] sd = m.sd, qt = m.qtex;
+            float ku = 0.5F / EDGE_RANGE;
+            for (int i = 0; i < qc.length; i++) {
+                int v = quads[i];
+                float d = sd[v];
+                qc[i] = vc[v];
+                qt[i * 2] = 0.5F + (d > EDGE_RANGE ? EDGE_RANGE : d < -EDGE_RANGE ? -EDGE_RANGE : d) * ku;
+            }
+            m.texF.clear();
+            m.texF.put(qt);
+            m.edge = true;
+            FieldShell.edgeColor(k, EDGE_GAIN, EDGE_RGB);
+            dbgEdgeFrames++;
         } else {
             seen = s.shade(k, camX, camY, camZ, vc);
             for (int i = 0; i < qc.length; i++) {
                 qc[i] = vc[quads[i]];
             }
-            m.edgeN = 0;
+            m.edge = false;
         }
-        dbgEdgeSum += m.edgeN;
         m.colInts.clear();
         m.colInts.put(qc);
         long shadeNs = System.nanoTime() - ts;
@@ -476,13 +511,25 @@ final class HoldField {
             GlStateManager.glEnableClientState(GL11.GL_VERTEX_ARRAY);
             GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 4, m.col);
             GlStateManager.glEnableClientState(GL11.GL_COLOR_ARRAY);
-            GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.quads * 4);
-            if (m.edgeN > 0) {
-                m.epos.position(0);
-                m.ecol.position(0);
-                GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 12, m.epos);
-                GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 4, m.ecol);
-                GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.edgeN);
+            if (m.edge) {
+                if (maskTex < 0) {
+                    maskTex = profile(false);
+                    lineTex = profile(true);
+                }
+                m.tex.position(0);
+                GlStateManager.enableTexture2D();
+                GlStateManager.bindTexture(maskTex);
+                GlStateManager.glTexCoordPointer(2, GL11.GL_FLOAT, 8, m.tex);
+                GlStateManager.glEnableClientState(GL11.GL_TEXTURE_COORD_ARRAY);
+                GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.quads * 4); // поле, обрезанное по кромке
+                GlStateManager.glDisableClientState(GL11.GL_COLOR_ARRAY);
+                GlStateManager.color(EDGE_RGB[0], EDGE_RGB[1], EDGE_RGB[2], 1);
+                GlStateManager.bindTexture(lineTex);
+                GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.quads * 4); // тонкая линия по кромке
+                GlStateManager.glDisableClientState(GL11.GL_TEXTURE_COORD_ARRAY);
+                GlStateManager.disableTexture2D();
+            } else {
+                GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.quads * 4);
             }
             GlStateManager.glDisableClientState(GL11.GL_COLOR_ARRAY);
             GlStateManager.glDisableClientState(GL11.GL_VERTEX_ARRAY);

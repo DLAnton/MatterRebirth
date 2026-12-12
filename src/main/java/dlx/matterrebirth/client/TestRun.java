@@ -754,8 +754,19 @@ public final class TestRun {
             expect(HoldField.dbgFrames > 0, "holding field was not drawn while holding (" + mode + "; setting on, player near)");
             expect("holding".equals(HoldField.debugState(machine())), "holding field left the holding state (" + mode + "): " + HoldField.debugState(machine()));
         }).shots("field_hold" + tag, 0.5F, 0.75F));
-        s.add(new Step("field (" + mode + "): power off, the field collapses with a torn front, 1.6 s", () -> true, () -> server("poweroff"), 1600,
-                () -> expect(HoldField.debugState(machine()).startsWith("collaps"), "holding field is not collapsing 1.6 s after power off (" + mode + "): " + HoldField.debugState(machine())))
+        s.add(new Step("field (" + mode + "): power off, the field collapses with a torn front, 1.6 s", () -> true, () -> {
+            HoldField.dbgReset();
+            HoldField.dbgGpuOn = true;
+            server("poweroff");
+        }, 1600,
+                () -> {
+                    int n = Math.max(1, HoldField.dbgFrames);
+                    RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest field collapsing (%s): %.3f ms per frame (vertex colours and edge %.3f ms), worst %.2f ms over %d frames, "
+                                    + "GPU %.3f ms per frame (%d samples), frames with the edge line %d", mode, HoldField.dbgSumNs / 1e6 / n, HoldField.dbgShadeNs / 1e6 / n,
+                            HoldField.dbgWorstNs / 1e6, HoldField.dbgFrames, HoldField.dbgGpuNs / 1e6 / Math.max(1, HoldField.dbgGpuN), HoldField.dbgGpuN, HoldField.dbgEdgeFrames));
+                    HoldField.dbgGpuOn = false;
+                    expect(HoldField.debugState(machine()).startsWith("collaps"), "holding field is not collapsing 1.6 s after power off (" + mode + "): " + HoldField.debugState(machine()));
+                })
                 .shots("field_collapse" + tag, 0.35F, 0.55F, 0.75F, 0.95F));
         s.add(new Step("field (" + mode + "): power back in the middle of the collapse, holes heal, 3.5 s", () -> true, () -> server("poweron"), 3500,
                 () -> expect("holding".equals(HoldField.debugState(machine())), "holding field did not heal 3.5 s after power returned (" + mode + "): " + HoldField.debugState(machine())))

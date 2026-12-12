@@ -290,6 +290,8 @@ final class FieldShell {
         boolean tearMode;
     }
 
+    /** Доля широкого свечения у кромки, когда саму кромку рисует тонкая линия. */
+    static final float WIDE_GLOW = 0.3F;
     private static final float[] COS = new float[1024];
 
     static {
@@ -312,7 +314,7 @@ final class FieldShell {
 
     /**
      * То же, но с расстоянием до кромки в sd (минус — за кромкой, скрыто): цвет считается и у скрытых вершин рядом с
-     * кромкой, чтобы {@link #cut} провёл край внутри грани, а не по вершинам.
+     * кромкой — край проводит текстура-профиль по sd для каждого пикселя, а не сетка по вершинам.
      */
     int shade(Look k, float camX, float camY, float camZ, int[] out, float[] sd) {
         int seen = 0;
@@ -326,6 +328,9 @@ final class FieldShell {
             }
             if (form >= 0) {
                 fd = form - em[i];
+                if (sd != null) { // фронт формирования слегка волнуется (в раскадровке его шевелит преломление)
+                    fd += 0.16F * cosTurns(pos[i * 3] * 0.11F + t * 0.5F) + 0.1F * cosTurns(pos[i * 3 + 2] * 0.17F + pos[i * 3 + 1] * 0.05F - t * 0.7F);
+                }
                 d = Math.min(d, fd);
             }
             if (sd != null) {
@@ -351,6 +356,9 @@ final class FieldShell {
             if (form >= 0 && fd * fd < 0.72F) {
                 glow += (float) Math.exp(-fd * fd / 0.12F) * k.fglow;
             }
+            if (sd != null) {
+                glow *= WIDE_GLOW; // у самой кромки горит тонкая линия из текстуры-профиля, широкое свечение — лишь подложка
+            }
             if (glow > 0) {
                 r += ((k.r + (sr - k.r) * 0.6F) * 0.9F + 0.25F) * glow;
                 g += ((k.g + (sg - k.g) * 0.6F) * 0.9F + 0.25F) * glow;
@@ -365,111 +373,11 @@ final class FieldShell {
         return seen;
     }
 
-    // --- кромка внутри грани ---
-
-    /** Цвет линии по самой кромке (состояние поля, чуть к белому), сила gain. */
-    static int edgeColor(Look k, float gain) {
-        float m = k.op * gain * (k.diss >= 0 ? 1 - k.soft * 0.6F : k.fglow) * 255;
-        int r = (int) ((k.r * 0.9F + 0.25F) * m), g = (int) ((k.g * 0.9F + 0.25F) * m), b = (int) ((k.b * 0.9F + 0.25F) * m);
-        return 0xFF000000 | Math.min(255, b) << 16 | Math.min(255, g) << 8 | Math.min(255, r);
-    }
-
-    private static int mix(int a, int b, float t, int add) {
-        int r = (int) ((a & 255) + ((b & 255) - (a & 255)) * t) + (add & 255);
-        int g = (int) ((a >> 8 & 255) + ((b >> 8 & 255) - (a >> 8 & 255)) * t) + (add >> 8 & 255);
-        int bl = (int) ((a >> 16 & 255) + ((b >> 16 & 255) - (a >> 16 & 255)) * t) + (add >> 16 & 255);
-        return 0xFF000000 | Math.min(255, bl) << 16 | Math.min(255, g) << 8 | Math.min(255, r);
-    }
-
-    private final float[] cp = new float[6 * 3], cf = new float[4 * 3];
-    private final int[] cc = new int[6], ci = new int[4];
-    private final boolean[] cExit = new boolean[4];
-
-    /**
-     * Раскладывает цвета вершин по граням (qcol, по 4 на грань) и режет грани, через которые идёт кромка (sd меняет
-     * знак): видимая часть грани и светящаяся бахрома шириной feather за кромкой (гаснет к нулю) пишутся в ePos/eCol
-     * четырёхугольниками. Так край поля идёт с точностью до пикселя, а не по вершинам сетки. Возвращает число вершин
-     * в ePos/eCol.
-     */
-    int cut(float[] sd, int[] vcol, int[] qcol, float[] ePos, int[] eCol, int edgeCol, float feather) {
-        int n = 0, cap = eCol.length - 16;
-        for (int q = 0; q < quads.length; q += 4) {
-            int neg = 0;
-            for (int j = 0; j < 4; j++) {
-                if (sd[quads[q + j]] < 0) {
-                    neg++;
-                }
-            }
-            if (neg == 0) {
-                for (int j = 0; j < 4; j++) {
-                    qcol[q + j] = vcol[quads[q + j]];
-                }
-                continue;
-            }
-            qcol[q] = qcol[q + 1] = qcol[q + 2] = qcol[q + 3] = 0;
-            if (neg == 4 || n > cap) {
-                continue;
-            }
-            int np = 0, nc = 0;
-            for (int j = 0; j < 4; j++) {
-                int a = quads[q + j], b = quads[q + (j + 1 & 3)];
-                float sa = sd[a], sb = sd[b];
-                if (sa >= 0) {
-                    cp[np * 3] = pos[a * 3];
-                    cp[np * 3 + 1] = pos[a * 3 + 1];
-                    cp[np * 3 + 2] = pos[a * 3 + 2];
-                    cc[np++] = vcol[a];
-                }
-                if (sa >= 0 != sb >= 0) {
-                    float t = sa / (sa - sb);
-                    float ax = pos[a * 3], ay = pos[a * 3 + 1], az = pos[a * 3 + 2];
-                    float dx = pos[b * 3] - ax, dy = pos[b * 3 + 1] - ay, dz = pos[b * 3 + 2] - az;
-                    float x = ax + dx * t, y = ay + dy * t, z = az + dz * t;
-                    cp[np * 3] = x;
-                    cp[np * 3 + 1] = y;
-                    cp[np * 3 + 2] = z;
-                    cc[np] = mix(vcol[a], vcol[b], t, edgeCol);
-                    // бахрома уходит в скрытую сторону вдоль ребра грани
-                    float l = feather / (float) Math.sqrt(dx * dx + dy * dy + dz * dz + 1e-12F) * (sa >= 0 ? 1 : -1);
-                    cf[nc * 3] = x + dx * l;
-                    cf[nc * 3 + 1] = y + dy * l;
-                    cf[nc * 3 + 2] = z + dz * l;
-                    ci[nc] = np;
-                    cExit[nc++] = sa >= 0;
-                    np++;
-                }
-            }
-            for (int i = 1; i < np - 1; i += 2) {
-                n = put(ePos, eCol, n, 0);
-                n = put(ePos, eCol, n, i);
-                n = put(ePos, eCol, n, i + 1);
-                n = put(ePos, eCol, n, Math.min(i + 2, np - 1));
-            }
-            for (int c = 0; c < nc; c++) {
-                if (!cExit[c]) {
-                    continue;
-                }
-                int e = (c + 1) % nc; // за выходом из видимой части идёт вход: между ними отрезок кромки
-                n = put(ePos, eCol, n, ci[c]);
-                n = put(ePos, eCol, n, ci[e]);
-                ePos[n * 3] = cf[e * 3];
-                ePos[n * 3 + 1] = cf[e * 3 + 1];
-                ePos[n * 3 + 2] = cf[e * 3 + 2];
-                eCol[n++] = 0xFF000000;
-                ePos[n * 3] = cf[c * 3];
-                ePos[n * 3 + 1] = cf[c * 3 + 1];
-                ePos[n * 3 + 2] = cf[c * 3 + 2];
-                eCol[n++] = 0xFF000000;
-            }
-        }
-        return n;
-    }
-
-    private int put(float[] ePos, int[] eCol, int n, int i) {
-        ePos[n * 3] = cp[i * 3];
-        ePos[n * 3 + 1] = cp[i * 3 + 1];
-        ePos[n * 3 + 2] = cp[i * 3 + 2];
-        eCol[n] = cc[i];
-        return n + 1;
+    /** Цвет тонкой линии по самой кромке (цвет состояния, чуть к белому), сила gain: r, g, b в out. */
+    static void edgeColor(Look k, float gain, float[] out) {
+        float m = k.op * gain * (k.diss >= 0 ? 1 - k.soft * 0.6F : k.fglow);
+        out[0] = Math.min(1, (k.r * 0.75F + 0.3F) * m);
+        out[1] = Math.min(1, (k.g * 0.75F + 0.3F) * m);
+        out[2] = Math.min(1, (k.b * 0.75F + 0.3F) * m);
     }
 }
