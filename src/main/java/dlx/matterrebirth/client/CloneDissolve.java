@@ -187,7 +187,7 @@ public final class CloneDissolve {
     /** Из чего сложился худший кадр распада (12.12: первый прогон 5н-1+ — разовый кадр 13,46 мс, журнал не знал, чей). */
     static String dbgWorstWhat = "";
     /** Части текущего кадра, нс: чтение картинки скина, порция списков (обнуляет frameDone). */
-    private static long fPixelsNs, fListsNs;
+    private static long fPixelsNs, fListsNs, fSubmitNs;
     /** Кадр распада дольше этого — строка «slow dissolve frame» в журнал. */
     private static final long SLOW_FRAME_NS = 4_000_000;
     /** Как часто проверять, не загрузилась ли картинка скина (сетка без неё — все тексели второго слоя). */
@@ -302,17 +302,39 @@ public final class CloneDissolve {
         Work nw = new Work();
         nw.pixels = px != null;
         nw.startNs = System.nanoTime();
-        nw.fu = CloneRenderer.PRE.submit(() -> {
+        // Обычный класс вместо лямбды: первый запрос сетки за игру стоил 2–6 мс сверх чтения картинки (прогоны 8, 9, 11:
+        // кадр 8,27 мс, из них 6,3 мс не расписаны) — предположительно первая привязка лямбды; время постановки — в раскладке кадра
+        long ts = System.nanoTime();
+        nw.fu = CloneRenderer.PRE.submit(new Job(px, w0, h0, slim, g));
+        fSubmitNs += System.nanoTime() - ts;
+        WORK.put(key, nw);
+        return m;
+    }
+
+    /** Расчёт сетки в фоне. */
+    private static final class Job implements java.util.concurrent.Callable<Mesh> {
+        private final int[] px;
+        private final int w, h, g;
+        private final boolean slim;
+
+        Job(int[] px, int w, int h, boolean slim, int g) {
+            this.px = px;
+            this.w = w;
+            this.h = h;
+            this.slim = slim;
+            this.g = g;
+        }
+
+        @Override
+        public Mesh call() {
             if (g != gen) {
                 return null; // F3+T до начала
             }
             long t = System.nanoTime();
-            Mesh r = compute(px, w0, h0, slim);
+            Mesh r = compute(px, w, h, slim);
             r.cpuNs = System.nanoTime() - t;
             return r;
-        });
-        WORK.put(key, nw);
-        return m;
+        }
     }
 
     /** Двинуть работу: расчёт готов — порция списков; всё загружено — сетка в MESHES (прежняя освобождается). */
@@ -1112,9 +1134,9 @@ public final class CloneDissolve {
         } else if (s.frameNs > 0 && !shadow) {
             boolean worst = s.frameNs > dbgWorstNs;
             if (worst || s.frameNs > SLOW_FRAME_NS) {
-                String what = String.format("%.2f ms = mesh %.2f (skin image read %.2f, list slice %.2f) + body %.2f (front glow %.2f) + stage particles %.2f + dust step "
+                String what = String.format("%.2f ms = mesh %.2f (skin image read %.2f, job submit %.2f, list slice %.2f) + body %.2f (front glow %.2f) + stage particles %.2f + dust step "
                                 + "%.2f + dust draw %.2f; dust in air %d, matter particles in air %d, born this frame %d, %s", s.frameNs / 1e6, s.meshNs / 1e6,
-                        fPixelsNs / 1e6, fListsNs / 1e6, s.bodyNs / 1e6, s.glowNs / 1e6, s.stageNs / 1e6, s.stepNs / 1e6, s.dustDrawNs / 1e6, s.dust.size(),
+                        fPixelsNs / 1e6, fSubmitNs / 1e6, fListsNs / 1e6, s.bodyNs / 1e6, s.glowNs / 1e6, s.stageNs / 1e6, s.stepNs / 1e6, s.dustDrawNs / 1e6, s.dust.size(),
                         s.seeds.size(), s.frameSpawn, s.dead ? "decay" : "skin");
                 if (worst) {
                     dbgWorstWhat = what;
@@ -1134,7 +1156,7 @@ public final class CloneDissolve {
         if (!shadow) {
             s.frameNs = s.meshNs = s.bodyNs = s.glowNs = s.stageNs = s.stepNs = s.dustDrawNs = 0;
             s.frameSpawn = 0;
-            fPixelsNs = fListsNs = 0;
+            fPixelsNs = fListsNs = fSubmitNs = 0;
         }
     }
 

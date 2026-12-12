@@ -175,7 +175,7 @@ final class RenderDebug {
         if (on()) {
             long t = te != null && te.getWorld() != null ? te.getWorld().getTotalWorldTime() : -1;
             long w0 = System.nanoTime();
-            MatterRebirth.LOG.info("[MR-render {}{}] {}", where(te), t >= 0 ? " t" + t : "", text);
+            write("[MR-render " + where(te) + (t >= 0 ? " t" + t : "") + "] " + text);
             writeNs += System.nanoTime() - w0;
         }
     }
@@ -189,7 +189,7 @@ final class RenderDebug {
         long now = System.currentTimeMillis() / 1000;
         if (now != second) {
             if (skipped > 0) {
-                MatterRebirth.LOG.info("[MR-render] ... {} more lines in that second skipped", skipped);
+                write("[MR-render] ... " + skipped + " more lines in that second skipped");
             }
             second = now;
             lines = 0;
@@ -201,7 +201,35 @@ final class RenderDebug {
         }
         long t = te != null && te.getWorld() != null ? te.getWorld().getTotalWorldTime() : -1;
         long w0 = System.nanoTime();
-        MatterRebirth.LOG.info("[MR-render {}{}] {}", where(te), t >= 0 ? " t" + t : "", text);
+        write("[MR-render " + where(te) + (t >= 0 ? " t" + t : "") + "] " + text);
+        writeNs += System.nanoTime() - w0;
+    }
+
+    /**
+     * Строки пишет отдельный поток (12.12, прогон 11: запись одной строки в файл журнала заняла 10,1 мс в потоке
+     * отрисовки — отладочный журнал сам давал «долгий кадр клона»). Порядок строк сохраняется: очередь и один поток.
+     */
+    private static final java.util.concurrent.LinkedBlockingQueue<String> QUEUE = new java.util.concurrent.LinkedBlockingQueue<>();
+    private static Thread writer;
+
+    private static void write(String text) {
+        long w0 = System.nanoTime();
+        if (writer == null) {
+            writer = new Thread(() -> {
+                while (true) {
+                    try {
+                        MatterRebirth.LOG.info(QUEUE.take());
+                    } catch (InterruptedException e) {
+                        return;
+                    } catch (RuntimeException e) {
+                        // строка журнала не стоит падения потока
+                    }
+                }
+            }, "Matter Rebirth journal");
+            writer.setDaemon(true);
+            writer.start();
+        }
+        QUEUE.offer(text);
         writeNs += System.nanoTime() - w0;
     }
 
