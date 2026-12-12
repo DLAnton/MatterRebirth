@@ -380,4 +380,113 @@ final class FieldShell {
         return seen;
     }
 
+
+    // --- кромка: профиль свечения ступенями ---
+
+    /** Уровни расстояния до кромки (в долях ширины свечения √w), по которым режутся грани у кромки. */
+    private static final float[] LEVELS = {0.3F, 0.65F, 1.05F, 1.9F};
+    private static final int A = 10; // x y z d, цвет поля r g b, цвет свечения r g b
+    private final float[] pa = new float[12 * A], pb = new float[12 * A], pc = new float[12 * A];
+
+    /** Часть многоугольника src (n вершин) со стороны d·sign >= lv·sign — в dst; возвращает число вершин. */
+    private static int clip(float[] src, int n, float[] dst, float lv, float sign) {
+        int m = 0;
+        for (int i = 0; i < n; i++) {
+            int a = i * A, b = (i + 1) % n * A;
+            float da = (src[a + 3] - lv) * sign, db = (src[b + 3] - lv) * sign;
+            if (da >= 0) {
+                System.arraycopy(src, a, dst, m++ * A, A);
+            }
+            if (da >= 0 != db >= 0) {
+                float t = da / (da - db);
+                int o = m++ * A;
+                for (int k = 0; k < A; k++) {
+                    dst[o + k] = src[a + k] + (src[b + k] - src[a + k]) * t;
+                }
+                dst[o + 3] = lv;
+            }
+        }
+        return m;
+    }
+
+    private static int emit(float[] p, int n, float[] ePos, int[] eCol, int at, float w) {
+        if (n < 3) {
+            return at;
+        }
+        for (int i = 1; i < n - 1; i += 2) {
+            for (int j = 0; j < 4; j++) {
+                int v = (j == 0 ? 0 : Math.min(i + j - 1, n - 1)) * A;
+                float d = p[v + 3], g = (float) Math.exp(-d * d / w);
+                int r = (int) (p[v + 4] + p[v + 7] * g), gr = (int) (p[v + 5] + p[v + 8] * g), b = (int) (p[v + 6] + p[v + 9] * g);
+                ePos[at * 3] = p[v];
+                ePos[at * 3 + 1] = p[v + 1];
+                ePos[at * 3 + 2] = p[v + 2];
+                eCol[at++] = 0xFF000000 | (b > 255 ? 255 : b) << 16 | (gr > 255 ? 255 : gr) << 8 | (r > 255 ? 255 : r);
+            }
+        }
+        return at;
+    }
+
+    /**
+     * Раскладывает цвета вершин по граням (qcol) и строит кромку: грани ближе 1,9·√w к кромке режутся по самой
+     * кромке (sd = 0, снаружи резко) и по уровням LEVELS, в вершинах разреза свечение exp(−d²/w) из раскадровки — так
+     * профиль полосы получается почти как посчитанный для каждого пикселя, без текстуры и своего шейдера (с
+     * шейдерпаком текстурная кромка гасла: прогон 14). Возвращает число вершин в ePos/eCol.
+     */
+    int bands(float[] sd, int[] vcol, int[] vglow, int[] qcol, float[] ePos, int[] eCol, float w) {
+        float sw = (float) Math.sqrt(w), far = LEVELS[LEVELS.length - 1] * sw;
+        int at = 0, cap = eCol.length - 4 * 6 * (LEVELS.length + 1);
+        for (int q = 0; q < quads.length; q += 4) {
+            float lo = 1e9F, hi = -1e9F;
+            for (int j = 0; j < 4; j++) {
+                float d = sd[quads[q + j]];
+                lo = Math.min(lo, d);
+                hi = Math.max(hi, d);
+            }
+            if (lo >= far) {
+                for (int j = 0; j < 4; j++) {
+                    qcol[q + j] = vcol[quads[q + j]];
+                }
+                continue;
+            }
+            qcol[q] = qcol[q + 1] = qcol[q + 2] = qcol[q + 3] = 0;
+            if (hi < 0 || at > cap) {
+                continue;
+            }
+            for (int j = 0; j < 4; j++) {
+                int v = quads[q + j], o = j * A, c = vcol[v], g = vglow[v];
+                pa[o] = pos[v * 3];
+                pa[o + 1] = pos[v * 3 + 1];
+                pa[o + 2] = pos[v * 3 + 2];
+                pa[o + 3] = sd[v];
+                pa[o + 4] = c & 255;
+                pa[o + 5] = c >> 8 & 255;
+                pa[o + 6] = c >> 16 & 255;
+                pa[o + 7] = g & 255;
+                pa[o + 8] = g >> 8 & 255;
+                pa[o + 9] = g >> 16 & 255;
+            }
+            float[] cur = pb, nxt = pa;
+            int n = lo < 0 ? clip(pa, 4, cur, 0, 1) : 4;
+            if (lo >= 0) {
+                cur = pa;
+                nxt = pb;
+            }
+            for (int l = 0; l < LEVELS.length && n >= 3; l++) {
+                float lv = LEVELS[l] * sw;
+                if (hi <= lv) {
+                    break;
+                }
+                if (lo < lv) {
+                    at = emit(pc, clip(cur, n, pc, lv, -1), ePos, eCol, at, w);
+                    n = clip(cur, n, nxt, lv, 1);
+                    float[] t = cur;
+                    cur = nxt;
+                    nxt = t;
+                }
+            }
+            at = emit(cur, n, ePos, eCol, at, w);
+        }
+        return at;
+    }
 }

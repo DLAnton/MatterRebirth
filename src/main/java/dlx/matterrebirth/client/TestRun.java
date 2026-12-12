@@ -762,8 +762,8 @@ public final class TestRun {
                 () -> {
                     int n = Math.max(1, HoldField.dbgFrames);
                     RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest field collapsing (%s): %.3f ms per frame (vertex colours and edge %.3f ms), worst %.2f ms over %d frames, "
-                                    + "GPU %.3f ms per frame (%d samples), frames with the edge line %d", mode, HoldField.dbgSumNs / 1e6 / n, HoldField.dbgShadeNs / 1e6 / n,
-                            HoldField.dbgWorstNs / 1e6, HoldField.dbgFrames, HoldField.dbgGpuNs / 1e6 / Math.max(1, HoldField.dbgGpuN), HoldField.dbgGpuN, HoldField.dbgEdgeFrames));
+                                    + "GPU %.3f ms per frame (%d samples), frames with the edge %d, edge vertices per such frame %d", mode, HoldField.dbgSumNs / 1e6 / n, HoldField.dbgShadeNs / 1e6 / n,
+                            HoldField.dbgWorstNs / 1e6, HoldField.dbgFrames, HoldField.dbgGpuNs / 1e6 / Math.max(1, HoldField.dbgGpuN), HoldField.dbgGpuN, HoldField.dbgEdgeFrames, HoldField.dbgEdgeSum / Math.max(1, HoldField.dbgEdgeFrames)));
                     HoldField.dbgGpuOn = false;
                     expect(HoldField.debugState(machine()).startsWith("collaps"), "holding field is not collapsing 1.6 s after power off (" + mode + "): " + HoldField.debugState(machine()));
                 })
