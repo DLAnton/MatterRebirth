@@ -54,6 +54,7 @@ public final class TestRun {
 
     private static final class Step {
         final String name;
+        final boolean ownPause;
         /** Когда начать шаг (по облику машины на клиенте). */
         final BooleanSupplier when;
         final Runnable start;
@@ -65,6 +66,7 @@ public final class TestRun {
 
         Step(String name, BooleanSupplier when, Runnable start, long holdMs, Runnable end) {
             this.name = name;
+            this.ownPause = name.contains("game paused"); // шаг сам открывает меню паузы и сам закрывает
             this.when = when;
             this.start = start;
             this.holdMs = holdMs;
@@ -1111,7 +1113,7 @@ public final class TestRun {
         }
         long now = System.currentTimeMillis();
         // пауза игры (открыто меню): мир стоит, а шаги шли по часам — прогон 12.12 23:37 закончился, ничего не показав
-        if (mc.isGamePaused()) {
+        if (mc.isGamePaused() && !(holding && index < steps.size() && steps.get(index).ownPause)) {
             if (pausedAt == 0) {
                 pausedAt = now;
                 RenderDebug.always(machine(), "mrtest: the game is paused, the test waits");
