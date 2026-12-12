@@ -129,6 +129,7 @@ public final class TestRun {
     private static long spanFrames, spanSum;
     private static int wasSpeed;
     private static int runSpeed;
+    private static int rollMid;
     private static boolean registered;
 
     private TestRun() {
@@ -576,7 +577,24 @@ public final class TestRun {
                 CloneDissolve.dbgGpuNs = 0;
                 CloneDissolve.dbgGpuN = 0;
                 CloneDissolve.dbgGpuOn = true;
-            }).shots(real ? "normal_speed" : "density" + d, 0.4F, 0.47F)); // снимки — до замера: запись файла останавливает игру
+            }).shots(real ? "normal_speed" : "density" + d, real ? new float[]{0.3F, 0.4F, 0.47F} : new float[]{0.4F, 0.47F}));
+            if (real) {
+                // Антон 12.12: откат шёл порциями с перерывами (слой печати снимался разом, раз в 7–20 с на обычной скорости) —
+                // теперь слой крошится постепенно; проверка: пыль в воздухе и в середине, и в конце шага
+                s.add(new Step("dissolve: power off, muscles rollback at normal speed x1, 14 s", () -> true, () -> {
+                    MRConfig.DEBUG.debugReplicatorSpeed = 1;
+                    stageMark = stageSpawned();
+                    rollMid = -1;
+                    server("poweroff");
+                }, 14000, () -> {
+                    TileReplicator te = machine();
+                    RenderDebug.always(te, "mrtest dissolve rollback at normal speed x1: voxels broke off " + (stageSpawned() - stageMark)
+                            + ", dust in air at half time " + rollMid + ", at the end " + dust());
+                    MRConfig.DEBUG.debugReplicatorSpeed = runSpeed;
+                    expect(light(BlockReplicator.Light.ROLLBACK), "no rollback at normal speed 14 s after power off");
+                    expect(rollMid > 0 && dust() > 0, "rollback at normal speed goes in bursts: no dust in air at half time or at the end");
+                }).mid(() -> rollMid = dust()).shots("normal_speed_rollback", 0.35F, 0.6F, 0.85F));
+            } // снимки — до замера: запись файла останавливает игру
         }
         s.add(new Step("dissolve: clone at skin 40%, growing 4 s", () -> true, () -> {
             server("poweron");

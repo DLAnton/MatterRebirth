@@ -639,6 +639,10 @@ public final class CloneDissolve {
         long meshNs, bodyNs, glowNs, stepNs, dustDrawNs, stageNs;
         /** 5н-2: стадия, у которой идёт откат (−1 — нет), ключ её фронта в прошлом кадре, сколько оторвалось и сколько без пути. */
         int stStage = -1, stTop, stSpawned, stHidden;
+        /** Откат стадии постепенно: дробный ключ фронта прошлого кадра и сколько клеток ключа уже оторвалось. */
+        float stF;
+        final int[] stCount = new int[RevealMesh.KEYS];
+        boolean stCounted;
         int frameSpawn;
         /** Для /mrtest: сколько секунд прошло по часам пыли (должно идти вровень с настоящими, кроме паузы игры). */
         double dustClock;
@@ -849,6 +853,8 @@ public final class CloneDissolve {
         /** 5н-2, пыль отката стадии: поле путей, клетка, следующая клетка (−1 — выбрать), место в пикселях клона, ускорение, ключ фронта. */
         Flow fl;
         int cell, next = -1, top;
+        /** Оторвалась раньше своего слоя (откат идёт постепенно): её слой для неё уже свободен — фронт не выше этого ключа. */
+        int topMax = Integer.MAX_VALUE;
         float px, py, pz, q = 1;
         /** Путь как в раскадровке (flyPath): точки через PSTEP секунд от места к излучателю; null — идёт по клеткам (flowStep). */
         float[] pts;
@@ -1211,7 +1217,7 @@ public final class CloneDissolve {
             Dust d = s.dust.get(i);
             float left = dt;
             if (d.fl != null) { // 5н-2: по полю путей к излучателю, в обход напечатанного
-                d.top = d.fl.st == s.stStage ? s.stTop : -1;
+                d.top = d.fl.st == s.stStage ? Math.min(s.stTop, d.topMax) : -1;
                 if (d.pts != null) { // путь раскадровки: место — по возрасту
                     d.age += left;
                     left = 0;
@@ -1753,19 +1759,55 @@ public final class CloneDissolve {
             top = prev;
         }
         s.stTop = top;
+        float ff = f * RevealMesh.KEYS, was = s.stF;
+        s.stF = ff;
+        boolean back = same && (top < prev || ff < was - 1e-4F) && prev - top <= 24;
+        if (!back && s.stCounted && (!same || ff > was + 1e-4F || prev - top > 24)) { // рост пошёл снова, другая стадия, скачок: счёт заново
+            Arrays.fill(s.stCount, 0);
+            s.stCounted = false;
+        }
         // первый кадр, фронт стоит или идёт вперёд, скачок (загрузка) — без пыли
-        if (fl != null && same && top < prev && prev - top <= 24 && !Minecraft.getMinecraft().isGamePaused()) {
+        if (fl != null && back && !Minecraft.getMinecraft().isGamePaused()) {
             int made = 0;
             float feet = CloneRenderer.feetPx(te, Minecraft.getMinecraft().getRenderPartialTicks());
             // пылинок на стадию — как вокселей в раскадровке (ROLL_N), а не по одной на клетку 1/4 px: у мышц клеток
             // 46 тысяч против 16 тысяч вокселей; пылинка крупнее — несёт материю нескольких клеток (как частицы роста)
             float share = Math.min(1, ROLL_N[st] / (float) Math.max(1, fl.cells));
             float dsz = S * CELL * Math.min(1.5F, (float) Math.cbrt(1 / share));
-            for (int key = prev; key > top && key >= 0; key--) {
-                for (int c : fl.byKey[key]) {
+            // Антон 12.12: «откат происходит порциями с перерывами… изменим по новому принципу — постепенно». Ключи печати
+            // идут слоями (занят примерно каждый шестой), слой снимался разом — раз в ~7 с на обычной скорости. Теперь
+            // слой, к которому подходит фронт, крошится заранее и равномерно: пока фронт идёт к нему от прошлого занятого
+            // ключа (не дальше GAP_MAX), отрывается та же доля его клеток; остаток — когда фронт слой прошёл.
+            int act = -1, gap = 1;
+            for (int k = Math.max(0, top); k >= 0 && k > top - GAP_MAX; k--) {
+                if (fl.byKey[k].length > 0) {
+                    act = k;
+                    break;
+                }
+            }
+            if (act >= 0) {
+                while (gap < GAP_MAX && act + gap < RevealMesh.KEYS && fl.byKey[act + gap].length == 0) {
+                    gap++;
+                }
+            }
+            if (!s.stCounted && act >= 0) { // откат только начался: уже пройденная фронтом доля слоя не срывается разом — уйдёт со слоем
+                s.stCount[act] = (int) (fl.byKey[act].length * clamp01((act + gap - ff) / gap));
+                s.stCounted = true;
+            }
+            for (int q = Math.min(RevealMesh.KEYS - 1, Math.max(prev, top)); q >= top; q--) {
+                int key = q > top ? q : act; // ключи, которые фронт прошёл за кадр, — целиком; последним — слой перед фронтом
+                if (key < 0) {
+                    break;
+                }
+                int[] arr = fl.byKey[key];
+                int want = q > top ? arr.length : (int) (arr.length * clamp01((act + gap - ff) / gap));
+                int n = s.stCount[key];
+                while (n < want) {
                     if (made >= MAX_SPAWN || s.dust.size() >= MAX_DUST) {
                         break;
                     }
+                    int c = arr[n++];
+                    s.stCounted = true;
                     if (hash3(c, 11, 17) >= share) {
                         continue;
                     }
@@ -1789,13 +1831,14 @@ public final class CloneDissolve {
                     }
                     d.fl = fl;
                     d.cell = c;
-                    d.top = top;
+                    d.topMax = key - 1; // свой слой для неё уже снят, даже если фронт до него ещё не дошёл
+                    d.top = Math.min(top, d.topMax);
                     // не успевает долететь за жизнь — быстрее, с пределом
                     float tl = LIFE - 0.5F, reach = (d.down ? 1.6F * tl + 1.8F * tl * tl : 2 * tl + 2.4F * tl * tl) / S;
                     d.q = clamp(steps * CELL / reach, 1, 3);
                     if (made < MAX_SEED_SPAWN && System.nanoTime() - t0 < SPAWN_NS) { // полёт как в раскадровке (в пределах времени кадра; остальные — по клеткам)
                         float hl = (float) Math.sqrt(d.px * d.px + d.pz * d.pz);
-                        d.pts = flyPath(fl, d.px, d.py, d.pz, hl > 1e-3F ? d.px / hl : 0, 0, hl > 1e-3F ? d.pz / hl : 1, top, d.down, d.r[0]);
+                        d.pts = flyPath(fl, d.px, d.py, d.pz, hl > 1e-3F ? d.px / hl : 0, 0, hl > 1e-3F ? d.pz / hl : 1, d.top, d.down, d.r[0]);
                     }
                     d.x = CloneRenderer.CENTER_X - S * d.px;
                     d.y = feet + S * d.py;
@@ -1806,6 +1849,7 @@ public final class CloneDissolve {
                     s.dust.add(d);
                     made++;
                 }
+                s.stCount[key] = n;
             }
             s.spawned += made;
             s.stSpawned += made;
