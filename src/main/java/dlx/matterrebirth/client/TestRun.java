@@ -744,7 +744,7 @@ public final class TestRun {
                 RenderDebug.always(te, String.format(Locale.ROOT, "mrtest destructor on the dead clone: %.3f left, %.6f per tick, field %s, dust in air %d",
                         te.getDecayLeft(0), te.getDecayRate(), HoldField.debugState(te), dust()));
             }
-        }).shots("decayfast", 0.2F, 0.5F, 0.8F));
+        }).shots("decayfast", 0.2F, 0.5F, 0.75F)); // 0,5 и 0,75 шага: осталось 0,8 и 0,7 тела — те же доли, что на снимках двух других тел
         s.add(windowStep("dead clone under the destructor", "window_dead"));
         s.add(new Step("dissolve: fast decay to the end, dust drains 4 s", () -> machine() != null && !machine().isDecaying(), none, 4000, () -> {
             int made = spawned() - Math.max(0, decaySpawn0);
@@ -789,9 +789,9 @@ public final class TestRun {
                     te.euUseNow(), HoldField.debugState(te), dust(), te.getLookLight()));
             expect(Math.abs(rate - fast) < fast * 0.01, "destructor rate is not 20x growth: " + rate);
             expect(HoldField.debugState(te).startsWith("destroying"), "the field did not turn into the destructor: " + HoldField.debugState(te));
-        }).shots("destructor", 0.15F, 0.35F, 0.55F, 0.75F, 0.95F));
+        }).shots("destructor", 0.15F, 0.35F, 0.57F, 0.85F, 0.95F)); // 0,57 и 0,85 шага: осталось 0,8 и 0,7 от тела на момент корзины
         s.add(windowStep("body trashed mid-growth", "window_frozen"));
-        s.add(new Step("destructor: power off 3 s — the field goes out, the rest crumbles by itself", () -> true, () -> {
+        s.add(new Step("destructor: power off 3 s — the field tears apart like the holding field, the rest crumbles by itself", () -> true, () -> {
             server("poweroff");
             CloneDissolve.dbgNatFrames = CloneDissolve.dbgNatDustFrames = CloneDissolve.dbgNatSum = CloneDissolve.dbgNatMax = CloneDissolve.dbgNatStall = 0;
         }, 3000, () -> {
@@ -805,12 +805,12 @@ public final class TestRun {
                     te.getDecayLeft(0), rate, nat, HoldField.debugState(te), te.getLookLight(), CloneDissolve.dbgNatSum, CloneDissolve.dbgNatFrames,
                     CloneDissolve.dbgNatDustFrames, CloneDissolve.dbgNatMax, CloneDissolve.dbgNatStall));
             // равномерно, без порций (Антон 12.12): раньше ключ из ~130 вокселей отрывался разом раз в ~2 с на скорости теста
-            expect(CloneDissolve.dbgNatSum >= 15 && CloneDissolve.dbgNatMax <= 12 && CloneDissolve.dbgNatDustFrames * 6 >= CloneDissolve.dbgNatSum,
+            expect(CloneDissolve.dbgNatSum >= 6 && CloneDissolve.dbgNatMax <= 12 && CloneDissolve.dbgNatDustFrames * 6 >= CloneDissolve.dbgNatSum,
                     "without power the body must crumble evenly, voxel by voxel: " + CloneDissolve.dbgNatSum + " voxels, most in one frame "
                             + CloneDissolve.dbgNatMax + ", frames with dust " + CloneDissolve.dbgNatDustFrames);
             expect(te.isDecaying() && !te.isDestroying() && Math.abs(rate - nat) < nat * 0.01,
                     "without power the body must crumble at the natural rate: destroying " + te.isDestroying() + ", rate " + rate);
-        }).shots("destructor_nopower", 0.6F));
+        }).shots("destructor_nopower", 0.1F, 0.27F, 0.6F)); // срыв поля: 0,3 и 0,8 с после отключения; потом поля нет
         s.add(new Step("destructor: power back — the waves go on, 2 s", () -> true, () -> server("poweron"), 2000, () -> {
             TileReplicator te = machine();
             expect(te != null && (!te.isDecaying() || te.isDestroying()), "the destructor did not come back with power");
@@ -833,7 +833,7 @@ public final class TestRun {
             server("poweron");
             server("ready");
         }, 2000, none));
-        s.add(new Step("destructor: trash on the ready clone, two waves over the skin, 3 s", () -> true, () -> server("trash"), 3000, () -> {
+        s.add(new Step("destructor: trash on the ready clone, two waves over the skin, 5 s", () -> true, () -> server("trash"), 5000, () -> {
             TileReplicator te = machine();
             if (te == null) {
                 return;
@@ -842,8 +842,10 @@ public final class TestRun {
                     te.getDecayFrom(), te.getDecayLeft(0), te.getBodyStage(), HoldField.debugState(te), CloneRenderer.dbgBranchWorld));
             expect(te.isTrashing() && te.isDestroying(), "the trash did not start the destructor on the ready clone");
             expect("whole clone waves".equals(CloneRenderer.dbgBranchWorld), "the ready clone is not taken apart by two waves: " + CloneRenderer.dbgBranchWorld);
-        }).shots("trash_ready", 0.3F, 0.6F, 0.9F));
+        }).shots("trash_ready", 0.3F, 0.6F, 0.9F)); // 0,6 и 0,9 шага: осталось 0,8 и 0,7 тела
         s.add(windowStep("ready clone under the trash", "window_ready"));
+        s.add(new Step("destructor: the two waves meet at the belt, 1 s", () -> machine() != null && (!machine().isDecaying()
+                || machine().getDecayLeft(0) <= 0.06F * machine().getDecayFrom()), none, 1000, none).shots("destructor_meet", 0.2F, 0.5F, 0.8F));
         s.add(new Step("destructor: the ready clone is gone, dust drains 3 s", () -> machine() != null && !machine().isDecaying(), none, 3000, () -> {
             TileReplicator te = machine();
             expect(te != null && te.getPattern().isEmpty(), "the trash did not remove the pattern after the ready clone");

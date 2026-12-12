@@ -473,6 +473,7 @@ final class CloneRenderer {
         GlStateManager.depthMask(true);
         dbgGui = true; // журнал: окно — своими строками (иначе строки камеры и окна чередовались каждый кадр)
         boolean wasShadow = CloneDissolve.shadow;
+        CloneDissolve.guiTimers(te, true);
         CloneDissolve.shadow = CloneDissolve.gui = true; // распад в окне — тот же, что в камере, но без пыли
         try {
             body(te, f, growing, te.getDecayLeft(Minecraft.getMinecraft().getRenderPartialTicks()));
@@ -480,6 +481,7 @@ final class CloneRenderer {
             dbgGui = false;
             CloneDissolve.shadow = wasShadow;
             CloneDissolve.gui = false;
+            CloneDissolve.guiTimers(te, false);
         }
         // окно рисуется дальше плоским (линия печати, подтверждение корзины): глубина клона им не мешает
         GlStateManager.clear(GL11.GL_DEPTH_BUFFER_BIT);

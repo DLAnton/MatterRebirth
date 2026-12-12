@@ -828,7 +828,7 @@ public class TileReplicator extends TileEntity implements ITickable {
      */
     private boolean machineHums() {
         Status s = shownStatus();
-        return euUseKind() != EU_USE_NONE && s != Status.NO_POWER && s != Status.ROLLBACK && s != Status.DEAD;
+        return euUseKind() != EU_USE_NONE && s != Status.NO_POWER && s != Status.ROLLBACK && (s != Status.DEAD || destroyOn); // погибшего разбирает деструктор — машина работает
     }
 
     /** Облик уже пришёл с сервера (до этого все getLook* — «ничего»). */

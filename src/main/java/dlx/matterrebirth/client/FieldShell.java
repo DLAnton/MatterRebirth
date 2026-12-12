@@ -364,6 +364,8 @@ final class FieldShell {
         float stripe;
         /** Яркость свечения кромки срыва/волны; минус — по мягкости (1 − soft·0,6). Деструктор: 0,5/0,9 (раскадровка: mix·0,5 + 0,1). */
         float gain = -1;
+        /** Срыв поля-деструктора (питание пропало): пройденное волнами остаётся открытым — скрыта часть с путём волны меньше cut; минус — нет. */
+        float cut = -1;
     }
 
     private static final float[] COS = new float[1024];
@@ -392,7 +394,8 @@ final class FieldShell {
      */
     int shade(Look k, float camX, float camY, float camZ, int[] out, float[] sd, int[] glowOut) {
         int seen = 0;
-        float form = k.form, diss = k.diss, t = k.time;
+        float form = k.form, diss = k.diss, t = k.time, cut = k.cut;
+        boolean fe = form >= 0 || cut >= 0;
         float edge = 0.12F + k.soft * 0.5F, dissGain = k.gain >= 0 ? k.gain : 1 - k.soft * 0.6F;
         for (int i = 0; i < nv; i++) {
             float dd = 0, fd = 0, d = 1e9F;
@@ -400,7 +403,10 @@ final class FieldShell {
                 dd = (k.tearMode ? tear[i] : k.waveMode ? wave[i] : em[i]) - diss;
                 d = dd;
             }
-            if (form >= 0) {
+            if (cut >= 0) {
+                fd = wave[i] - cut;
+                d = Math.min(d, fd);
+            } else if (form >= 0) {
                 fd = form - em[i];
                 if (sd != null) { // фронт формирования слегка волнуется (в раскадровке его шевелит преломление)
                     fd += 0.16F * cosTurns(pos[i * 3] * 0.11F + t * 0.5F) + 0.1F * cosTurns(pos[i * 3 + 2] * 0.17F + pos[i * 3 + 1] * 0.05F - t * 0.7F);
@@ -432,8 +438,9 @@ final class FieldShell {
                 g += ((k.g + (sg - k.g) * 0.5F) * 0.8F + 0.1F) * rp;
                 b += ((k.b + (sb - k.b) * 0.5F) * 0.8F + 0.1F) * rp;
             }
-            if (k.band > 0 && diss >= 0 && dd > 0) { // волна деструктора: полоса перед фронтом (раскадровка: c *= exp(−d2/band))
-                float fa = expNeg(dd / k.band);
+            float bd = cut >= 0 ? fd : diss >= 0 ? dd : 0;
+            if (k.band > 0 && bd > 0) { // волна деструктора: полоса перед фронтом (раскадровка: c *= exp(−d2/band))
+                float fa = expNeg(bd / k.band);
                 r *= fa;
                 g *= fa;
                 b *= fa;
@@ -442,13 +449,13 @@ final class FieldShell {
             if (diss >= 0 && dd * dd < edge * 6) {
                 glow += (float) Math.exp(-dd * dd / edge) * dissGain;
             }
-            if (form >= 0 && fd * fd < 0.72F) {
+            if (fe && fd * fd < 0.72F) {
                 glow += (float) Math.exp(-fd * fd / 0.12F) * k.fglow;
             }
             if (sd != null) {
                 // свечение кромки рисует текстура-профиль для каждого пикселя (та же формула exp(−d²/0,12)); здесь — его
                 // цвет в вершине: состояние поля со спектром по углу взгляда, как в раскадровке
-                float gk = (diss >= 0 && (form < 0 || dd <= fd) ? dissGain : k.fglow) * k.op * 255;
+                float gk = (diss >= 0 && (!fe || dd <= fd) ? dissGain : k.fglow) * k.op * 255;
                 int gr = (int) (((k.r + (sr - k.r) * 0.6F) * 0.9F + 0.25F) * gk), gg = (int) (((k.g + (sg - k.g) * 0.6F) * 0.9F + 0.25F) * gk),
                         gb = (int) (((k.b + (sb - k.b) * 0.6F) * 0.9F + 0.25F) * gk);
                 glowOut[i] = 0xFF000000 | (gb > 255 ? 255 : gb) << 16 | (gg > 255 ? 255 : gg) << 8 | (gr > 255 ? 255 : gr);

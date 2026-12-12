@@ -128,6 +128,9 @@ final class HoldField {
         boolean fresh = true, seen;
         /** 5н-9: поле-деструктор идёт волнами от излучателей; band — поля удержания не было, видна только полоса перед фронтом. */
         boolean destroy, band, alt;
+        /** Срыв деструктора без питания: докуда дошли волны (путь волны) и шли ли они полосой; lastDiss — фронт прошлого кадра. */
+        float cut = -1, lastDiss;
+        boolean cutBand;
         /** Рябь: удары лучей и частиц по полю (FieldShell.HIT чисел на удар), время прошлого удара лучей. */
         final float[] hits = new float[MAX_HITS * FieldShell.HIT];
         int hitN;
@@ -479,7 +482,8 @@ final class HoldField {
         if (f == null) {
             FIELDS.put(te, f = new Field());
         }
-        if (!f.seen) { // первая встреча (вход в мир, подгрузка чанка): сразу установившееся, без формирования на глазах
+        boolean first = !f.seen;
+        if (first) { // первая встреча (вход в мир, подгрузка чанка): сразу установившееся, без формирования на глазах
             f.seen = true;
             f.st = want == FORM ? ON : OFF;
             f.t0 = now;
@@ -490,7 +494,9 @@ final class HoldField {
         if (destr) {
             if (!f.destroy) { // корзина или самоочистка: поле удержания мгновенно становится деструктором; не было поля — волны идут сразу
                 f.destroy = true;
-                f.band = f.st == OFF || f.st == COLLAPSE || f.st == RELEASE;
+                // первая встреча посреди разборки (вход в мир): контур был, если тело разбирают посреди роста
+                f.band = first ? te.isDead() || te.getBodyStage() >= TileReplicator.STAGES : f.st == OFF || f.st == COLLAPSE || f.st == RELEASE;
+                f.cut = -1;
                 f.st = ON;
                 f.t0 = now;
                 f.hitN = 0;
@@ -498,11 +504,22 @@ final class HoldField {
         } else {
             if (f.destroy) { // деструктор погас (нет энергии) или тело разобрано
                 f.destroy = false;
-                f.st = OFF;
                 f.t0 = now;
+                if (te.isDecaying()) { // питание пропало: поле срывается тем же рваным срывом, что поле удержания; пройденное волнами открыто
+                    f.st = COLLAPSE;
+                    f.fq = 1;
+                    f.fresh = true;
+                    f.cut = f.lastDiss;
+                    f.cutBand = f.band;
+                } else {
+                    f.st = OFF;
+                }
             }
             to(f, want, now);
             step(f, now);
+            if (f.st != COLLAPSE) {
+                f.cut = -1;
+            }
         }
         boolean shown = f.st != OFF;
         if (light != BlockReplicator.Light.OFF) {
@@ -539,11 +556,12 @@ final class HoldField {
         k.stripe = 0;
         k.gain = -1;
         k.waveMode = false;
+        k.cut = -1;
         float op = 1;
         if (f.destroy) {
             // волны от излучателей к поясу (раскадровка: d2 = pr · EMAX · 1,04; вспышка, когда сошлись на поясе)
             float pr = 1 - Math.max(0, Math.min(1, te.getDecayLeft(partialTicks) / Math.max(1e-6F, te.getDecayFrom())));
-            k.diss = pr * s.emMax * 1.04F;
+            k.diss = f.lastDiss = pr * s.emMax * 1.04F;
             k.waveMode = true;
             k.soft = 0.36F;
             k.band = f.band ? 2.5F : 0;
@@ -555,7 +573,11 @@ final class HoldField {
             k.form = ez(q) * r;
             op = 1 + 0.8F * (float) Math.exp(-Math.pow((q - 0.15F) / 0.2F, 2));
         } else if (f.st == COLLAPSE || f.st == HEAL) {
-            if (fq < 1) {
+            if (f.cut >= 0) {
+                k.cut = f.cut;
+                k.fglow = 1 - cq;
+                k.band = f.cutBand ? 2.5F : 0;
+            } else if (fq < 1) {
                 k.form = fq * r;
                 k.fglow = f.st == COLLAPSE ? 1 - cq : 0.4F;
             }
@@ -590,7 +612,7 @@ final class HoldField {
         m.owner = f;
         if (reuse) {
             seen = m.seen;
-        } else if (k.diss >= 0 || k.form >= 0) {
+        } else if (k.diss >= 0 || k.form >= 0 || k.cut >= 0) {
             seen = s.shade(k, camX, camY, camZ, vc, m.sd, m.vglow);
             m.edgeN = s.bands(m.sd, vc, m.vglow, qc, m.ep, m.ec, 0.12F + k.soft * 0.5F, k.stripe, k.time, k.band);
             m.eposF.clear();

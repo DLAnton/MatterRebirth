@@ -717,6 +717,30 @@ public final class CloneDissolve {
 
     private static final Map<TileReplicator, State> STATES = new WeakHashMap<>();
 
+    private static final long[] GUI_NS = new long[7];
+
+    /** Окно машины: время его отрисовки не идёт в замер кадра камеры. */
+    static void guiTimers(TileReplicator te, boolean save) {
+        State s = state(te);
+        if (save) {
+            GUI_NS[0] = s.frameNs;
+            GUI_NS[1] = s.meshNs;
+            GUI_NS[2] = s.bodyNs;
+            GUI_NS[3] = s.glowNs;
+            GUI_NS[4] = s.stageNs;
+            GUI_NS[5] = s.stepNs;
+            GUI_NS[6] = s.dustDrawNs;
+        } else {
+            s.frameNs = GUI_NS[0];
+            s.meshNs = GUI_NS[1];
+            s.bodyNs = GUI_NS[2];
+            s.glowNs = GUI_NS[3];
+            s.stageNs = GUI_NS[4];
+            s.stepNs = GUI_NS[5];
+            s.dustDrawNs = GUI_NS[6];
+        }
+    }
+
     private static State state(TileReplicator te) {
         State s = STATES.get(te);
         if (s == null) {
@@ -853,7 +877,7 @@ public final class CloneDissolve {
             GlStateManager.depthFunc(GL11.GL_LEQUAL);
             float t = (now % 100_000_000_000L) / 1e9F;
             float flick = 0.85F + 0.15F * (float) Math.sin(t * 9);
-            float g = (dead ? 0.5F : 0.75F) * flick;
+            float g = 0.75F * flick; // одна яркость у всех тел, как у пыли
             float[] front = lighten(shimmer, 0.35F);
             // откат: только что пройденные — вполсилы, дальше — полностью; рост: у фронта полностью, хвост — вполсилы
             int mid = grow >= 0 ? ke - Math.max(1, (ke - kf) / 3) : kf + Math.max(1, (ke - kf) / 3);
