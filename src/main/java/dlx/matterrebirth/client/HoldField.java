@@ -127,7 +127,7 @@ final class HoldField {
         float fq = 1, cq0, rq0;
         boolean fresh = true, seen;
         /** 5н-9: поле-деструктор идёт волнами от излучателей; band — поля удержания не было, видна только полоса перед фронтом. */
-        boolean destroy, band;
+        boolean destroy, band, alt;
         /** Рябь: удары лучей и частиц по полю (FieldShell.HIT чисел на удар), время прошлого удара лучей. */
         final float[] hits = new float[MAX_HITS * FieldShell.HIT];
         int hitN;
@@ -293,6 +293,9 @@ final class HoldField {
         IntBuffer ecolI;
         int edgeN;
         boolean edge;
+        /** Чьи цвета лежат в буферах (одна оболочка на все машины) и сколько вершин было видно. */
+        Object owner;
+        int seen;
     }
 
     /** Запас вершин на грани у кромки, разрезанные ступенями свечения (FieldShell.bands). */
@@ -303,27 +306,30 @@ final class HoldField {
     private static boolean pack;
     private static int packTick;
 
-    private static final Mesh[] MESH = new Mesh[2];
+    private static final Mesh[] MESH = new Mesh[4];
     @SuppressWarnings("unchecked")
-    private static final Future<FieldShell>[] JOB = new Future[2];
-    private static final boolean[] meshFailed = new boolean[2];
+    private static final Future<FieldShell>[] JOB = new Future[4];
+    private static final boolean[] meshFailed = new boolean[4];
 
     private static final class Build implements Callable<FieldShell> {
         private final boolean slim;
+        /** Поза погибшего по частям (матрицы читает поток отрисовки) или null — прямая стойка. */
+        private final float[][] pose;
 
-        Build(boolean slim) {
+        Build(boolean slim, float[][] pose) {
             this.slim = slim;
+            this.pose = pose;
         }
 
         @Override
         public FieldShell call() {
-            return FieldShell.build(slim ? CloneRenderer.MUSCLE_BOXES_SLIM : CloneRenderer.MUSCLE_BOXES, CloneRenderer.SCALE);
+            return FieldShell.build(slim ? CloneRenderer.MUSCLE_BOXES_SLIM : CloneRenderer.MUSCLE_BOXES, CloneRenderer.SCALE, pose, CloneRenderer.DEAD_SHIFT);
         }
     }
 
     /** Оболочка, готовая к показу, или null — считается в фоне (первый показ: ~70 мс вне потока отрисовки). */
-    private static Mesh mesh(boolean slim) {
-        int v = slim ? 1 : 0;
+    private static Mesh mesh(boolean slim, boolean dead) {
+        int v = (slim ? 1 : 0) + (dead ? 2 : 0); // погибший обмяк: своя оболочка по его позе (Антон 12.12)
         if (MESH[v] != null) {
             return MESH[v];
         }
@@ -331,7 +337,14 @@ final class HoldField {
             return null;
         }
         if (JOB[v] == null) {
-            JOB[v] = CloneRenderer.PRE.submit(new Build(slim));
+            float[][] pose = null;
+            if (dead) {
+                pose = new float[CloneRenderer.MUSCLE_BOXES.length][];
+                for (int i = 0; i < pose.length; i++) {
+                    pose[i] = CloneDissolve.slumpMatrix(i).clone();
+                }
+            }
+            JOB[v] = CloneRenderer.PRE.submit(new Build(slim, pose));
             return null;
         }
         if (!JOB[v].isDone()) {
@@ -504,7 +517,7 @@ final class HoldField {
         if (!shown || far) {
             return;
         }
-        Mesh m = mesh(CloneRenderer.slim(te));
+        Mesh m = mesh(CloneRenderer.slim(te), te.isDecaying() && te.isDead());
         if (m == null || arraysBad) {
             return;
         }
@@ -569,7 +582,13 @@ final class HoldField {
         long ts = System.nanoTime();
         int seen;
         int[] quads = s.quads, vc = m.vcol, qc = m.qcol;
-        if (k.diss >= 0 || k.form >= 0) {
+        // деструктор: цвета и полосы пересчитываются через кадр (полосы бегут 2,2 в секунду — на глаз то же, цена вдвое меньше)
+        f.alt = !f.alt;
+        boolean reuse = f.destroy && f.alt && m.owner == f;
+        m.owner = f;
+        if (reuse) {
+            seen = m.seen;
+        } else if (k.diss >= 0 || k.form >= 0) {
             seen = s.shade(k, camX, camY, camZ, vc, m.sd, m.vglow);
             m.edgeN = s.bands(m.sd, vc, m.vglow, qc, m.ep, m.ec, 0.12F + k.soft * 0.5F, k.stripe, k.time, k.band);
             m.eposF.clear();
@@ -585,8 +604,11 @@ final class HoldField {
             }
             m.edgeN = 0;
         }
-        m.colInts.clear();
-        m.colInts.put(qc);
+        m.seen = seen;
+        if (!reuse) {
+            m.colInts.clear();
+            m.colInts.put(qc);
+        }
         long shadeNs = System.nanoTime() - ts;
 
         GlStateManager.enableBlend();

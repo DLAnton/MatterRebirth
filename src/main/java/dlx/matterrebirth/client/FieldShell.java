@@ -44,7 +44,14 @@ final class FieldShell {
         float d = 1e9F;
         for (float[] o : b) {
             float hx = (o[3] - o[0]) / 2, hy = (o[4] - o[1]) / 2, hz = (o[5] - o[2]) / 2;
-            float cx = x - (o[0] + o[3]) / 2, cy = y - (o[1] + o[4]) / 2, cz = z - (o[2] + o[5]) / 2;
+            float lx = x, ly = y, lz = z;
+            if (o.length > 6) { // часть в позе (погибший): точку — в свои координаты коробки (поворот обратно, сдвиг обратно)
+                float dx = x - o[15], dy = y - o[16], dz = z - o[17];
+                lx = o[6] * dx + o[7] * dy + o[8] * dz;
+                ly = o[9] * dx + o[10] * dy + o[11] * dz;
+                lz = o[12] * dx + o[13] * dy + o[14] * dz;
+            }
+            float cx = lx - (o[0] + o[3]) / 2, cy = ly - (o[1] + o[4]) / 2, cz = lz - (o[2] + o[5]) / 2;
             float qx = Math.abs(cx) - hx, qy = Math.abs(cy) - hy, qz = Math.abs(cz) - hz;
             float nx = cx / hx, ny = cy / hy, nz = cz / hz, ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
             float pil = ax >= ay && ax >= az ? Math.max(0, 1 - ny * ny) * Math.max(0, 1 - nz * nz)
@@ -59,19 +66,49 @@ final class FieldShell {
 
     /** Оболочка для коробок скина в пикселях клона (MUSCLE_BOXES), scale — пиксель клона в пикселях модели машины. */
     static FieldShell build(float[][] clonePx, float scale) {
+        return build(clonePx, scale, null, 0);
+    }
+
+    /**
+     * То же для тела в позе (погибший обмяк): pose[i] — матрица части i по столбцам (поворот и сдвиг, пиксели клона),
+     * shiftZ — сдвиг всей фигуры назад (CloneRenderer.DEAD_SHIFT). Оболочка обнимает части там, где они лежат.
+     */
+    static FieldShell build(float[][] clonePx, float scale, float[][] pose, float shiftZ) {
         long t0 = System.nanoTime();
-        float[][] b = new float[clonePx.length][6];
+        float[][] b = new float[clonePx.length][pose == null ? 6 : 18];
         float x0 = 1e9F, y0 = 1e9F, z0 = 1e9F, x1 = -1e9F, y1 = -1e9F, z1 = -1e9F;
         for (int i = 0; i < b.length; i++) {
             for (int k = 0; k < 6; k++) {
                 b[i][k] = clonePx[i][k] * scale;
             }
-            x0 = Math.min(x0, b[i][0]);
-            y0 = Math.min(y0, b[i][1]);
-            z0 = Math.min(z0, b[i][2]);
-            x1 = Math.max(x1, b[i][3]);
-            y1 = Math.max(y1, b[i][4]);
-            z1 = Math.max(z1, b[i][5]);
+            if (pose == null) {
+                x0 = Math.min(x0, b[i][0]);
+                y0 = Math.min(y0, b[i][1]);
+                z0 = Math.min(z0, b[i][2]);
+                x1 = Math.max(x1, b[i][3]);
+                y1 = Math.max(y1, b[i][4]);
+                z1 = Math.max(z1, b[i][5]);
+                continue;
+            }
+            float[] a = pose[i], o = b[i];
+            for (int r = 0; r < 3; r++) { // обратный поворот = транспонированный: строка r — столбец r матрицы позы
+                o[6 + r * 3] = a[r * 4];
+                o[7 + r * 3] = a[r * 4 + 1];
+                o[8 + r * 3] = a[r * 4 + 2];
+            }
+            o[15] = a[12] * scale;
+            o[16] = a[13] * scale;
+            o[17] = (a[14] - shiftZ) * scale;
+            for (int c = 0; c < 8; c++) {
+                float x = (c & 1) == 0 ? o[0] : o[3], y = (c & 2) == 0 ? o[1] : o[4], z = (c & 4) == 0 ? o[2] : o[5];
+                float tx = a[0] * x + a[4] * y + a[8] * z + o[15], ty = a[1] * x + a[5] * y + a[9] * z + o[16], tz = a[2] * x + a[6] * y + a[10] * z + o[17];
+                x0 = Math.min(x0, tx);
+                y0 = Math.min(y0, ty);
+                z0 = Math.min(z0, tz);
+                x1 = Math.max(x1, tx);
+                y1 = Math.max(y1, ty);
+                z1 = Math.max(z1, tz);
+            }
         }
         x0 -= 2;
         y0 -= 2;

@@ -458,10 +458,14 @@ final class CloneRenderer {
         GlStateManager.enableDepth();
         GlStateManager.depthMask(true);
         dbgGui = true; // журнал: окно — своими строками (иначе строки камеры и окна чередовались каждый кадр)
+        boolean wasShadow = CloneDissolve.shadow;
+        CloneDissolve.shadow = CloneDissolve.gui = true; // распад в окне — тот же, что в камере, но без пыли
         try {
             body(te, f, growing, te.getDecayLeft(Minecraft.getMinecraft().getRenderPartialTicks()));
         } finally {
             dbgGui = false;
+            CloneDissolve.shadow = wasShadow;
+            CloneDissolve.gui = false;
         }
         // окно рисуется дальше плоским (линия печати, подтверждение корзины): глубина клона им не мешает
         GlStateManager.clear(GL11.GL_DEPTH_BUFFER_BIT);
@@ -1262,7 +1266,7 @@ final class CloneRenderer {
             if (left >= 1 && !dbgGui) {
                 CloneDissolve.prepare(te, skin, slim, true); // 5н-1+: сетки распада — заранее, пока тело цело
             }
-            if (left < 1 && !dbgGui && CloneDissolve.on() && CloneDissolve.drawBody(te, waves, slim, skin, true, -1)) {
+            if (left < 1 && CloneDissolve.on() && CloneDissolve.drawBody(te, waves, slim, skin, true, -1)) { // и в окне машины: тот же вид, что в камере
                 drawn("dead voxels (5н)"); // 5н-1: распад вокселями рельефным фронтом, тело внутри — объёмом
             } else {
                 layer(5, -ALL, clip, slim, skin, NO_TINT, true);
@@ -1274,13 +1278,13 @@ final class CloneRenderer {
         } else if (frozen && st >= TileReplicator.STAGES && skin != null) {
             // целый живой клон под корзиной: те же воксели кожи и объём, что у погибшего, но в своей позе и со своим скином
             hookReload();
-            if (!dbgGui && CloneDissolve.on() && CloneDissolve.drawBody(te, waves, slim, skin, true, false, -1)) {
+            if (CloneDissolve.on() && CloneDissolve.drawBody(te, waves, slim, skin, true, false, -1)) {
                 drawn("whole clone under destructor waves (5н-9)");
             } else { // сетка ещё считается (или распад вокселями выключен): ровные срезы сверху и снизу
                 layer(5, DW_Y - waves * DW_DN, DW_Y + waves * DW_UP, slim, skin, NO_TINT, false);
                 drawn("whole clone, plain cuts");
             }
-        } else if (frozen && st < TileReplicator.STAGES && !dbgGui && CloneDissolve.on() && frozenBody(te, st, f, waves, slim, skin)) {
+        } else if (frozen && st < TileReplicator.STAGES && CloneDissolve.on() && frozenBody(te, st, f, waves, slim, skin)) {
             drawn("frozen body under destructor waves (5н-9)");
         } else {
             hookReload();

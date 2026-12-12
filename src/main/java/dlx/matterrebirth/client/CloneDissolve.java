@@ -65,6 +65,8 @@ public final class CloneDissolve {
 
     /** Выставляет отрисовщик машины: проход теней шейдера (там пыль не рождается и не рисуется). */
     static boolean shadow;
+    /** Рисуется окно машины: как проход теней (без пыли и часов), но сетку можно запросить. */
+    static boolean gui;
 
     /** Включено ли: настройка, подробная отрисовка (ближе detailDistance), не окно машины. */
     static boolean on() {
@@ -751,7 +753,7 @@ public final class CloneDissolve {
         }
         long t0 = System.nanoTime();
         State s = state(te);
-        Mesh m = shadow ? MESHES.get(skin.texture + (slim ? "#slim" : "") + (dead ? "#waves" : "")) : mesh(skin, slim, dead);
+        Mesh m = shadow && !gui ? MESHES.get(skin.texture + (slim ? "#slim" : "") + (dead ? "#waves" : "")) : mesh(skin, slim, dead);
         long t1 = System.nanoTime();
         s.meshNs += t1 - t0;
         if (m == null || m.failed) { // сетка ещё считается в фоне или грузит списки: этот кадр — ровный срез
@@ -938,7 +940,7 @@ public final class CloneDissolve {
     /** Поза погибшего по частям: матрица (по столбцам) из CloneRenderer.slump, считается один раз. */
     private static final Map<Integer, float[]> SLUMP = new HashMap<>();
 
-    private static float[] slumpMatrix(int part) {
+    static float[] slumpMatrix(int part) {
         float[] m = SLUMP.get(part);
         if (m == null) {
             FloatBuffer fb = BufferUtils.createFloatBuffer(16);
@@ -1014,7 +1016,11 @@ public final class CloneDissolve {
         }
         s.frameSpawn += s.spawned - spawned0;
         s.lastDrawMs = System.currentTimeMillis();
-        if (!te.isDestroying() && !Minecraft.getMinecraft().isGamePaused()) { // для теста: ровно ли крошится тело без питания
+        if (te.isDestroying()) {
+            dbgNatSkip = 40; // первые кадры после деструктора не в счёт: пакет сервера поправляет прогноз клиента скачком
+        } else if (dbgNatSkip > 0) {
+            dbgNatSkip--;
+        } else if (!Minecraft.getMinecraft().isGamePaused()) { // для теста: ровно ли крошится тело без питания
             int n = s.spawned - spawned0;
             dbgNatFrames++;
             dbgNatSum += n;
@@ -1026,7 +1032,7 @@ public final class CloneDissolve {
     }
 
     /** Естественный распад застывшего тела (без деструктора): кадров, из них с отрывом пыли, оторвалось всего и больше всего за кадр. */
-    static int dbgNatFrames, dbgNatDustFrames, dbgNatSum, dbgNatMax;
+    static int dbgNatFrames, dbgNatDustFrames, dbgNatSum, dbgNatMax, dbgNatSkip;
 
     /** Края фронта прошли воксели с ключом в (edge, прежний край]: каждый отрывается пылью. */
     private static void spawn(TileReplicator te, State s, Mesh m, float edge) {
