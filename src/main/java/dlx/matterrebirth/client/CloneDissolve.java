@@ -1383,6 +1383,11 @@ public final class CloneDissolve {
         boolean same = s.stStage == st;
         int prev = s.stTop;
         s.stStage = st;
+        if (fl == null && same && top < prev && prev - top <= 24) {
+            // поле путей ещё считается в фоне (первые кадры отката, ≈30 мс): пройденные фронтом ключи не теряются —
+            // отметка фронта стоит, и воксели оторвутся, как только поле будет готово (журнал 12.12: «flow pending»)
+            top = prev;
+        }
         s.stTop = top;
         // первый кадр, фронт стоит или идёт вперёд, скачок (загрузка) — без пыли
         if (fl != null && same && top < prev && prev - top <= 24 && !Minecraft.getMinecraft().isGamePaused()) {
