@@ -192,7 +192,20 @@ final class HoldField {
         IntBuffer colInts;
         int[] vcol, qcol;
         int quads;
+        /** Грани у кромки формирования/срыва, разрезанные по самой кромке, и её бахрома (на кадр). */
+        ByteBuffer epos, ecol;
+        FloatBuffer eposF;
+        IntBuffer ecolI;
+        float[] sd, ep;
+        int[] ec;
+        int edgeN;
     }
+
+    /** Запас вершин на разрезанные грани у кромки (у рваного срыва их больше всего). */
+    private static final int EDGE_VERTS = 48000;
+    /** Сила линии по кромке и ширина её бахромы, px машины. */
+    private static final float EDGE_GAIN = 1.6F, EDGE_FEATHER = 0.45F;
+    static int dbgEdgeSum;
 
     private static final Mesh[] MESH = new Mesh[2];
     @SuppressWarnings("unchecked")
@@ -248,6 +261,13 @@ final class HoldField {
         m.colInts = m.col.asIntBuffer();
         m.vcol = new int[s.nv];
         m.qcol = new int[m.quads * 4];
+        m.sd = new float[s.nv];
+        m.ec = new int[EDGE_VERTS];
+        m.ep = new float[EDGE_VERTS * 3];
+        m.epos = BufferUtils.createByteBuffer(EDGE_VERTS * 12);
+        m.eposF = m.epos.asFloatBuffer();
+        m.ecol = BufferUtils.createByteBuffer(EDGE_VERTS * 4);
+        m.ecolI = m.ecol.asIntBuffer();
         MESH[v] = m;
         RenderDebug.always(null, String.format(java.util.Locale.ROOT, "built holding field shell%s: %d vertices, %d quads, background cpu %.1f ms, "
                 + "path from emitters up to %.2f px", slim ? " slim" : "", s.nv, m.quads, s.cpuNs / 1e6, s.emMax));
@@ -312,6 +332,18 @@ final class HoldField {
     }
 
     /** Состояние поля машины для журнала и теста: «holding», «collapsing 40%»… */
+    /** Для /mrtest: поле этой машины формируется заново с нуля (снимки формирования, когда поле уже стояло). */
+    static void debugForm(TileReplicator te) {
+        Field f = FIELDS.get(te);
+        if (f != null && te != null && te.getWorld() != null) {
+            f.st = FORM;
+            f.t0 = te.getWorld().getTotalWorldTime() / 20.0;
+            f.fq = 1;
+            f.cq0 = f.rq0 = 0;
+            f.fresh = false;
+        }
+    }
+
     static String debugState(TileReplicator te) {
         Field f = FIELDS.get(te);
         return f == null ? "none" : NAMES[f.st];
@@ -408,11 +440,23 @@ final class HoldField {
         float camX = -(mv[0] * mv[12] + mv[1] * mv[13] + mv[2] * mv[14]) / s2, camY = -(mv[4] * mv[12] + mv[5] * mv[13] + mv[6] * mv[14]) / s2,
                 camZ = -(mv[8] * mv[12] + mv[9] * mv[13] + mv[10] * mv[14]) / s2;
         long ts = System.nanoTime();
-        int seen = s.shade(k, camX, camY, camZ, m.vcol);
+        int seen;
         int[] quads = s.quads, vc = m.vcol, qc = m.qcol;
-        for (int i = 0; i < qc.length; i++) {
-            qc[i] = vc[quads[i]];
+        if (k.diss >= 0 || k.form >= 0) {
+            seen = s.shade(k, camX, camY, camZ, vc, m.sd);
+            m.edgeN = s.cut(m.sd, vc, qc, m.ep, m.ec, FieldShell.edgeColor(k, EDGE_GAIN), EDGE_FEATHER);
+            m.eposF.clear();
+            m.eposF.put(m.ep, 0, m.edgeN * 3);
+            m.ecolI.clear();
+            m.ecolI.put(m.ec, 0, m.edgeN);
+        } else {
+            seen = s.shade(k, camX, camY, camZ, vc);
+            for (int i = 0; i < qc.length; i++) {
+                qc[i] = vc[quads[i]];
+            }
+            m.edgeN = 0;
         }
+        dbgEdgeSum += m.edgeN;
         m.colInts.clear();
         m.colInts.put(qc);
         long shadeNs = System.nanoTime() - ts;
@@ -433,6 +477,13 @@ final class HoldField {
             GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 4, m.col);
             GlStateManager.glEnableClientState(GL11.GL_COLOR_ARRAY);
             GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.quads * 4);
+            if (m.edgeN > 0) {
+                m.epos.position(0);
+                m.ecol.position(0);
+                GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 12, m.epos);
+                GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 4, m.ecol);
+                GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.edgeN);
+            }
             GlStateManager.glDisableClientState(GL11.GL_COLOR_ARRAY);
             GlStateManager.glDisableClientState(GL11.GL_VERTEX_ARRAY);
         } catch (Throwable e) {

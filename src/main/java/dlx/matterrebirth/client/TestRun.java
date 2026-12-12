@@ -735,8 +735,9 @@ public final class TestRun {
             MRConfig.PERFORMANCE.fieldVolume = true;
             server("poweron");
             server("grow4");
+            HoldField.debugForm(machine());
         }, 3000, () -> expect("holding".equals(HoldField.debugState(machine())), "holding field is not holding 3 s after power on (" + mode + "): " + HoldField.debugState(machine())))
-                .shots("field_form" + tag, 0.08F, 0.16F, 0.26F, 0.4F));
+                .shots("field_form" + tag, 0.1F, 0.2F, 0.3F, 0.42F));
         s.add(new Step("field (" + mode + "): holding, measuring 4 s", () -> true, () -> {
             HoldField.dbgReset();
             HoldField.dbgGpuOn = true;
