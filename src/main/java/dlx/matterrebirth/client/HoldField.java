@@ -34,7 +34,6 @@ final class HoldField {
     private static final int MAX_HITS = 72, MAX_BEAM_HITS = 48;
     private static final float HIT_DT = 0.15F;
     private static final float[] BEAMS = new float[8 * 6], PART = new float[24 * 3], ENTRY = new float[3];
-    private static float[] rip = new float[0];
     static long dbgRippleNs;
     static int dbgHitSum, dbgRipVerts;
 
@@ -96,11 +95,18 @@ final class HoldField {
         f.hitN = n;
         float[] out = null;
         if (n > 0) {
-            if (rip.length < s.nv) {
-                rip = new float[s.nv];
+            if (f.rip == null || f.rip.length < s.nv) {
+                f.rip = new float[s.nv];
+                f.ripAny = false;
             }
-            dbgRipVerts += s.ripple(h, n, tn, rip);
-            out = rip;
+            f.ripOdd = !f.ripOdd;
+            if (f.ripOdd || !f.ripAny) {
+                dbgRipVerts += s.ripple(h, n, tn, f.rip);
+                f.ripAny = true;
+            }
+            out = f.rip;
+        } else {
+            f.ripAny = false;
         }
         dbgHitSum += n;
         dbgRippleNs += System.nanoTime() - t0;
@@ -124,6 +130,9 @@ final class HoldField {
         final float[] hits = new float[MAX_HITS * FieldShell.HIT];
         int hitN;
         double beamT = -1e9;
+        /** Сила ряби в вершинах: считается через кадр (кольцо за кадр уходит на 0,05 px — глазу не видно). */
+        float[] rip;
+        boolean ripOdd, ripAny;
     }
 
     private static final Map<TileReplicator, Field> FIELDS = new WeakHashMap<>();

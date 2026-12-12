@@ -558,12 +558,15 @@ final class FieldShell {
             }
             float rr = part ? 0.1F + a * 3.2F : 0.25F + a * 5.5F, w = part ? 0.25F : 0.35F, w2 = w * w;
             float ring = (float) Math.pow(1 - a / life, 1.6) * (part ? 0.55F : 0.6F);
+            if (ring < 0.05F) { // кольцо на излёте: самое большое и уже невидимое (вклад в цвет меньше 1/100)
+                continue;
+            }
             float core = (float) Math.exp(-a * (part ? 8 : 5)) * (part ? 0.7F : 0.55F), cw = part ? 0.08F : 0.18F;
-            float coreR = core > 0.02F ? (float) Math.sqrt(cw * 4) : 0, reach = rr + 2 * w;
+            float coreR = core > 0.02F ? (float) Math.sqrt(cw * 4) : 0, reach = rr + 1.7F * w;
             int cx0 = Math.max(0, (int) ((hx - reach - gx0) / GRID)), cx1 = Math.min(gnx - 1, (int) ((hx + reach - gx0) / GRID));
             int cy0 = Math.max(0, (int) ((hy - reach - gy0) / GRID)), cy1 = Math.min(gny - 1, (int) ((hy + reach - gy0) / GRID));
             int cz0 = Math.max(0, (int) ((hz - reach - gz0) / GRID)), cz1 = Math.min(gnz - 1, (int) ((hz + reach - gz0) / GRID));
-            float lo = Math.max(0, rr - 2 * w), lo2 = lo * lo, hi2 = reach * reach, core2 = coreR * coreR;
+            float lo = Math.max(0, rr - 1.7F * w), lo2 = lo * lo, hi2 = reach * reach, core2 = coreR * coreR, iw2 = 1 / w2, icw = 1 / cw;
             for (int cy = cy0; cy <= cy1; cy++) {
                 for (int cz = cz0; cz <= cz1; cz++) {
                     for (int cx = cx0; cx <= cx1; cx++) {
@@ -580,10 +583,10 @@ final class FieldShell {
                             float add = 0;
                             if (d2 >= lo2 && d2 <= hi2) {
                                 float e = (float) Math.sqrt(d2) - rr;
-                                add = (float) Math.exp(-e * e / w2) * ring;
+                                add = expNeg(e * e * iw2) * ring;
                             }
                             if (d2 < core2) {
-                                add += (float) Math.exp(-d2 / cw) * core;
+                                add += expNeg(d2 * icw) * core;
                             }
                             if (add > 0.004F) {
                                 if (out[v] == 0) {
@@ -597,6 +600,24 @@ final class FieldShell {
             }
         }
         return touched;
+    }
+
+    private static final float[] EXP = new float[257];
+
+    static {
+        for (int i = 0; i < EXP.length; i++) {
+            EXP[i] = (float) Math.exp(-i / 64.0);
+        }
+    }
+
+    /** exp(−x) для x от 0 до 4 по таблице (шаг 1/64, между узлами — прямая); дальше — ноль. */
+    private static float expNeg(float x) {
+        if (x >= 4) {
+            return 0;
+        }
+        float f = x * 64;
+        int i = (int) f;
+        return EXP[i] + (EXP[i + 1] - EXP[i]) * (f - i);
     }
 
     /** Точка, где отрезок от a к b входит в поле (в out), или false — не входит. Координаты оболочки. */

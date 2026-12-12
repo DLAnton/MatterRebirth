@@ -519,7 +519,8 @@ public class TileReplicator extends TileEntity implements ITickable {
             tickShownGrowth();
             tickHologram();
             if (decay > 0) {
-                decay = Math.max(0, decay - decayRate); // распад на клиенте идёт сам, пакет приходит в начале, в конце и при смене скорости
+                // отладочное ускорение машины гонит тик сервера несколько раз — клиент считает так же (прогон 18: отставал вчетверо)
+                decay = Math.max(0, decay - decayRate * Math.max(1, MRConfig.DEBUG.debugReplicatorSpeed)); // распад на клиенте идёт сам, пакет приходит в начале, в конце и при смене скорости
             }
             // тревога отката — на красном пике перелива (Антон 14.11); у распада тревоги нет: клон уже погиб
             if (getLookLight() == BlockReplicator.Light.ROLLBACK && !isDecaying()
@@ -1505,7 +1506,7 @@ public class TileReplicator extends TileEntity implements ITickable {
 
     /** Сколько тела ещё не распалось, 0..1 (между тиками — плавно). */
     public float getDecayLeft(float partialTicks) {
-        return decay <= 0 ? 0 : (float) Math.max(0, Math.min(1, decay - partialTicks * decayRate));
+        return decay <= 0 ? 0 : (float) Math.max(0, Math.min(1, decay - partialTicks * decayRate * Math.max(1, MRConfig.DEBUG.debugReplicatorSpeed)));
     }
 
     /** Здоровье клона для экрана и компаратора: целое, вверх (0 только у погибшего). */
