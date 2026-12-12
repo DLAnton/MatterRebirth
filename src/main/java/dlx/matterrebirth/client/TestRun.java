@@ -533,6 +533,12 @@ public final class TestRun {
         // 5н-4: кожа растёт тем же рельефом вокселей, что уходит при откате, частицы материи встают на места вокселей
         // Антон 12.12: густоту частиц сравнить в тесте по производительности — рост мышц с 40 % при 100, 200, 400 и 800 %
         for (int d : new int[]{100, 200, 400, 800}) {
+            // сначала другая стадия: возврат той же стадии с ~48 % (или с отката) на 40 % отрисовщик принимает за откат
+            // и откалывает тысячи вокселей разом (прогон 12.12: 3996 пылинок, кадр 9,66 мс — не из-за густоты)
+            s.add(new Step("dissolve: clone to stage 3 before the density step", () -> true, () -> {
+                server("poweron");
+                server("grow3");
+            }, 700, () -> { }));
             s.add(new Step("dissolve: matter particle density " + d + "%, muscles from 40%, growing 6 s", () -> true, () -> {
                 MRConfig.PERFORMANCE.matterParticles = d;
                 server("poweron");

@@ -647,6 +647,8 @@ public final class CloneDissolve {
         Mesh grMesh;
         /** Камера в модели машины (view) и счётчик кадров до следующего чтения. */
         final float[] cam = new float[3];
+        /** Оси экрана в модели машины (вправо, вверх), единичные: для частиц одной гранью к камере. */
+        final float[] camR = {1, 0, 0}, camU = {0, 1, 0};
         int camAge;
         /** Для /mrtest: вылетело, встало на место до печати, напечатано раньше прилёта, кадров-частиц внутри напечатанного, без пути. */
         int grSpawned, grArrived, grLate, grInside, grNoPath;
@@ -982,12 +984,15 @@ public final class CloneDissolve {
         Tessellator tess = Tessellator.getInstance();
         BufferBuilder buf = tess.getBuffer();
         boolean seeds = !s.seeds.isEmpty();
-        if (seeds) { // 5н-4: частицы роста — плотные кубики, до пыли и ореолов
+        if (seeds || !s.dust.isEmpty()) {
             view(s);
+        }
+        if (seeds) { // 5н-4: частицы роста — плотные кубики, до пыли и ореолов
             GlStateManager.disableBlend();
             GlStateManager.color(1, 1, 1, 1);
             buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
             drawSeeds(s, buf, dt, feet, now, s.cam);
+            qFlush(buf);
             tess.draw();
         }
         GlStateManager.enableBlend();
@@ -1011,15 +1016,27 @@ public final class CloneDissolve {
             float cr = (hot[0] + (lsh[0] - hot[0]) * k) * gain, cg = (hot[1] + (lsh[1] - hot[1]) * k) * gain,
                     cb = (hot[2] + (lsh[2] - hot[2]) * k) * gain;
             int kids = a > 0.2F ? 4 : 1;
+            cr = Math.min(1, cr);
+            cg = Math.min(1, cg);
+            cb = Math.min(1, cb);
+            float cr2 = cr * 2, cg2 = cg * 2, cb2 = cb * 2;
             for (int ch = 0; ch < kids; ch++) {
                 float w = crumb(d, ch, a, boxes, hT, o);
                 float size = d.sz * (kids > 1 ? 0.55F : 1) * (float) Math.pow(Math.max(0, fade), 0.7) * w * (d.inner ? 0.8F : 1);
                 if (size < 0.02F) {
                     continue;
                 }
-                cubeColor(buf, o[0], o[1], o[2], size / 2, cr, cg, cb);
+                if (kids == 1) {
+                    cubeColor(buf, o[0], o[1], o[2], size / 2, cr, cg, cb);
+                } else if (cr2 <= 1 && cg2 <= 1 && cb2 <= 1) {
+                    flat(buf, o[0], o[1], o[2], size / 2, cr2, cg2, cb2, s.camR, s.camU);
+                } else { // яркая: вдвое не уместить в один цвет — две грани
+                    flat(buf, o[0], o[1], o[2], size / 2, cr, cg, cb, s.camR, s.camU);
+                    flat(buf, o[0], o[1], o[2], size / 2, cr, cg, cb, s.camR, s.camU);
+                }
             }
         }
+        qFlush(buf);
         tess.draw();
         GlStateManager.depthMask(true);
         GlStateManager.disableBlend();
@@ -1053,6 +1070,11 @@ public final class CloneDissolve {
         float s2 = Math.max(1e-9F, m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
         for (int j = 0; j < 3; j++) {
             s.cam[j] = -(m[j * 4] * m[12] + m[j * 4 + 1] * m[13] + m[j * 4 + 2] * m[14]) / s2;
+        }
+        float sc = (float) Math.sqrt(s2);
+        for (int j = 0; j < 3; j++) {
+            s.camR[j] = m[j * 4] / sc;
+            s.camU[j] = m[j * 4 + 1] / sc;
         }
     }
 
@@ -1328,7 +1350,6 @@ public final class CloneDissolve {
     }
 
     private static void cubeColor(BufferBuilder buf, float x, float y, float z, float h, float r, float g, float b) {
-        dbgQuads += 6;
         // вспышка выгорания поднимает яркость до 1,8: BufferBuilder.color обрезает число до байта, и цвет «переворачивался»
         // в зелёный (Антон 12.12). Как в раскадровке — каждый канал не больше 1.
         r = Math.min(1, r);
@@ -1343,12 +1364,62 @@ public final class CloneDissolve {
         quad(buf, x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1, r, g, b);
     }
 
+    /**
+     * Грани частиц пишутся в буфер пачкой (addVertexData), а не по вершине: замер 12.12 — 0,13 мкс процессора на грань
+     * при записи по вершине, время кадра росло прямо с числом граней. Вершина — 4 числа: x, y, z, цвет.
+     */
+    private static final int[] QV = new int[16 * 64];
+    private static int qn;
+    private static final boolean LE = java.nio.ByteOrder.nativeOrder() == java.nio.ByteOrder.LITTLE_ENDIAN;
+
+    private static int rgb(float r, float g, float b) {
+        int ir = (int) (Math.min(1, Math.max(0, r)) * 255), ig = (int) (Math.min(1, Math.max(0, g)) * 255), ib = (int) (Math.min(1, Math.max(0, b)) * 255);
+        return LE ? 0xFF000000 | ib << 16 | ig << 8 | ir : ir << 24 | ig << 16 | ib << 8 | 0xFF;
+    }
+
     private static void quad(BufferBuilder buf, float ax, float ay, float az, float bx, float by, float bz, float cx, float cy,
                              float cz, float dx, float dy, float dz, float r, float g, float b) {
-        buf.pos(ax, ay, az).color(r, g, b, 1F).endVertex();
-        buf.pos(bx, by, bz).color(r, g, b, 1F).endVertex();
-        buf.pos(cx, cy, cz).color(r, g, b, 1F).endVertex();
-        buf.pos(dx, dy, dz).color(r, g, b, 1F).endVertex();
+        if (qn + 16 > QV.length) {
+            qFlush(buf);
+        }
+        int c = rgb(r, g, b), n = qn;
+        int[] q = QV;
+        q[n] = Float.floatToRawIntBits(ax);
+        q[n + 1] = Float.floatToRawIntBits(ay);
+        q[n + 2] = Float.floatToRawIntBits(az);
+        q[n + 3] = c;
+        q[n + 4] = Float.floatToRawIntBits(bx);
+        q[n + 5] = Float.floatToRawIntBits(by);
+        q[n + 6] = Float.floatToRawIntBits(bz);
+        q[n + 7] = c;
+        q[n + 8] = Float.floatToRawIntBits(cx);
+        q[n + 9] = Float.floatToRawIntBits(cy);
+        q[n + 10] = Float.floatToRawIntBits(cz);
+        q[n + 11] = c;
+        q[n + 12] = Float.floatToRawIntBits(dx);
+        q[n + 13] = Float.floatToRawIntBits(dy);
+        q[n + 14] = Float.floatToRawIntBits(dz);
+        q[n + 15] = c;
+        qn = n + 16;
+        dbgQuads++;
+    }
+
+    /** Накопленные грани — в буфер отрисовки (перед каждым tess.draw()). */
+    private static void qFlush(BufferBuilder buf) {
+        if (qn > 0) {
+            buf.addVertexData(qn == QV.length ? QV : Arrays.copyOf(QV, qn));
+            qn = 0;
+        }
+    }
+
+    /**
+     * Мелкая частица (крошка) одной гранью к камере вместо куба: на экране это несколько пикселей, разницы не видно, а
+     * граней втрое-вшестеро меньше. Квадрат чуть шире куба — как его силуэт. R, U — оси экрана в модели машины.
+     */
+    private static void flat(BufferBuilder buf, float x, float y, float z, float h, float r, float g, float b, float[] R, float[] U) {
+        float k = h * 1.15F, rx = R[0] * k, ry = R[1] * k, rz = R[2] * k, ux = U[0] * k, uy = U[1] * k, uz = U[2] * k;
+        quad(buf, x - rx - ux, y - ry - uy, z - rz - uz, x + rx - ux, y + ry - uy, z + rz - uz, x + rx + ux, y + ry + uy, z + rz + uz,
+                x - rx + ux, y - ry + uy, z - rz + uz, r, g, b);
     }
 
     // =================================================================================================================
@@ -2452,14 +2523,17 @@ public final class CloneDissolve {
                 if (size < 0.02F) {
                     continue;
                 }
-                cube3(buf, ox, oy, oz, size / 2, cr, cg, cb, cam);
+                if (kids == 1) {
+                    cube3(buf, ox, oy, oz, size / 2, cr, cg, cb, cam);
+                } else {
+                    flat(buf, ox, oy, oz, size / 2, cr * 0.9F, cg * 0.9F, cb * 0.9F, s.camR, s.camU);
+                }
             }
         }
     }
 
     /** Три грани кубика, обращённые к камере cam (модель машины). */
     private static void cube3(BufferBuilder buf, float x, float y, float z, float h, float r, float g, float b, float[] cam) {
-        dbgQuads += 3;
         float x0 = x - h, x1 = x + h, y0 = y - h, y1 = y + h, z0 = z - h, z1 = z + h;
         float fx = cam[0] > x ? x1 : x0, fy = cam[1] > y ? y1 : y0, fz = cam[2] > z ? z1 : z0;
         quad(buf, fx, y0, z0, fx, y0, z1, fx, y1, z1, fx, y1, z0, r * 0.8F, g * 0.8F, b * 0.8F);
