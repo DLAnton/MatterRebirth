@@ -136,7 +136,7 @@ public class TileReplicator extends TileEntity implements ITickable {
 
     /** Что машина делает сейчас; строка состояния окна. Порядок значений передаётся в окно числом: не менять. */
     // порядок важен: окно получает номер (ordinal); новые значения только в конец
-    public enum Status { IDLE, GROWING, NEED_UU, PAUSED, LOW_POWER, ROLLBACK, READY, NO_POWER, CHARGING, OVERLOAD, DEAD }
+    public enum Status { IDLE, GROWING, NEED_UU, PAUSED, LOW_POWER, ROLLBACK, READY, NO_POWER, CHARGING, OVERLOAD, DEAD, DISASSEMBLY, DECAY }
 
     // --- поддержание готового клона (этап 4в, решения Антона 08.11) ---
 
@@ -307,6 +307,18 @@ public class TileReplicator extends TileEntity implements ITickable {
     private double decayRate;
     /** UU распада, ещё не пришедшая в бак, mB. */
     private double decayUu;
+    /**
+     * Поле-деструктор (5н-8, часть 2). destroy — команда в силе: корзина, самоочистка с «растить заново» или «Начать рост»
+     * у распадающегося тела; destroyOn — поле работает (в этот тик хватило 2 × holdEu), иначе тело рассыпается само;
+     * dropPattern — корзина: в конце убрать и шаблон; regrow — «Начать рост» посреди распада: в конце рост начнётся сам.
+     */
+    private boolean destroy, destroyOn, dropPattern, regrow;
+    /**
+     * Что стояло в камере, когда началась разборка: стадия (STAGES — целое тело) и доля её роста; decayFrom — доля
+     * целого тела в тот момент. Клиент рисует по ним застывшее тело, пока его разбирают.
+     */
+    private int bodyStage;
+    private double bodyPart, decayFrom;
     // считаются каждый тик, не сохраняются
     private Status status = Status.IDLE;
     private int uuShort;
@@ -1248,7 +1260,7 @@ public class TileReplicator extends TileEntity implements ITickable {
                 break;
             case "decayfast": // /mrtest dissolve (5н-8): идущий распад — на быструю разборку
                 if (decay > 0) {
-                    decayRate = decayRate(true);
+                    destroy = true; // поле-деструктор: дальше tickDecay сам возьмёт энергию и скорость
                     sync();
                 }
                 break;
@@ -1309,9 +1321,7 @@ public class TileReplicator extends TileEntity implements ITickable {
             return;
         }
         if (decay > 0) {
-            storeInput(in); // распаду энергия не нужна
-            status = Status.DEAD;
-            tickDecay();
+            tickDecay(in); // сам распад энергии не просит, поле-деструктор — 2 × удержание
             return;
         }
         if (dead) {
@@ -1456,32 +1466,88 @@ public class TileReplicator extends TileEntity implements ITickable {
         lifeUu = 0;
         healthFalling = false;
         decay = 1;
-        decayRate = decayRate(repeat);
+        decayFrom = 1;
+        bodyStage = STAGES;
+        bodyPart = 0;
+        destroy = repeat; // самоочистка: с «растить заново» машина сама включает деструктор (если есть питание)
+        destroyOn = false;
+        dropPattern = false;
+        regrow = false;
+        decayRate = decayRate(false);
         decayUu = grown * refundShare;
         paused = true;
         dead = true;
         status = Status.DEAD;
         sync();
         debug(String.format(Locale.ROOT, "clone died: decay starts, %.1f mB will return over %d ticks (%s), repeat %s",
-                decayUu, (int) Math.ceil(1 / decayRate), repeat ? "fast, growth restarts after it" : "natural, twice the growth time", repeat));
+                decayUu, (int) Math.ceil(1 / decayRate), repeat ? "destructor if powered, growth restarts after it" : "natural, twice the growth time", repeat));
     }
 
-    /** Один тик распада: равная доля оставшейся UU уходит в бак; в конце с «растить заново» рост начинается сам. */
-    private void tickDecay() {
+    /** Энергия поля-деструктора за тик: вдвое больше удержания (следует за настройкой сервера). */
+    public static double destroyEu() {
+        return 2 * holdEu;
+    }
+
+    /**
+     * Один тик разборки тела. Команда деструктора в силе и энергии хватает (2 × holdEu из пришедшего и запаса) — поле
+     * работает, тело уходит в 20 раз быстрее роста; нет — рассыпается само, вдвое медленнее роста. Питание вернулось —
+     * поле включается снова (не раньше, чем в запасе наберётся на секунду работы: без мигания при слабом входе).
+     * Равная доля оставшейся UU уходит в бак; в конце корзина убирает шаблон, «растить заново» начинает рост.
+     */
+    private void tickDecay(double in) {
+        double need = destroyEu(), have = in + sink.getEnergyStored();
+        boolean on = destroy && (destroyOn ? have >= need - EPS : in >= need - EPS || have >= need * 20);
+        if (on) {
+            holdFrom(in, need);
+        } else {
+            storeInput(in);
+        }
+        double rate = decayRate(on);
+        boolean changed = on != destroyOn || rate != decayRate;
+        destroyOn = on;
+        decayRate = rate;
+        status = dead && !dropPattern ? Status.DEAD : on ? Status.DISASSEMBLY : Status.DECAY;
+        if (changed) {
+            sync();
+            debug(String.format(Locale.ROOT, "decay: destructor %s (%s), %.1f%% of the body left, %d ticks to the end, %.0f EU/t",
+                    on ? "on" : "off", destroy ? "commanded" : "not commanded", decay * 100, (int) Math.ceil(decay / decayRate), on ? need : 0));
+        }
         double step = Math.min(decay, decayRate), part = decayUu * step / decay;
         decay = decay - step < 1e-9 ? 0 : decay - step;
         decayUu = decay > 0 ? Math.max(0, decayUu - part) : 0;
+        secondsLeft = (int) Math.ceil(decay / decayRate / 20 - EPS);
         returnUu(part);
         if (decay > 0) {
             markSaveDirty();
             return;
         }
-        if (repeat) {
+        endDecay();
+    }
+
+    /** Тело разобрано до конца: корзина убирает шаблон, «растить заново» или «Начать рост» начинают рост. */
+    private void endDecay() {
+        boolean drop = dropPattern, grow = !drop && (repeat || regrow);
+        decay = 0;
+        decayUu = 0;
+        secondsLeft = 0;
+        destroy = false;
+        destroyOn = false;
+        dropPattern = false;
+        regrow = false;
+        if (drop) {
+            refundAcc = 0;
+            paused = false;
             dead = false;
+            pattern = ItemStack.EMPTY;
+            status = Status.IDLE;
+        } else if (grow) {
+            dead = false;
+            paused = false;
+        } else if (!dead) {
             paused = false;
         }
         sync();
-        debug("decay finished, tank now " + tank.getFluidAmount() + " mB" + (repeat ? ", repeat: growth restarts" : ""));
+        debug("decay finished, tank now " + tank.getFluidAmount() + " mB" + (drop ? ", trash: pattern removed" : grow ? ", growth restarts" : ""));
     }
 
     /** Распад прерван (новый рост, корзина, смена шаблона): остаток его UU приходит в бак сразу. */
@@ -1492,6 +1558,35 @@ public class TileReplicator extends TileEntity implements ITickable {
             decayUu = 0;
             decay = 0;
         }
+    }
+
+    /** Поле-деструктор работает (на клиенте — для отрисовки поля и волн). */
+    public boolean isDestroying() {
+        return decay > 0 && destroyOn;
+    }
+
+    /** Деструктор скомандован (корзина, самоочистка), даже если сейчас не хватает энергии. */
+    public boolean isDestroyCommanded() {
+        return decay > 0 && destroy;
+    }
+
+    /** Корзина уже нажата: в конце разборки шаблон уберётся. */
+    public boolean isTrashing() {
+        return decay > 0 && dropPattern;
+    }
+
+    /** Что стояло в камере в начале разборки: стадия (STAGES — целое тело) и доля её роста. */
+    public int getBodyStage() {
+        return decay > 0 ? bodyStage : 0;
+    }
+
+    public float getBodyPart() {
+        return decay > 0 ? (float) bodyPart : 0;
+    }
+
+    /** Доля целого тела в начале разборки (волны идут от неё к нулю). */
+    public float getDecayFrom() {
+        return decay > 0 ? (float) Math.max(1e-6, decayFrom) : 0;
     }
 
     /** Доля целого тела, разбираемая за тик сейчас (для журнала и /mrtest). */
@@ -1592,7 +1687,10 @@ public class TileReplicator extends TileEntity implements ITickable {
 
     /** Что машина тратит сейчас: рост, жизнь готового клона, удержание выращенного или ничего (EU_USE_*). */
     public int euUseKind() {
-        if (dead || pattern.isEmpty()) {
+        if (decay > 0 && destroyOn) {
+            return EU_USE_DESTROY;
+        }
+        if (dead || pattern.isEmpty() || decay > 0) {
             return EU_USE_NONE;
         }
         if (stage >= STAGES) {
@@ -1605,7 +1703,7 @@ public class TileReplicator extends TileEntity implements ITickable {
         return hasGrowth() && s != Status.ROLLBACK ? EU_USE_HOLD : EU_USE_NONE;
     }
 
-    public static final int EU_USE_NONE = 0, EU_USE_GROW = 1, EU_USE_LIFE = 2, EU_USE_HOLD = 3;
+    public static final int EU_USE_NONE = 0, EU_USE_GROW = 1, EU_USE_LIFE = 2, EU_USE_HOLD = 3, EU_USE_DESTROY = 4;
 
     /** Сколько машина тратит сейчас, EU/t (по euUseKind). */
     public double euUseNow() {
@@ -1616,6 +1714,8 @@ public class TileReplicator extends TileEntity implements ITickable {
                 return lifeEu;
             case EU_USE_HOLD:
                 return holdEu;
+            case EU_USE_DESTROY:
+                return destroyEu();
             default:
                 return 0;
         }
@@ -2194,6 +2294,14 @@ public class TileReplicator extends TileEntity implements ITickable {
             cyclePattern(id == BUTTON_NEXT ? 1 : -1);
         } else if (id == BUTTON_TRASH) {
             reset();
+        } else if (id == BUTTON_PAUSE && decay > 0) {
+            // «Начать рост» посреди распада: тело мгновенно не исчезает — включается деструктор, рост начнётся после него
+            if (!dropPattern && !regrow) {
+                regrow = true;
+                destroy = true;
+                sync();
+                debug(String.format(Locale.ROOT, "start growth during decay: destructor commanded, %.1f%% of the body left", decay * 100));
+            }
         } else if (id == BUTTON_PAUSE) {
             if (canPause()) {
                 paused = !paused;
@@ -2206,10 +2314,10 @@ public class TileReplicator extends TileEntity implements ITickable {
         } else if (id == BUTTON_REPEAT) {
             if (!pattern.isEmpty()) {
                 repeat = !repeat;
-                if (decay > 0) { // «растить заново» посреди распада меняет его скорость
-                    decayRate = decayRate(repeat);
-                    debug(String.format(Locale.ROOT, "repeat %s during decay: %.1f%% of the body left, now %d ticks to the end", repeat, decay * 100,
-                            (int) Math.ceil(decay / decayRate)));
+                if (decay > 0 && !dropPattern && !regrow) { // «растить заново» посреди распада включает и снимает самоочистку
+                    destroy = repeat;
+                    debug(String.format(Locale.ROOT, "repeat %s during decay: %.1f%% of the body left, destructor %s", repeat, decay * 100,
+                            destroy ? "commanded" : "called off"));
                 }
                 sync();
             }
@@ -2229,7 +2337,35 @@ public class TileReplicator extends TileEntity implements ITickable {
 
     /** Корзина: есть шаблон. Если в камере что-то есть, окно сначала спрашивает подтверждение (решение Антона 07.11). */
     public boolean canReset() {
-        return !pattern.isEmpty();
+        if (pattern.isEmpty() || decay > 0 && dropPattern) {
+            return false; // корзина уже нажата: тело разбирается, шаблон уйдёт в конце
+        }
+        // убрать тело можно только деструктором, а ему нужна энергия (5н-8); пустую камеру корзина чистит и так
+        return !hasGrowth() && decay <= 0 || sink.getEnergyStored() >= destroyEu() - EPS;
+    }
+
+    /** Сколько секунд деструктор будет разбирать то, что стоит в камере сейчас (для подтверждения корзины). */
+    public int resetSeconds() {
+        double part = decay > 0 ? decay : grownShare();
+        return (int) Math.ceil(part / decayRate(true) / 20 - EPS);
+    }
+
+    /** Выращенная доля целого тела, 0..1 — по ценам стадий (они же доли времени роста). */
+    private double grownShare() {
+        if (!hasGrowth()) {
+            return 0;
+        }
+        double all = 0, grown = 0;
+        for (int i = 0; i < STAGES; i++) {
+            all += costs[i];
+            if (i < stage) {
+                grown += costs[i];
+            }
+        }
+        if (stage < STAGES) {
+            grown += progress / stageTotal() * stageCost();
+        }
+        return all <= 0 ? 0 : Math.max(0, Math.min(1, grown / all));
     }
 
     /**
@@ -2264,6 +2400,56 @@ public class TileReplicator extends TileEntity implements ITickable {
         if (!canReset()) {
             return;
         }
+        if (decay > 0) { // тело уже распадается: корзина включает деструктор и в конце уберёт шаблон
+            destroy = true;
+            dropPattern = true;
+            regrow = false;
+            sync();
+            debug(String.format(Locale.ROOT, "trash during decay: destructor commanded, %.1f%% of the body left, pattern goes at the end", decay * 100));
+            return;
+        }
+        double share = grownShare();
+        if (share > 1e-6) {
+            // в камере есть выращенное: его разбирает поле-деструктор. Неистраченная UU текущей стадии — в бак сразу,
+            // с выращенного — 1/4 по мере разборки
+            double grown = 0;
+            for (int i = 0; i < Math.min(stage, STAGES); i++) {
+                grown += costs[i];
+            }
+            int unbuilt = 0;
+            double built = 0;
+            if (stage < STAGES) {
+                built = progress / stageTotal();
+                grown += built * stageCost();
+                unbuilt = (int) Math.ceil(Math.max(0, paid - built) * stageCost() - EPS);
+            }
+            bodyStage = stage;
+            bodyPart = built;
+            decayFrom = share;
+            decay = share;
+            decayUu = grown * refundShare;
+            decayRate = decayRate(false);
+            destroy = true;
+            destroyOn = false;
+            dropPattern = true;
+            regrow = false;
+            debug(String.format(Locale.ROOT, "trash: destructor starts on %.1f%% of a body (stage %d, %.1f%% of it), %d mB back at once, %.1f mB as it goes, %d ticks, %s",
+                    share * 100, bodyStage, built * 100, unbuilt, decayUu, (int) Math.ceil(share / decayRate(true)), debugDetails()));
+            stage = 0;
+            progress = 0;
+            paid = 0;
+            takeStageValues();
+            refund(unbuilt);
+            paused = true;
+            charging = false;
+            health = 0;
+            lifeUu = 0;
+            healthFalling = false;
+            dead = false;
+            status = Status.DISASSEMBLY;
+            sync();
+            return;
+        }
         int back = resetUu();
         debug("trash: " + back + " mB returned (tank was " + tank.getFluidAmount() + " mB), " + debugDetails());
         stage = 0;
@@ -2285,7 +2471,7 @@ public class TileReplicator extends TileEntity implements ITickable {
 
     /** Сменить шаблон стрелками можно, только пока камера пуста; иначе сначала корзина. */
     public boolean canChangePattern() {
-        return !hasGrowth();
+        return !hasGrowth() && decay <= 0; // тело в камере (и распадающееся) убирает только корзина
     }
 
     private void cyclePattern(int dir) {
@@ -2661,6 +2847,14 @@ public class TileReplicator extends TileEntity implements ITickable {
         decay = tag.hasKey("BodyLeft") ? Math.max(0, Math.min(1, tag.getDouble("BodyLeft"))) : Math.max(0, Math.min(1200, tag.getInteger("Decay"))) / 1200.0;
         decayRate = tag.hasKey("DecayRate") ? Math.max(1e-7, tag.getDouble("DecayRate")) : decayRate(true);
         decayUu = decay > 0 ? Math.max(0, tag.getDouble("DecayUu")) : 0;
+        // до части 2 разборка была только у погибшего целого тела; быстрая (старый «Decay») = деструктор
+        decayFrom = decay <= 0 ? 0 : tag.hasKey("DecayFrom") ? Math.max(decay, Math.min(1, tag.getDouble("DecayFrom"))) : 1;
+        bodyStage = decay <= 0 ? 0 : tag.hasKey("BodyStage") ? Math.max(0, Math.min(STAGES, tag.getInteger("BodyStage"))) : STAGES;
+        bodyPart = decay > 0 ? Math.max(0, Math.min(1, tag.getDouble("BodyPart"))) : 0;
+        destroy = decay > 0 && (tag.hasKey("Destroy") ? tag.getBoolean("Destroy") : decayRate > decayRate(false) * 2);
+        destroyOn = decay > 0 && tag.getBoolean("DestroyOn");
+        dropPattern = decay > 0 && tag.getBoolean("DropPattern");
+        regrow = decay > 0 && tag.getBoolean("Regrow");
         charging = tag.getBoolean("Charging");
         // у готового клона без записи здоровья (мир до 4в) — полное здоровье
         health = stage >= STAGES ? (tag.hasKey("Health") ? Math.max(0, Math.min(MAX_HEALTH, tag.getDouble("Health"))) : MAX_HEALTH) : 0;
@@ -2736,6 +2930,13 @@ public class TileReplicator extends TileEntity implements ITickable {
         tag.setDouble("BodyLeft", decay);
         tag.setDouble("DecayRate", decayRate);
         tag.setDouble("DecayUu", decayUu);
+        tag.setDouble("DecayFrom", decayFrom);
+        tag.setInteger("BodyStage", bodyStage);
+        tag.setDouble("BodyPart", bodyPart);
+        tag.setBoolean("Destroy", destroy);
+        tag.setBoolean("DestroyOn", destroyOn);
+        tag.setBoolean("DropPattern", dropPattern);
+        tag.setBoolean("Regrow", regrow);
         tag.setBoolean("Charging", charging);
         tag.setDouble("Health", health);
         tag.setDouble("LifeUu", lifeUu);

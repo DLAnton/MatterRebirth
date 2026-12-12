@@ -3429,6 +3429,10 @@ public class NeuroScreen extends GuiScreen {
                     return "low_power"; // запаса нет, а откатывать нечего — как «Мало EU», в подробности «EU нет»
                 case READY:
                     return "ready";
+                case DISASSEMBLY:
+                    return "disassembly"; // 5н-8: тело разбирает поле-деструктор
+                case DECAY:
+                    return "decay"; // тело рассыпается само: деструктору не хватает энергии
                 default:
                     return "idle";
             }

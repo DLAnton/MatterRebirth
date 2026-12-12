@@ -151,8 +151,8 @@ public class GuiReplicator extends GuiContainer {
     }
 
     // подтверждение корзины в самом экране (макет 07.11): рамка 80x42, кнопки «Да» и «Нет» 22x12
-    private static final int CONF_X = SX + 8, CONF_Y = SY + 24, CONF_W = SW - 16, CONF_H = 42;
-    private static final int YES_X = CONF_X + 8, NO_X = CONF_X + CONF_W - 30, CONF_BTN_Y = CONF_Y + 26;
+    private static final int CONF_X = SX + 8, CONF_Y = SY + 19, CONF_W = SW - 16, CONF_H = 52;
+    private static final int YES_X = CONF_X + 8, NO_X = CONF_X + CONF_W - 30, CONF_BTN_Y = CONF_Y + 36;
 
     private final ContainerReplicator container;
     /**
@@ -225,6 +225,11 @@ public class GuiReplicator extends GuiContainer {
         } else if (buttonAt(TRASH_X, mx, my)) {
             if (trashOn()) {
                 tip.add(I18n.format("gui.matterrebirth.replicator.trash"));
+            } else if (hasPattern() && !container.getTile().isTrashing()
+                    && (container.hasGrowth() || container.getTile().isDecaying())) {
+                // 5н-8: тело в камере убирает только поле-деструктор — без энергии корзина тёмная, подсказка говорит почему
+                tip.addAll(java.util.Arrays.asList(I18n.format("gui.matterrebirth.replicator.trash_no_power_tip",
+                        container.getHoldEu() * 2).split("\\\\n")));
             }
         } else if (my >= BTN_Y && my < BTN_Y + 12 && mx >= REPEAT_X + 12 && mx < TRASH_X) {
             String statusTip = statusTip();
@@ -481,7 +486,13 @@ public class GuiReplicator extends GuiContainer {
 
     /** Корзина: есть шаблон (при непустой камере — через подтверждение). Те же правила: TileReplicator.canReset. */
     private boolean trashOn() {
-        return powered() && hasPattern();
+        // тело в камере убирает только поле-деструктор, ему нужна энергия; идущая разборка корзиной не повторяется (5н-8)
+        return powered() && hasPattern() && container.canReset();
+    }
+
+    /** Секунды как м:сс. */
+    private static String clock(int sec) {
+        return sec / 60 + ":" + (sec % 60 < 10 ? "0" : "") + sec % 60;
     }
 
     private static boolean confirmButtonAt(int x, int mx, int my) {
@@ -502,6 +513,9 @@ public class GuiReplicator extends GuiContainer {
         back = fontRenderer.trimStringToWidth(back, maxW);
         fontRenderer.drawString(title, cx - fontRenderer.getStringWidth(title) / 2, CONF_Y + 4, WHITE);
         fontRenderer.drawString(back, cx - fontRenderer.getStringWidth(back) / 2, CONF_Y + 14, GREY);
+        // 5н-8: тело разбирает поле-деструктор — сколько это займёт (UU приходит по мере разборки)
+        String time = fontRenderer.trimStringToWidth(I18n.format("gui.matterrebirth.replicator.confirm_time", clock(container.getResetSeconds())), maxW);
+        fontRenderer.drawString(time, cx - fontRenderer.getStringWidth(time) / 2, CONF_Y + 24, GREY);
         drawConfirmButton(YES_X, I18n.format("gui.matterrebirth.replicator.confirm_yes"),
                 confirmButtonAt(YES_X, mx, my) ? 0xE05050 : 0xAA2828, 0xFF7878, mx, my);
         drawConfirmButton(NO_X, I18n.format("gui.matterrebirth.replicator.confirm_no"),
@@ -543,7 +557,11 @@ public class GuiReplicator extends GuiContainer {
         }
         switch (container.getStatus()) {
             case DEAD:
-                return I18n.format("gui.matterrebirth.replicator.dead_tip", refundLine());
+                return I18n.format("gui.matterrebirth.replicator.dead_tip", refundLine(), container.getHoldEu() * 2);
+            case DISASSEMBLY:
+                return I18n.format("gui.matterrebirth.replicator.disassembly_tip", container.getHoldEu() * 2, refundLine());
+            case DECAY:
+                return I18n.format("gui.matterrebirth.replicator.decay_tip", container.getHoldEu() * 2, refundLine());
             case NEED_UU:
                 return I18n.format("gui.matterrebirth.replicator.need_uu_tip", container.getUuShort());
             case LOW_POWER:
@@ -641,7 +659,7 @@ public class GuiReplicator extends GuiContainer {
                 id = TileReplicator.BUTTON_REPEAT;
             }
             if (id < 0 && buttonAt(TRASH_X, mx, my) && trashOn()) {
-                if (container.hasGrowth()) {
+                if (container.hasGrowth() || container.getTile().isDecaying()) {
                     // в камере что-то есть: сначала подтверждение в экране (решение Антона 07.11)
                     confirming = true;
                     mc.getSoundHandler().playSound(PositionedSoundRecord.getMasterRecord(SoundEvents.UI_BUTTON_CLICK, 1.0F));
@@ -1067,6 +1085,14 @@ public class GuiReplicator extends GuiContainer {
             case READY:
                 status = I18n.format("gui.matterrebirth.replicator.ready");
                 color = DONE;
+                break;
+            case DISASSEMBLY: // 5н-8: поле-деструктор разбирает тело — перелив, как у поля; рядом остаток времени
+                status = I18n.format("gui.matterrebirth.replicator.disassembly") + " " + clock(container.getSecondsLeft());
+                color = Shimmer.color(mc.world);
+                break;
+            case DECAY: // деструктору не хватает энергии: тело рассыпается само
+                status = I18n.format("gui.matterrebirth.replicator.decay") + " " + clock(container.getSecondsLeft());
+                color = RED;
                 break;
             case DEAD:
                 status = I18n.format("gui.matterrebirth.replicator.dead");

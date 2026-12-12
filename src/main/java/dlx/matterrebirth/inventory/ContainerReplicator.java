@@ -37,6 +37,8 @@ public class ContainerReplicator extends Container {
     private int uuShort;
     private boolean growth;
     private int resetUu;
+    private int resetSeconds;
+    private boolean canReset;
     private int health;
     private int healthMille;
     private int uuDays;
@@ -58,6 +60,8 @@ public class ContainerReplicator extends Container {
     private int sentUuShort = -1;
     private int sentGrowth = -1;
     private int sentResetUu = -1;
+    private int sentResetSeconds = -1;
+    private int sentCanReset = -1;
     private int sentHealth = -1;
     private int sentHealthMille = -1;
     private int sentGrowEu = -1;
@@ -124,6 +128,8 @@ public class ContainerReplicator extends Container {
         int sec = Math.min(Short.MAX_VALUE, tile.getSecondsLeft());
         int uu = Math.min(Short.MAX_VALUE, tile.getUuShort());
         int g = tile.hasGrowth() ? 1 : 0;
+        int backSec = Math.min(Short.MAX_VALUE, tile.resetSeconds()); // 5н-8: сколько деструктор будет разбирать тело
+        int canTrash = tile.canReset() ? 1 : 0;
         int back = Math.min(Short.MAX_VALUE, tile.resetUu()); // для подтверждения корзины: сколько UU вернётся (не больше 16000)
         // поддержание (4в): здоровье числом и долей для шкалы, на сколько полных дней хватит UU (до 666; -1 — меньше дня), в short помещается
         int hp = tile.getHealthShown();
@@ -173,6 +179,12 @@ public class ContainerReplicator extends Container {
             if (back != sentResetUu) {
                 l.sendWindowProperty(this, 13, back);
             }
+            if (backSec != sentResetSeconds) {
+                l.sendWindowProperty(this, 21, backSec);
+            }
+            if (canTrash != sentCanReset) {
+                l.sendWindowProperty(this, 22, canTrash);
+            }
             if (hp != sentHealth) {
                 l.sendWindowProperty(this, 14, hp);
             }
@@ -207,6 +219,8 @@ public class ContainerReplicator extends Container {
         sentUuShort = uu;
         sentGrowth = g;
         sentResetUu = back;
+        sentResetSeconds = backSec;
+        sentCanReset = canTrash;
         sentHealth = hp;
         sentHealthMille = hpMille;
         sentUuDays = days;
@@ -241,6 +255,8 @@ public class ContainerReplicator extends Container {
             case 18: holdEu = data; break;
             case 19: lifeEu = data; break;
             case 20: lifeUuPerDay = data; break;
+            case 21: resetSeconds = data; break;
+            case 22: canReset = data != 0; break;
             default: break;
         }
     }
@@ -316,6 +332,16 @@ public class ContainerReplicator extends Container {
     /** Сколько UU вернёт в бак корзина, mB (на клиенте). */
     public int getResetUu() {
         return resetUu;
+    }
+
+    /** Сколько секунд поле-деструктор будет разбирать тело после корзины (на клиенте). */
+    public int getResetSeconds() {
+        return resetSeconds;
+    }
+
+    /** Корзина доступна: правила сервера (TileReplicator.canReset), на клиенте. */
+    public boolean canReset() {
+        return canReset;
     }
 
     /** Здоровье клона, целое 0..20 (на клиенте). */

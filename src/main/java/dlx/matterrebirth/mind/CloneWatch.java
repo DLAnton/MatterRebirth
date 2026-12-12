@@ -339,7 +339,7 @@ public final class CloneWatch {
             boolean ready = m.getStage() >= TileReplicator.STAGES && !m.isDead();
             if (ready) {
                 sum.lifeUuDay += TileReplicator.getLifeUuPerDay();
-            } else if (!m.isDead()) {
+            } else if (!m.isDead() && !m.isTrashing()) { // тело под корзиной дорастать не будет
                 sum.growUuNeed += m.uuToReady();
             }
             TileReplicator.Status st = m.getStatus();
