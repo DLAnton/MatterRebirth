@@ -31,6 +31,7 @@ import java.awt.image.BufferedImage;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -124,6 +125,8 @@ public final class TestRun {
     private static double homeX, homeY, homeZ;
     // настройки до прогона
     private static boolean wasLog, wasLed, wasLasers, wasShadows;
+    private static int wasDensity = 100;
+    private static long spanFrames, spanSum;
     private static int wasSpeed;
     private static boolean registered;
 
@@ -222,6 +225,7 @@ public final class TestRun {
         wasLog = MRConfig.DEBUG.debugLog;
         wasSpeed = MRConfig.DEBUG.debugReplicatorSpeed;
         wasLed = MRConfig.PERFORMANCE.ledPrint;
+        wasDensity = MRConfig.PERFORMANCE.matterParticles;
         wasLasers = MRConfig.PERFORMANCE.laserProjectors;
         wasShadows = MRConfig.PERFORMANCE.cloneShadows;
         wasDissolve = MRConfig.PERFORMANCE.cloneDissolve;
@@ -527,6 +531,28 @@ public final class TestRun {
             }).shot("stage" + n + "_rollback"));
         }
         // 5н-4: кожа растёт тем же рельефом вокселей, что уходит при откате, частицы материи встают на места вокселей
+        // Антон 12.12: густоту частиц сравнить в тесте по производительности — рост мышц с 40 % при 100, 200, 400 и 800 %
+        for (int d : new int[]{100, 200, 400, 800}) {
+            s.add(new Step("dissolve: matter particle density " + d + "%, muscles from 40%, growing 6 s", () -> true, () -> {
+                MRConfig.PERFORMANCE.matterParticles = d;
+                server("poweron");
+                server("grow4");
+            }, 6000, () -> {
+                TileReplicator te = machine();
+                long n = Math.max(1, CloneDissolve.dbgFrames - spanFrames);
+                RenderDebug.always(te, String.format(Locale.ROOT, "mrtest dissolve density %d%%: matter particles in air %d (peak %d), dissolve frame avg %.3f ms, worst %.2f ms "
+                                + "over %d frames (born %.3f ms, drawn %.3f ms per frame), game fps %d", d, te == null ? 0 : CloneDissolve.debugSeeds(te),
+                        CloneDissolve.dbgSeedPeak, (CloneDissolve.dbgSumNs - spanSum) / 1e6 / n, CloneDissolve.dbgSpanWorstNs / 1e6, n,
+                        CloneDissolve.dbgStageSumNs / 1e6 / n, CloneDissolve.dbgDrawSumNs / 1e6 / n, Minecraft.getDebugFPS()));
+                MRConfig.PERFORMANCE.matterParticles = wasDensity;
+                expect(te != null && CloneDissolve.debugSeeds(te) > 0, "no matter particles in air at density " + d + "%");
+            }).mid(() -> { // замер — вторая половина шага: рой уже набрался
+                spanFrames = CloneDissolve.dbgFrames;
+                spanSum = CloneDissolve.dbgSumNs;
+                CloneDissolve.dbgSpanWorstNs = CloneDissolve.dbgStageSumNs = CloneDissolve.dbgDrawSumNs = 0;
+                CloneDissolve.dbgSeedPeak = 0;
+            }).shots("density" + d, 0.4F, 0.47F)); // снимки — до замера: запись файла останавливает игру
+        }
         s.add(new Step("dissolve: clone at skin 40%, growing 4 s", () -> true, () -> {
             server("poweron");
             server("grow5");
@@ -805,6 +831,7 @@ public final class TestRun {
         }
         steps = null;
         server("end");
+        MRConfig.PERFORMANCE.matterParticles = wasDensity;
         MRConfig.PERFORMANCE.ledPrint = wasLed;
         MRConfig.PERFORMANCE.laserProjectors = wasLasers;
         MRConfig.PERFORMANCE.cloneShadows = wasShadows;

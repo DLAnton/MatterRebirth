@@ -119,6 +119,9 @@ public final class CloneDissolve {
      */
     static int dbgBuilt, dbgSlices;
     static long dbgWorstNs, dbgFrames, dbgSumNs, dbgCpuNs, dbgMaxSliceNs;
+    /** /mrtest dissolve, замер отрезка (сбрасывает тест): худший кадр, время рождения частиц роста и отрисовки частиц, пик частиц роста. */
+    static long dbgSpanWorstNs, dbgStageSumNs, dbgDrawSumNs;
+    static int dbgSeedPeak;
     /** Из чего сложился худший кадр распада (12.12: первый прогон 5н-1+ — разовый кадр 13,46 мс, журнал не знал, чей). */
     static String dbgWorstWhat = "";
     /** Части текущего кадра, нс: чтение картинки скина, порция списков (обнуляет frameDone). */
@@ -1018,6 +1021,10 @@ public final class CloneDissolve {
             dbgWorstNs = Math.max(dbgWorstNs, s.frameNs);
             dbgSumNs += s.frameNs;
             dbgFrames++;
+            dbgSpanWorstNs = Math.max(dbgSpanWorstNs, s.frameNs);
+            dbgStageSumNs += s.stageNs;
+            dbgDrawSumNs += s.dustDrawNs;
+            dbgSeedPeak = Math.max(dbgSeedPeak, s.seeds.size());
         }
         if (!shadow) {
             s.frameNs = s.meshNs = s.bodyNs = s.glowNs = s.stageNs = s.stepNs = s.dustDrawNs = 0;
@@ -1774,6 +1781,8 @@ public final class CloneDissolve {
         float tf = GRID_TF;
         /** Размер вокселя, пиксели машины; до какого времени до прилёта видна (кадр). */
         float sz = S * CELL;
+        /** Во сколько раз частица на месте меньше, чем в полёте (в полёте несёт материю нескольких клеток). */
+        float szPlace = 1;
         /** Кожа: место вокселя на поверхности (последний отрезок пути — от центра последней клетки к нему), длина отрезка в клетках. */
         float[] end;
         float endLen;
@@ -1893,6 +1902,7 @@ public final class CloneDissolve {
                         }
                         if (skin == null) {
                             sd.sz = size;
+                            sd.szPlace = S * CELL / size;
                         }
                         s.seeds.add(sd);
                         if (sd.pts != null) {
@@ -2341,7 +2351,9 @@ public final class CloneDissolve {
                 s.grInside++;
             }
             float ag = (1 - u) * sd.tf; // секунд полёта до места
-            float fade = (1 - smooth((ag - 0.35F) / Math.max(0.1F, sd.tf - 0.35F))) * smooth(sd.age / 0.2F);
+            // размер по времени до места — как в раскадровке (от LIFE, не от длины своего пути: иначе частица мельчала до
+            // точки уже на полпути, Антон 12.12); у излучателя появляется плавно
+            float fade = (1 - smooth((ag - 0.35F) / (LIFE - 0.35F))) * smooth(sd.age / 0.2F) * smooth((sd.tf - ag) / 0.25F + 0.2F);
             if (sd.sink) {
                 fade *= smooth(ag / 0.25F); // входит в ткань у её поверхности
             }
@@ -2362,7 +2374,8 @@ public final class CloneDissolve {
             }
             float x = CloneRenderer.CENTER_X - S * sd.px, y = feet + S * sd.py, z = CloneRenderer.CENTER_Z - S * sd.pz;
             int kids = ag > 0.2F ? 4 : 1;
-            float pw = (float) Math.pow(fade, 0.7);
+            // у места частица сжимается до своей клетки: крупные ждущие кубики сливались в сплошные пятна у кромки печати
+            float pw = (float) Math.pow(fade, 0.7) * (sd.szPlace + (1 - sd.szPlace) * smooth(ag / 0.3F));
             for (int ch = 0; ch < kids; ch++) {
                 float ox = x, oy = y, oz = z;
                 if (ch > 0) { // крошка — не дальше препятствия: занято — остаётся у частицы
