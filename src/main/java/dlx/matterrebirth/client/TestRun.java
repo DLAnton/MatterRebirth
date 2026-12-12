@@ -399,6 +399,14 @@ public final class TestRun {
         return te == null ? 0 : CloneDissolve.debugSpawned(te);
     }
 
+    /** 5н-4: итоги частиц роста машины (вылетело, встало на место, напечатано до прилёта, внутри напечатанного, без пути). */
+    private static int[] grow() {
+        TileReplicator te = machine();
+        return te == null ? new int[5] : CloneDissolve.debugGrow(te);
+    }
+
+    private static int growMark;
+
     /** 5н-1: откат кожи и распад погибшего вокселями (раскадровка «Распад клона»). */
     private static List<Step> planDissolve() {
         List<Step> s = new ArrayList<>();
@@ -408,11 +416,21 @@ public final class TestRun {
         // 5н-2: откат стадий 0–4 — воксели слоя, снятые обратной волной, улетают пылью по полю путей
         for (int n = 0; n < TileReplicator.STAGES - 1; n++) {
             int stage = n;
-            s.add(new Step("dissolve: clone at stage " + n + " 85%, growing 1.5 s", () -> true, () -> {
+            // 5н-4: пока стадия растёт — частицы материи летят из излучателей на места печати (3 с: первая секунда уходит
+            // на поле путей в фоне и на замер скорости фронта)
+            s.add(new Step("dissolve: clone at stage " + n + " 85%, growing 3 s", () -> true, () -> {
+                growMark = grow()[0];
                 server("poweron");
                 server("stage" + stage);
-            }, 1500, () -> expect(machine() != null && machine().getStage() == stage,
-                    "clone is not at stage " + stage + ": stage " + (machine() == null ? -1 : machine().getStage()))));
+            }, 3000, () -> {
+                TileReplicator te = machine();
+                int[] g = grow();
+                RenderDebug.always(te, "mrtest dissolve: stage " + stage + " growth: matter particles flew in " + (g[0] - growMark)
+                        + ", in air " + (te == null ? 0 : CloneDissolve.debugSeeds(te)) + "; total: reached place " + g[1]
+                        + ", printed before arrival " + g[2] + ", inside printed " + g[3] + ", no way in " + g[4]);
+                expect(te != null && te.getStage() == stage, "clone is not at stage " + stage + ": stage " + (te == null ? -1 : te.getStage()));
+                expect(g[0] > growMark, "no matter particle flew in during growth of stage " + stage);
+            }));
             s.add(new Step("dissolve: power off, stage " + n + " rollback 5 s", () -> true, () -> {
                 stageMark = stageSpawned();
                 server("poweroff");
@@ -422,6 +440,7 @@ public final class TestRun {
                 RenderDebug.always(te, "mrtest dissolve: stage " + stage + " rollback: voxels broke off " + made + ", no way out "
                         + (te == null ? 0 : CloneDissolve.debugStageHidden(te)) + " (total), dust in air " + dust());
                 expect(light(BlockReplicator.Light.ROLLBACK), "no rollback of stage " + stage + " 5 s after power off");
+                expect(te == null || CloneDissolve.debugSeeds(te) == 0, "matter particles of growth still in air during rollback of stage " + stage);
                 expect(made > 0, "no voxel broke off during rollback of stage " + stage);
             }));
         }
@@ -493,6 +512,7 @@ public final class TestRun {
             expect(dust() == 0, "dust still in air 4 s after decay: " + dust());
             // 5н-1+: сетки считаются в фоне и грузятся порциями — кадры с загрузкой больше не исключаются из замера
             expect(CloneDissolve.dbgBuilt > builtStart, "no voxel mesh became ready during the run");
+            expect(grow()[3] == 0, "matter particles of growth were drawn inside printed voxels: " + grow()[3] + " particle-frames");
             expect(CloneDissolve.dbgWorstNs < WORST_FRAME_NS, String.format("dissolve frame worst over the %.0f ms limit: %s",
                     WORST_FRAME_NS / 1e6, CloneDissolve.dbgWorstWhat));
         }));
@@ -697,6 +717,9 @@ public final class TestRun {
             TileReplicator tm = machine();
             RenderDebug.always(tm, "mrtest dissolve stages 0-4: voxels broke off " + stageSpawned() + ", no way out "
                     + (tm == null ? 0 : CloneDissolve.debugStageHidden(tm)) + ", dust flows built " + CloneDissolve.dbgFlows);
+            int[] g = grow();
+            RenderDebug.always(tm, "mrtest dissolve growth of stages 0-4: matter particles flew in " + g[0] + ", reached place " + g[1]
+                    + ", printed before arrival " + g[2] + ", inside printed " + g[3] + " particle-frames, no way in " + g[4]);
             RenderDebug.always(machine(), "mrtest dissolve worst frame: " + CloneDissolve.dbgWorstWhat);
         }
         RenderDebug.always(machine(), "mrtest finished: " + why + "; config restored");

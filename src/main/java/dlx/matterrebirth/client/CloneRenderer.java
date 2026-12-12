@@ -1283,6 +1283,8 @@ final class CloneRenderer {
             }
         }
         if (!dead && !dbgGui) {
+            // 5н-4: рост стадий 0–4 — частицы материи летят из излучателей на места будущей печати
+            CloneDissolve.stageGrow(te, growing && st < 5 ? st : -1, f, CloneDissolve.rollback(te));
             // 5н-2: откат стадий 0–4 — воксели, которые сняла обратная волна, улетают пылью к излучателям
             CloneDissolve.stageDust(te, growing && st < 5 && CloneDissolve.rollback(te) ? st : -1, f);
         }

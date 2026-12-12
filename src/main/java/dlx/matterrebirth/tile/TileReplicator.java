@@ -409,6 +409,16 @@ public class TileReplicator extends TileEntity implements ITickable {
     private int shownStage = -1;
     private float shownGrowth;
     private float prevShownGrowth;
+    /*
+     * 5н-4: между посылками показанная доля идёт ровно, с измеренной скоростью машины, а не рывком к каждой ступени
+     * (ступень 1/64 стадии приходила раз в ~5 с: фронт печати шёл рывками, частицам роста нельзя было назначить срок
+     * прилёта). Последняя присланная доля, тиков с её прихода, скорость (единицы прогресса за тик, со знаком) и
+     * величина последней ступени — дальше неё прогноз не заходит.
+     */
+    private float shownTarget;
+    private int shownSince;
+    private double shownSpeed;
+    private float shownStep;
     /**
      * Клиент, голограмма-чертёж (раскадровка v28, Антон 29.11: «максимально ненавязчивая»): видимость 0..1, плавно за
      * HOLO_FADE тиков. Видна, пока идёт печать до мышц включительно; к концу мышц тает, на коже её нет.
@@ -577,11 +587,40 @@ public class TileReplicator extends TileEntity implements ITickable {
             }
             shownStage = stage;
             shownGrowth = prevShownGrowth = target;
-        } else if (Math.abs(target - shownGrowth) < 0.002F) {
-            shownGrowth = target; // плавное приближение само не доходит до цели: без этого после отката до нуля
+            shownTarget = target; // скорость машины со стадией не меняется: прогноз идёт с первого тика новой стадии
+            shownSince = 0;
+            return;
+        }
+        if (target != shownTarget) {
+            float d = target - shownTarget;
+            if (shownSince > 0) {
+                if (Math.abs(d) <= 0.25F) {
+                    shownSpeed = (double) d * stageTotal() / shownSince;
+                    shownStep = Math.abs(d);
+                } else {
+                    shownSpeed = 0; // скачок (загрузка, отладочная команда): прогноза нет до следующей посылки
+                }
+                shownSince = 0;
+            }
+            shownTarget = target;
+        }
+        shownSince++;
+        boolean down = getLookRollback() || getLookLight() == BlockReplicator.Light.ROLLBACK;
+        boolean up = !down && getLookLight() == BlockReplicator.Light.GROW;
+        float lim = Math.max(1F / GROWTH_STEPS, shownStep);
+        float goal = target;
+        if (stage < STAGES && (up && shownSpeed > 0 || down && shownSpeed < 0)) {
+            float ahead = (float) (shownSpeed / stageTotal() * shownSince);
+            goal = Math.max(0, Math.min(1, target + Math.max(-lim, Math.min(lim, ahead))));
+        }
+        if (!down && shownSpeed > 0 && target > 0 && goal < shownGrowth && shownGrowth - goal <= lim * 1.01F) {
+            return; // рост встал (нет UU, пауза), показанное чуть впереди присланного: напечатанное назад не снимать
+        }
+        if (Math.abs(goal - shownGrowth) < 0.002F && goal == target) {
+            shownGrowth = goal; // плавное приближение само не доходит до цели: без этого после отката до нуля
             // у ступней оставалась тонкая полоска слоя (донца костей ног — проверка Антона 08.11)
         } else {
-            shownGrowth += (target - shownGrowth) * 0.1F;
+            shownGrowth += (goal - shownGrowth) * 0.1F;
         }
     }
 
