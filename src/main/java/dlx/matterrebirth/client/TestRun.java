@@ -233,6 +233,7 @@ public final class TestRun {
         fail = null;
         peakRoll = peakDecay = decayTicks = decayDrawn = 0;
         CloneDissolve.dbgWorstNs = CloneDissolve.dbgSumNs = CloneDissolve.dbgFrames = 0;
+        CloneDissolve.dbgReloadWorstNs = 0;
         CloneDissolve.dbgCpuNs = CloneDissolve.dbgMaxSliceNs = 0;
         CloneDissolve.dbgSlices = 0;
         CloneDissolve.dbgWorstWhat = "";
@@ -638,7 +639,7 @@ public final class TestRun {
         s.add(new Step("dissolve: clone dies, decay starts", () -> true, () -> {
             server("die");
             decaySpawn0 = -1;
-        }, 2000, () -> expect(machine() != null && machine().isDecaying(), "decay did not start after the clone died")).shot("decay"));
+        }, 2000, () -> expect(machine() != null && machine().isDecaying(), "decay did not start after the clone died")).shots("decay", 0.3F, 0.6F));
         s.add(new Step("dissolve: decay to the end, dust drains 4 s", () -> machine() != null && !machine().isDecaying(), none, 4000, () -> {
             int made = spawned() - Math.max(0, decaySpawn0);
             expect(decayTicks == 0 || decayDrawn >= decayTicks * 8 / 10,
@@ -865,6 +866,7 @@ public final class TestRun {
                     + ", printed before arrival " + g[2] + ", inside printed " + g[3] + " particle-frames, no way in " + g[4] + "; paths: as in the storyboard " + g[5]
                     + ", by grid cells " + g[6] + ", into tissue " + g[7]);
             RenderDebug.always(machine(), "mrtest dissolve worst frame: " + CloneDissolve.dbgWorstWhat);
+            RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest dissolve worst frame in 3 s after F3+T (not in the limit): %.2f ms", CloneDissolve.dbgReloadWorstNs / 1e6));
         }
         RenderDebug.always(machine(), "mrtest finished: " + why + "; config restored");
         MRConfig.DEBUG.debugLog = wasLog;

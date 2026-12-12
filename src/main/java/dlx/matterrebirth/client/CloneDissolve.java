@@ -125,6 +125,13 @@ public final class CloneDissolve {
     /** Сколько четырёхугольников частиц (пыль и частицы роста) отправлено на отрисовку с начала замера: мерка, не зависящая от железа. */
     static long dbgQuads;
     /**
+     * Первые 3 с после перезагрузки ресурсов (F3+T) кадры идут в отдельный счёт dbgReloadWorstNs: игра в это время
+     * пересобирает чанки и списки, и порция загрузки сетки раз заняла 18,6 мс вместо обычных 2,2 (прогон 12.12).
+     */
+    static long dbgReloadWorstNs;
+    private static boolean reloadMark;
+    private static long reloadUntilNs;
+    /**
      * /mrtest dissolve: время видеокарты на отрисовку частиц (запрос GL_TIME_ELAPSED вокруг пыли и частиц роста; итог
      * читается кадром-двумя позже, без ожидания). Антон 12.12: FPS на мощном железе нагрузку не показывает.
      */
@@ -204,6 +211,7 @@ public final class CloneDissolve {
     /** Освободить всё (перезагрузка ресурсов): фоновые работы — дождаться и забыть. */
     static void reload() {
         gen++;
+        reloadMark = true;
         for (Work w : WORK.values()) {
             Mesh m = w.mesh;
             if (m == null) {
@@ -1083,7 +1091,19 @@ public final class CloneDissolve {
      * каждый кадр дольше SLOW_FRAME_NS — с раскладкой по частям: журнал должен называть виновника сам.
      */
     private static void frameDone(TileReplicator te, State s) {
-        if (s.frameNs > 0 && !shadow) {
+        if (reloadMark && !shadow) {
+            reloadMark = false;
+            reloadUntilNs = System.nanoTime() + 3_000_000_000L;
+        }
+        if (s.frameNs > 0 && !shadow && System.nanoTime() < reloadUntilNs) {
+            if (s.frameNs > dbgReloadWorstNs) {
+                dbgReloadWorstNs = s.frameNs;
+                RenderDebug.event(te, String.format("dissolve frame right after resource reload: %.2f ms (mesh %.2f, list slice %.2f), not counted in the limit",
+                        s.frameNs / 1e6, s.meshNs / 1e6, fListsNs / 1e6));
+            }
+            dbgSumNs += s.frameNs;
+            dbgFrames++;
+        } else if (s.frameNs > 0 && !shadow) {
             boolean worst = s.frameNs > dbgWorstNs;
             if (worst || s.frameNs > SLOW_FRAME_NS) {
                 String what = String.format("%.2f ms = mesh %.2f (skin image read %.2f, list slice %.2f) + body %.2f (front glow %.2f) + stage particles %.2f + dust step "
@@ -1368,6 +1388,7 @@ public final class CloneDissolve {
      * Грани частиц пишутся в буфер пачкой (addVertexData), а не по вершине: замер 12.12 — 0,13 мкс процессора на грань
      * при записи по вершине, время кадра росло прямо с числом граней. Вершина — 4 числа: x, y, z, цвет.
      */
+    private static final float[] FLAT_SHADE = {1F, 0.8F, 0.9F, 0.85F};
     private static final int[] QV = new int[16 * 64];
     private static int qn;
     private static boolean qSlow;
@@ -2540,7 +2561,8 @@ public final class CloneDissolve {
                 if (kids == 1) {
                     cube3(buf, ox, oy, oz, size / 2, cr, cg, cb, cam);
                 } else {
-                    flat(buf, ox, oy, oz, size / 2, cr * 0.9F, cg * 0.9F, cb * 0.9F, s.camR, s.camU);
+                    float sh = FLAT_SHADE[ch]; // у куба три грани разной яркости: без этого крошки рядом сливались в плоское пятно
+                    flat(buf, ox, oy, oz, size / 2, cr * sh, cg * sh, cb * sh, s.camR, s.camU);
                 }
             }
         }
