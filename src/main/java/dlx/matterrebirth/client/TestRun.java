@@ -77,6 +77,15 @@ public final class TestRun {
 
         /** Снимок экрана в конце шага (после проверок): имя файла без номера и расширения. */
         String shot;
+        /** Ещё снимки по ходу шага: на этих долях выдержки (имя — с буквой a, b, c…). */
+        float[] shotAt;
+        int shotsDone;
+
+        Step shots(String name, float... at) {
+            shot = name;
+            shotAt = at;
+            return this;
+        }
 
         Step shot(String name) {
             shot = name;
@@ -413,14 +422,37 @@ public final class TestRun {
     }
 
     private static int shotNo;
+    /** Снимок ждёт кадра без интерфейса: имя; каким был hideGUI до него. */
+    private static String shotWait;
+    private static boolean shotHid;
 
     /**
      * Снимок всего экрана в screenshots/mrtest (Антон 05.12 и 12.12: визуал Claude смотрит по снимкам прогона; у
-     * /mrtest dissolve их не было — свечение частиц роста 12.12 заметил Антон, а не журнал). Игра стоит, пока пишется
-     * файл, поэтому снимки — только в конце шагов, после проверок времени.
+     * /mrtest dissolve их не было — свечение частиц роста 12.12 заметил Антон, а не журнал). Снимается следующий кадр,
+     * нарисованный без интерфейса (F1): подсказка блока и уведомление «Клон погиб» закрывали верх камеры. Игра стоит,
+     * пока пишется файл.
      */
     private static void shot(String name) {
         Minecraft mc = Minecraft.getMinecraft();
+        if (shotWait != null) {
+            RenderDebug.always(machine(), "mrtest shot " + shotWait + " skipped: the next one came first");
+        } else {
+            shotHid = mc.gameSettings.hideGUI;
+        }
+        shotWait = name;
+        mc.gameSettings.hideGUI = true;
+    }
+
+    /** Кадр без интерфейса нарисован — снять его и вернуть интерфейс. */
+    @SubscribeEvent
+    public static void onFrame(TickEvent.RenderTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || shotWait == null) {
+            return;
+        }
+        String name = shotWait;
+        shotWait = null;
+        Minecraft mc = Minecraft.getMinecraft();
+        mc.gameSettings.hideGUI = shotHid;
         long t0 = System.nanoTime();
         try {
             File dir = new File(new File(mc.gameDir, "screenshots"), "mrtest");
@@ -440,7 +472,7 @@ public final class TestRun {
     /** 5н-4: итоги частиц роста машины (вылетело, встало на место, напечатано до прилёта, внутри напечатанного, без пути). */
     private static int[] grow() {
         TileReplicator te = machine();
-        return te == null ? new int[5] : CloneDissolve.debugGrow(te);
+        return te == null ? new int[8] : CloneDissolve.debugGrow(te);
     }
 
     private static int growMark;
@@ -468,7 +500,7 @@ public final class TestRun {
                         + ", printed before arrival " + g[2] + ", inside printed " + g[3] + ", no way in " + g[4]);
                 expect(te != null && te.getStage() == stage, "clone is not at stage " + stage + ": stage " + (te == null ? -1 : te.getStage()));
                 expect(g[0] > growMark, "no matter particle flew in during growth of stage " + stage);
-            }).shot("stage" + n + "_growth"));
+            }).shots("stage" + n + "_growth", 0.5F, 0.62F, 0.74F, 0.86F));
             s.add(new Step("dissolve: power off, stage " + n + " rollback 5 s", () -> true, () -> {
                 stageMark = stageSpawned();
                 server("poweroff");
@@ -495,7 +527,7 @@ public final class TestRun {
             expect(te != null && te.getStage() == TileReplicator.STAGES - 1, "clone is not at the skin stage: stage " + (te == null ? -1 : te.getStage()));
             expect(drawn(1500), "growing skin is not drawn with voxels (setting on, player near)");
             expect(g[0] > growMark, "no matter particle flew in during skin growth");
-        }).shot("skin_growth"));
+        }).shots("skin_growth", 0.25F, 0.4F));
         s.add(new Step("dissolve: power off, skin rollback 6 s", () -> true, () -> server("poweroff"), 6000, () -> {
             expect(light(BlockReplicator.Light.ROLLBACK), "no rollback 6 s after power off, light " + (machine() == null ? null : machine().getLookLight()));
             expect(drawn(1500), "skin rollback is not drawn with voxels (setting on, player near)");
@@ -694,6 +726,9 @@ public final class TestRun {
             midDone = false;
             stepStart = now;
         }
+        if (holding && st.shotAt != null && st.shotsDone < st.shotAt.length && now - stepStart >= st.holdMs * st.shotAt[st.shotsDone]) {
+            shot(st.shot + "_" + (char) ('a' + st.shotsDone++)); // по ходу роста: частицы в полёте, серия — чтобы видеть траекторию
+        }
         if (st.mid != null && !midDone && now - stepStart >= st.holdMs / 2) {
             midDone = true;
             st.mid.run();
@@ -768,7 +803,8 @@ public final class TestRun {
                     + (tm == null ? 0 : CloneDissolve.debugStageHidden(tm)) + ", dust flows built " + CloneDissolve.dbgFlows);
             int[] g = grow();
             RenderDebug.always(tm, "mrtest dissolve growth of stages 0-4: matter particles flew in " + g[0] + ", reached place " + g[1]
-                    + ", printed before arrival " + g[2] + ", inside printed " + g[3] + " particle-frames, no way in " + g[4]);
+                    + ", printed before arrival " + g[2] + ", inside printed " + g[3] + " particle-frames, no way in " + g[4] + "; paths: as in the storyboard " + g[5]
+                    + ", by grid cells " + g[6] + ", into tissue " + g[7]);
             RenderDebug.always(machine(), "mrtest dissolve worst frame: " + CloneDissolve.dbgWorstWhat);
         }
         RenderDebug.always(machine(), "mrtest finished: " + why + "; config restored");

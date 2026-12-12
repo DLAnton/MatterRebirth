@@ -592,6 +592,8 @@ public final class CloneDissolve {
         int camAge;
         /** Для /mrtest: вылетело, встало на место до печати, напечатано раньше прилёта, кадров-частиц внутри напечатанного, без пути. */
         int grSpawned, grArrived, grLate, grInside, grNoPath;
+        /** Для /mrtest: сколько частиц летит путём раскадровки, сколько по клеткам (запасной путь), сколько входит в ткань. */
+        int grFly, grGrid, grSink;
     }
 
     private static final Map<TileReplicator, State> STATES = new WeakHashMap<>();
@@ -1308,6 +1310,12 @@ public final class CloneDissolve {
         final char[] own = new char[FN];
         /** Шагов до излучателя потолка и до кольца пола (FAR — пути нет). */
         final char[] dTop = new char[FN], dBot = new char[FN];
+        /**
+         * Для полёта как в раскадровке (flyPath): шагов до слоя над макушкой клона (у раскадровки цель верхнего поля —
+         * весь слой над телом, а не ядро излучателя: уклон поля вдоль тела вертикальный, и вихрь частицы виден; с целью
+         * в ядре частицы шли к оси прямыми диагоналями — Антон 12.12: «траектория как будто не изменилась»).
+         */
+        final char[] gTop = new char[FN];
         /** Клетки своего слоя по ключам. */
         final int[][] byKey = new int[RevealMesh.KEYS][];
         /**
@@ -1454,11 +1462,24 @@ public final class CloneDissolve {
         // излучатели: ядро на потолке (у оси) и кольцо на полу
         int[] queue = new int[FN];
         float ring = RING_R / S;
-        for (int pass = 0; pass < 2; pass++) {
-            char[] d = pass == 0 ? fl.dTop : fl.dBot;
+        int jGoal = Math.min(jHi, (int) Math.floor((32 + 0.3F / S - F_Y0) * 4)); // над макушкой (BODY_TOP + 0,3 px машины)
+        for (int pass = 0; pass < 3; pass++) {
+            char[] d = pass == 0 ? fl.dTop : pass == 1 ? fl.dBot : fl.gTop;
             Arrays.fill(d, FAR);
             int n = 0, j = pass == 0 ? jHi : jLo;
-            if (j >= 0 && j < FN_Y) {
+            if (pass == 2) {
+                for (int jj = jGoal; jj <= jHi; jj++) {
+                    for (int k = 1; k < FN_Z - 1; k++) {
+                        for (int i = 1; i < FN_X - 1; i++) {
+                            int c = (jj * FN_Z + k) * FN_X + i;
+                            if (!fl.wall[c] && fl.own[c] == 0) {
+                                d[c] = 0;
+                                queue[n++] = c;
+                            }
+                        }
+                    }
+                }
+            } else if (j >= 0 && j < FN_Y) {
                 for (int k = 1; k < FN_Z - 1; k++) {
                     for (int i = 1; i < FN_X - 1; i++) {
                         int c = (j * FN_Z + k) * FN_X + i;
@@ -1855,6 +1876,13 @@ public final class CloneDissolve {
                         continue;
                     }
                     s.seeds.add(sd);
+                    if (sd.pts != null) {
+                        s.grFly++;
+                    } else if (sd.sink) {
+                        s.grSink++;
+                    } else {
+                        s.grGrid++;
+                    }
                     made++;
                 }
                 s.grCount[k] = n;
@@ -2012,9 +2040,9 @@ public final class CloneDissolve {
      * Точки — через PSTEP секунд полёта, от места к излучателю. null — за FLY_MAX секунд не дошла или зависла.
      */
     private static float[] flyPath(Flow fl, float x, float y, float z, float nx, float ny, float nz, int top, boolean down, float r0) {
-        char[] dist = down ? fl.dBot : fl.dTop;
+        char[] dist = down ? fl.dBot : fl.gTop, goal = down ? fl.dBot : fl.dTop;
         float[] buf = FLY_BUF, dir = FLY_DIR;
-        float ox = x, oy = y, oz = z, a = 0, dt = PSTEP / FLY_SUB, nd = 0, fm = 0, tBest = 0;
+        float ox = x, oy = y, oz = z, a = 0, dt = PSTEP / FLY_SUB, nd = 0, fm = 0, tBest = 0, tTop = -1;
         int best = FAR, n = 1, maxN = (int) (FLY_MAX / PSTEP);
         buf[0] = x;
         buf[1] = y;
@@ -2116,8 +2144,18 @@ public final class CloneDissolve {
             buf[n * 3 + 2] = oz;
             n++;
             int oc = cellAt(ox, oy, oz);
-            if (oc >= 0 && dist[oc] == 0) {
+            if (oc >= 0 && goal[oc] == 0) {
                 return Arrays.copyOf(buf, n * 3);
+            }
+            if (oc >= 0 && dist[oc] == 0) {
+                // над макушкой поле путей кончилось: дальше к ядру стягивает сама скорость (vel); там частица уже
+                // почти погасла, поэтому путь можно кончить и не дойдя до ядра — через 0,5 с
+                if (tTop < 0) {
+                    tTop = a;
+                } else if (a - tTop > 0.5F) {
+                    return Arrays.copyOf(buf, n * 3);
+                }
+                tBest = a;
             }
             if (a - tBest > 1) {
                 return null; // зависла: ближе к излучателю не становится
@@ -2345,7 +2383,7 @@ public final class CloneDissolve {
 
     static int[] debugGrow(TileReplicator te) {
         State s = STATES.get(te);
-        return s == null ? new int[5] : new int[]{s.grSpawned, s.grArrived, s.grLate, s.grInside, s.grNoPath};
+        return s == null ? new int[8] : new int[]{s.grSpawned, s.grArrived, s.grLate, s.grInside, s.grNoPath, s.grFly, s.grGrid, s.grSink};
     }
 
 
