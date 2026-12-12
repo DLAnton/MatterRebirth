@@ -541,9 +541,9 @@ public final class TestRun {
                 TileReplicator te = machine();
                 long n = Math.max(1, CloneDissolve.dbgFrames - spanFrames);
                 RenderDebug.always(te, String.format(Locale.ROOT, "mrtest dissolve density %d%%: matter particles in air %d (peak %d), dissolve frame avg %.3f ms, worst %.2f ms "
-                                + "over %d frames (born %.3f ms, drawn %.3f ms per frame), game fps %d", d, te == null ? 0 : CloneDissolve.debugSeeds(te),
+                                + "over %d frames (born %.3f ms, drawn %.3f ms per frame), %d particle quads per frame, game fps %d", d, te == null ? 0 : CloneDissolve.debugSeeds(te),
                         CloneDissolve.dbgSeedPeak, (CloneDissolve.dbgSumNs - spanSum) / 1e6 / n, CloneDissolve.dbgSpanWorstNs / 1e6, n,
-                        CloneDissolve.dbgStageSumNs / 1e6 / n, CloneDissolve.dbgDrawSumNs / 1e6 / n, Minecraft.getDebugFPS()));
+                        CloneDissolve.dbgStageSumNs / 1e6 / n, CloneDissolve.dbgDrawSumNs / 1e6 / n, CloneDissolve.dbgQuads / n, Minecraft.getDebugFPS()));
                 MRConfig.PERFORMANCE.matterParticles = wasDensity;
                 expect(te != null && CloneDissolve.debugSeeds(te) > 0, "no matter particles in air at density " + d + "%");
             }).mid(() -> { // замер — вторая половина шага: рой уже набрался
@@ -551,6 +551,7 @@ public final class TestRun {
                 spanSum = CloneDissolve.dbgSumNs;
                 CloneDissolve.dbgSpanWorstNs = CloneDissolve.dbgStageSumNs = CloneDissolve.dbgDrawSumNs = 0;
                 CloneDissolve.dbgSeedPeak = 0;
+                CloneDissolve.dbgQuads = 0;
             }).shots("density" + d, 0.4F, 0.47F)); // снимки — до замера: запись файла останавливает игру
         }
         s.add(new Step("dissolve: clone at skin 40%, growing 4 s", () -> true, () -> {

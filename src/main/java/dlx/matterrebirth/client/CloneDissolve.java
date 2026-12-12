@@ -122,6 +122,8 @@ public final class CloneDissolve {
     /** /mrtest dissolve, замер отрезка (сбрасывает тест): худший кадр, время рождения частиц роста и отрисовки частиц, пик частиц роста. */
     static long dbgSpanWorstNs, dbgStageSumNs, dbgDrawSumNs;
     static int dbgSeedPeak;
+    /** Сколько четырёхугольников частиц (пыль и частицы роста) отправлено на отрисовку с начала замера: мерка, не зависящая от железа. */
+    static long dbgQuads;
     /** Из чего сложился худший кадр распада (12.12: первый прогон 5н-1+ — разовый кадр 13,46 мс, журнал не знал, чей). */
     static String dbgWorstWhat = "";
     /** Части текущего кадра, нс: чтение картинки скина, порция списков (обнуляет frameDone). */
@@ -1271,6 +1273,7 @@ public final class CloneDissolve {
     }
 
     private static void cubeColor(BufferBuilder buf, float x, float y, float z, float h, float r, float g, float b) {
+        dbgQuads += 6;
         // вспышка выгорания поднимает яркость до 1,8: BufferBuilder.color обрезает число до байта, и цвет «переворачивался»
         // в зелёный (Антон 12.12). Как в раскадровке — каждый канал не больше 1.
         r = Math.min(1, r);
@@ -2401,6 +2404,7 @@ public final class CloneDissolve {
 
     /** Три грани кубика, обращённые к камере cam (модель машины). */
     private static void cube3(BufferBuilder buf, float x, float y, float z, float h, float r, float g, float b, float[] cam) {
+        dbgQuads += 3;
         float x0 = x - h, x1 = x + h, y0 = y - h, y1 = y + h, z0 = z - h, z1 = z + h;
         float fx = cam[0] > x ? x1 : x0, fy = cam[1] > y ? y1 : y0, fz = cam[2] > z ? z1 : z0;
         quad(buf, fx, y0, z0, fx, y0, z1, fx, y1, z1, fx, y1, z0, r * 0.8F, g * 0.8F, b * 0.8F);
