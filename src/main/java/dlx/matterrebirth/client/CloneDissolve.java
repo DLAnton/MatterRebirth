@@ -1118,6 +1118,11 @@ public final class CloneDissolve {
      * Итог кадра распада для /mrtest: худший и средний (с 5н-1+ — вместе с порциями загрузки списков сеток). Худший и
      * каждый кадр дольше SLOW_FRAME_NS — с раскладкой по частям: журнал должен называть виновника сам.
      */
+    /** Кадры ближайших ms миллисекунд — отдельным счётом, не в пределе теста (перезагрузка шейдеров, как после F3+T). */
+    static void quiet(long ms) {
+        reloadUntilNs = Math.max(reloadUntilNs, System.nanoTime() + ms * 1_000_000L);
+    }
+
     private static void frameDone(TileReplicator te, State s) {
         if (reloadMark && !shadow) {
             reloadMark = false;

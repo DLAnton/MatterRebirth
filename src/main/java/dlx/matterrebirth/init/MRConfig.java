@@ -72,6 +72,13 @@ public class MRConfig {
         @Config.Comment("While the clone is printed, a faint hologram outline of the body in the color of the rings, with a grid wave following the print front (the grid is drawn up to detailDistance). Off: no hologram.")
         public boolean hologram = true;
 
+        // 5н-5: поле удержания — цельная оболочка вокруг тела (Антон 07.12 «Отлично!»); выкл. — прежний контур с сеткой
+        // (в пресетах качества 5н-12 — вид поля «Голограмма»)
+        @Config.Name("fieldVolume")
+        @Config.LangKey("matterrebirth.config.performance.fieldVolume")
+        @Config.Comment("The holding field around the growing body is drawn as a volumetric shell: almost invisible head-on, with an iridescent rim; it forms from the emitters, collapses with a torn front when the power is lost and lets the finished clone go. Off: the plain outline with a grid wave. Needs 'Holding field while printing' on; not drawn beyond the detail distance.")
+        public boolean fieldVolume = true;
+
         // дальше этого расстояния: готовая часть ровным срезом, без светодиодов и лучей; 0 — подробно всегда
         @Config.Name("detailDistance")
         @Config.LangKey("matterrebirth.config.performance.detailDistance")

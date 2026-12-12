@@ -86,8 +86,10 @@ matterrebirth.config.performance.cloneDissolve=Voxel dissolve
 matterrebirth.config.performance.cloneDissolve.tooltip=When the clone loses layers (rollback without power) or a dead clone decays, the body leaves voxel by voxel along an uneven front and flies as glowing dust into the emitters. While layers grow, matter particles fly from the emitters to the places about to be printed. Off: a plain shimmering cut, no dust and no growth particles.
 matterrebirth.config.performance.matterParticles=Matter particle density, %
 matterrebirth.config.performance.matterParticles.tooltip=How many matter particles fly from the emitters while the clone grows (needs "Voxel dissolve" on). 100 is the designed amount; more gives a denser cloud but costs more frame time.
-matterrebirth.config.performance.hologram=Hologram while printing
-matterrebirth.config.performance.hologram.tooltip=While the clone is printed, a faint body outline in the color of the rings is shown around it, and a grid wave runs along it behind the print front (the grid only up to the detail distance). Off: no hologram.
+matterrebirth.config.performance.hologram=Holding field while printing
+matterrebirth.config.performance.hologram.tooltip=While the clone is printed, the machine holds the printed tissue with a holding field: it forms from the emitters, stays while there is power, collapses when the power is lost and lets the finished clone go. Its look is set by 'Holding field: volumetric'. Off: the field is not drawn (mechanics are not affected).
+matterrebirth.config.performance.fieldVolume=Holding field: volumetric
+matterrebirth.config.performance.fieldVolume.tooltip=The holding field is drawn as one shell around the body: almost invisible head-on, with an iridescent rim; it forms from the emitters, collapses with a torn front and gently lets the finished clone go. Off: a plain body outline with a grid wave behind the print front (cheaper). Needs 'Holding field while printing' on; the shell is not drawn beyond the detail distance.
 matterrebirth.config.performance.detailDistance=Detail distance
 matterrebirth.config.performance.detailDistance.tooltip=In blocks. Closer: LED print and projector beams; farther: a plain cut without beams. 0 = full detail at any distance.
 matterrebirth.config.performance.deployAnimation=Unfolding on assembly

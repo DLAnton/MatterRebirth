@@ -130,6 +130,9 @@ public final class TestRun {
     private static int wasSpeed;
     private static int runSpeed;
     private static int rollMid;
+    private static boolean wasHolo, wasFieldVolume;
+    /** Тест выключил шейдеры и ещё не вернул. */
+    private static boolean shadersOff;
     private static boolean registered;
 
     private TestRun() {
@@ -227,6 +230,8 @@ public final class TestRun {
         wasLog = MRConfig.DEBUG.debugLog;
         wasSpeed = MRConfig.DEBUG.debugReplicatorSpeed;
         wasLed = MRConfig.PERFORMANCE.ledPrint;
+        wasHolo = MRConfig.PERFORMANCE.hologram;
+        wasFieldVolume = MRConfig.PERFORMANCE.fieldVolume;
         wasDensity = MRConfig.PERFORMANCE.matterParticles;
         wasLasers = MRConfig.PERFORMANCE.laserProjectors;
         wasShadows = MRConfig.PERFORMANCE.cloneShadows;
@@ -596,6 +601,43 @@ public final class TestRun {
                 }).mid(() -> rollMid = dust()).shots("normal_speed_rollback", 0.35F, 0.6F, 0.85F));
             } // снимки — до замера: запись файла останавливает игру
         }
+        // 5н-5, 5н-13: поле удержания — формирование, удержание (замер), срыв «рваным фронтом», затягивание; затем то же
+        // без шейдеров (Антон 12.12: выключатель шейдеров Actinium в тесте), шейдеры обратно, отпускание готового
+        boolean pack = RenderReplicator.shaderPackInUse();
+        fieldSteps(s, pack ? "shaders on" : "no shader pack", "");
+        if (pack) {
+            s.add(new Step("field: shaders off", () -> true, () -> {
+                CloneDissolve.quiet(15000);
+                shadersOff = RenderReplicator.setShaders(false);
+                expect(shadersOff, "could not turn the shaders off (IrisApi config)");
+            }, 0, none));
+            s.add(new Step("field: world redrawn without shaders, 2 s",
+                    () -> !RenderReplicator.shaderPackInUse() && System.currentTimeMillis() - waitStart > 3000 || System.currentTimeMillis() - waitStart > RELOAD_WAIT_MS,
+                    () -> {
+                        RenderDebug.always(machine(), "mrtest field: shaders off after " + (System.currentTimeMillis() - waitStart) + " ms");
+                        CloneDissolve.quiet(3000);
+                    }, 2000, () -> expect(!RenderReplicator.shaderPackInUse(), "shader pack still in use after the toggle")));
+            fieldSteps(s, "shaders off", "_noshaders");
+            s.add(new Step("field: shaders back on", () -> true, () -> {
+                CloneDissolve.quiet(15000);
+                boolean ok = RenderReplicator.setShaders(true);
+                shadersOff = !ok;
+                expect(ok, "could not turn the shaders back on (IrisApi config) - turn them on by hand");
+            }, 0, none));
+            s.add(new Step("field: world redrawn with shaders, 2 s",
+                    () -> RenderReplicator.shaderPackInUse() && System.currentTimeMillis() - waitStart > 3000 || System.currentTimeMillis() - waitStart > RELOAD_WAIT_MS,
+                    () -> {
+                        RenderDebug.always(machine(), "mrtest field: shaders on after " + (System.currentTimeMillis() - waitStart) + " ms");
+                        CloneDissolve.quiet(3000);
+                    }, 2000, () -> expect(RenderReplicator.shaderPackInUse(), "shader pack is not in use after turning the shaders back on")));
+        } else {
+            RenderDebug.always(machine(), "mrtest field: no shader pack in use, steps without shaders skipped");
+        }
+        s.add(new Step("field: clone ready, the field lets it go, 1.8 s", () -> true, () -> server("ready"), 1800,
+                () -> expect("releasing".equals(HoldField.debugState(machine())), "holding field is not releasing the ready clone: " + HoldField.debugState(machine())))
+                .shots("field_release", 0.3F, 0.55F, 0.8F));
+        s.add(new Step("field: released, 1.5 s", () -> true, none, 1500,
+                () -> expect("off".equals(HoldField.debugState(machine())), "holding field still there 3.3 s after the clone became ready: " + HoldField.debugState(machine()))));
         s.add(new Step("dissolve: clone at skin 40%, growing 4 s", () -> true, () -> {
             server("poweron");
             server("grow5");
@@ -684,6 +726,39 @@ public final class TestRun {
                     WORST_FRAME_NS / 1e6, CloneDissolve.dbgWorstWhat));
         }));
         return s;
+    }
+
+    /** Шаги поля удержания: формирование, удержание с замером, срыв, затягивание. mode — подпись замера, tag — хвост имён снимков. */
+    private static void fieldSteps(List<Step> s, String mode, String tag) {
+        s.add(new Step("field (" + mode + "): power on, muscles from 40%, the holding field forms, 3 s", () -> true, () -> {
+            MRConfig.PERFORMANCE.hologram = true;
+            MRConfig.PERFORMANCE.fieldVolume = true;
+            server("poweron");
+            server("grow4");
+        }, 3000, () -> expect("holding".equals(HoldField.debugState(machine())), "holding field is not holding 3 s after power on (" + mode + "): " + HoldField.debugState(machine())))
+                .shots("field_form" + tag, 0.08F, 0.16F, 0.26F, 0.4F));
+        s.add(new Step("field (" + mode + "): holding, measuring 4 s", () -> true, () -> {
+            HoldField.dbgReset();
+            HoldField.dbgGpuOn = true;
+            spanFrames = CloneDissolve.dbgFrames;
+            spanSum = CloneDissolve.dbgSumNs;
+        }, 4000, () -> {
+            int n = Math.max(1, HoldField.dbgFrames);
+            long dn = Math.max(1, CloneDissolve.dbgFrames - spanFrames);
+            RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest field holding (%s): %.3f ms per frame (vertex colours %.3f ms), worst %.2f ms over %d frames, "
+                            + "%d vertices lit per frame, GPU %.3f ms per frame (%d samples); growth particles and voxels in the same frames %.3f ms per frame", mode,
+                    HoldField.dbgSumNs / 1e6 / n, HoldField.dbgShadeNs / 1e6 / n, HoldField.dbgWorstNs / 1e6, HoldField.dbgFrames, HoldField.dbgSeenSum / n,
+                    HoldField.dbgGpuNs / 1e6 / Math.max(1, HoldField.dbgGpuN), HoldField.dbgGpuN, (CloneDissolve.dbgSumNs - spanSum) / 1e6 / dn));
+            HoldField.dbgGpuOn = false;
+            expect(HoldField.dbgFrames > 0, "holding field was not drawn while holding (" + mode + "; setting on, player near)");
+            expect("holding".equals(HoldField.debugState(machine())), "holding field left the holding state (" + mode + "): " + HoldField.debugState(machine()));
+        }).shots("field_hold" + tag, 0.5F, 0.75F));
+        s.add(new Step("field (" + mode + "): power off, the field collapses with a torn front, 1.6 s", () -> true, () -> server("poweroff"), 1600,
+                () -> expect(HoldField.debugState(machine()).startsWith("collaps"), "holding field is not collapsing 1.6 s after power off (" + mode + "): " + HoldField.debugState(machine())))
+                .shots("field_collapse" + tag, 0.35F, 0.55F, 0.75F, 0.95F));
+        s.add(new Step("field (" + mode + "): power back in the middle of the collapse, holes heal, 3.5 s", () -> true, () -> server("poweron"), 3500,
+                () -> expect("holding".equals(HoldField.debugState(machine())), "holding field did not heal 3.5 s after power returned (" + mode + "): " + HoldField.debugState(machine())))
+                .shots("field_heal" + tag, 0.08F, 0.2F, 0.35F));
     }
 
     /** Замеры /mrtest dissolve на каждом тике клиента. */
@@ -877,6 +952,13 @@ public final class TestRun {
         MRConfig.PERFORMANCE.matterParticles = wasDensity;
         CloneDissolve.dbgGpuOn = false;
         MRConfig.PERFORMANCE.ledPrint = wasLed;
+        MRConfig.PERFORMANCE.hologram = wasHolo;
+        MRConfig.PERFORMANCE.fieldVolume = wasFieldVolume;
+        HoldField.dbgGpuOn = false;
+        if (shadersOff) { // прогон оборван посреди шагов без шейдеров: вернуть (настройка Actinium пишется в файл)
+            shadersOff = false;
+            RenderDebug.always(machine(), "mrtest: shaders back on at the end of the run: " + (RenderReplicator.setShaders(true) ? "done" : "FAILED - turn them on by hand"));
+        }
         MRConfig.PERFORMANCE.laserProjectors = wasLasers;
         MRConfig.PERFORMANCE.cloneShadows = wasShadows;
         MRConfig.DEBUG.debugReplicatorSpeed = wasSpeed;

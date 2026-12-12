@@ -125,6 +125,26 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         }
     }
 
+    /**
+     * Выключатель шейдеров Actinium / Iris (IrisApi.getConfig().setShadersEnabledAndApply) — для /mrtest (Антон 12.12:
+     * «чтобы сразу проверить, как поле будет себя вести с шейдером и без него»). Вызывать из тика клиента, не из
+     * отрисовки: конвейер шейдеров пересоздаётся, чанки пересобираются. false — шейдерного мода нет или вызов не удался.
+     */
+    static boolean setShaders(boolean on) {
+        checkIris();
+        if (irisApi == null) {
+            return false;
+        }
+        try {
+            Object cfg = Class.forName("net.irisshaders.iris.api.v0.IrisApi").getMethod("getConfig").invoke(irisApi);
+            Class.forName("net.irisshaders.iris.api.v0.IrisApiConfig").getMethod("setShadersEnabledAndApply", boolean.class).invoke(cfg, on);
+            return true;
+        } catch (Throwable t) {
+            RenderDebug.always(null, "shader toggle failed: " + t);
+            return false;
+        }
+    }
+
     /** Идёт ли проход теней шейдера (Iris, Actinium); без шейдерного мода или без пакета шейдеров — нет. */
     private static boolean shadowPass() {
         checkIris();
@@ -231,7 +251,11 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         }
         if (!shadowPass()) { // голограмма и вспышка — свет, тени у них нет
             if (MRConfig.PERFORMANCE.hologram) {
-                BirthEffects.hologram(te, partialTicks, light, ringRgb, far);
+                if (MRConfig.PERFORMANCE.fieldVolume) {
+                    HoldField.render(te, partialTicks, light, ringRgb, far); // 5н-5: поле удержания — оболочка
+                } else {
+                    BirthEffects.hologram(te, partialTicks, light, ringRgb, far); // вид «Голограмма»: контур и сетка
+                }
             }
             BirthEffects.flash(te, birth);
             if (dbg) {
@@ -268,7 +292,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         RenderDebug.fps = Minecraft.getDebugFPS();
         MRConfig.Performance pf = MRConfig.PERFORMANCE;
         RenderDebug.state(null, "config", "performance: cloneShadows " + pf.cloneShadows + ", laserProjectors " + pf.laserProjectors
-                + ", ledPrint " + pf.ledPrint + ", hologram " + pf.hologram + ", detailDistance " + pf.detailDistance + ", deployAnimation "
+                + ", ledPrint " + pf.ledPrint + ", hologram " + pf.hologram + ", fieldVolume " + pf.fieldVolume + ", detailDistance " + pf.detailDistance + ", deployAnimation "
                 + pf.deployAnimation + ", ringGlow " + pf.ringGlow + ", cloneDissolve " + pf.cloneDissolve);
         String lang = mc.getLanguageManager().getCurrentLanguage().getLanguageCode();
         if (lang.equals(langChecked)) {
