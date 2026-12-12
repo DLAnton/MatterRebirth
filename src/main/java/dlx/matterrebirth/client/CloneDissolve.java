@@ -124,6 +124,59 @@ public final class CloneDissolve {
     static int dbgSeedPeak;
     /** Сколько четырёхугольников частиц (пыль и частицы роста) отправлено на отрисовку с начала замера: мерка, не зависящая от железа. */
     static long dbgQuads;
+    /**
+     * /mrtest dissolve: время видеокарты на отрисовку частиц (запрос GL_TIME_ELAPSED вокруг пыли и частиц роста; итог
+     * читается кадром-двумя позже, без ожидания). Антон 12.12: FPS на мощном железе нагрузку не показывает.
+     */
+    static boolean dbgGpuOn;
+    static long dbgGpuNs;
+    static int dbgGpuN;
+    private static int[] gpuQ;
+    private static int gpuHead, gpuTail;
+    private static boolean gpuOpen, gpuBad;
+
+    private static void gpuBegin() {
+        if (!dbgGpuOn || gpuBad || shadow) {
+            return;
+        }
+        try {
+            if (gpuQ == null) {
+                if (!org.lwjgl.opengl.GLContext.getCapabilities().OpenGL33) {
+                    gpuBad = true;
+                    return;
+                }
+                gpuQ = new int[8];
+                for (int i = 0; i < gpuQ.length; i++) {
+                    gpuQ[i] = org.lwjgl.opengl.GL15.glGenQueries();
+                }
+            }
+            while (gpuTail < gpuHead && org.lwjgl.opengl.GL15.glGetQueryObjecti(gpuQ[gpuTail % gpuQ.length], org.lwjgl.opengl.GL15.GL_QUERY_RESULT_AVAILABLE) != 0) {
+                dbgGpuNs += org.lwjgl.opengl.GL33.glGetQueryObjectui64(gpuQ[gpuTail % gpuQ.length], org.lwjgl.opengl.GL15.GL_QUERY_RESULT);
+                dbgGpuN++;
+                gpuTail++;
+            }
+            if (gpuHead - gpuTail < gpuQ.length) {
+                org.lwjgl.opengl.GL15.glBeginQuery(org.lwjgl.opengl.GL33.GL_TIME_ELAPSED, gpuQ[gpuHead % gpuQ.length]);
+                gpuOpen = true;
+            }
+        } catch (Throwable e) {
+            gpuBad = true;
+            RenderDebug.always(null, "dissolve GPU timer unavailable: " + e);
+        }
+    }
+
+    private static void gpuEnd() {
+        if (!gpuOpen) {
+            return;
+        }
+        gpuOpen = false;
+        try {
+            org.lwjgl.opengl.GL15.glEndQuery(org.lwjgl.opengl.GL33.GL_TIME_ELAPSED);
+            gpuHead++;
+        } catch (Throwable e) {
+            gpuBad = true;
+        }
+    }
     /** Из чего сложился худший кадр распада (12.12: первый прогон 5н-1+ — разовый кадр 13,46 мс, журнал не знал, чей). */
     static String dbgWorstWhat = "";
     /** Части текущего кадра, нс: чтение картинки скина, порция списков (обнуляет frameDone). */
@@ -920,6 +973,7 @@ public final class CloneDissolve {
         long tStep = System.nanoTime();
         s.stepNs += tStep - t0;
 
+        gpuBegin();
         float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240, 240);
         GlStateManager.disableTexture2D();
@@ -974,6 +1028,7 @@ public final class CloneDissolve {
         GlStateManager.enableLighting();
         GlStateManager.enableTexture2D();
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
+        gpuEnd();
         long tEnd = System.nanoTime();
         s.frameNs += tEnd - t0;
         s.dustDrawNs += tEnd - tStep;
