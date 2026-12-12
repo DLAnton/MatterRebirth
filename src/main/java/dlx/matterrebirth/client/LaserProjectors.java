@@ -907,6 +907,31 @@ final class LaserProjectors {
     // --- прозрачный проход: лучи ---
 
     /** Лучи всех проекторов машины одним буфером: стержень и ореол крест-накрест, пятно на конце; полная яркость. */
+    /** Лучи, что светят сейчас: по 6 чисел на луч (линза x y z, цель x y z, px машины) в out; возвращает число лучей. */
+    static int beams(TileReplicator te, float[] out) {
+        if (!(te.laserState instanceof State) || !((State) te.laserState).anyBeam) {
+            return 0;
+        }
+        State s = (State) te.laserState;
+        int n = 0;
+        for (int i = 0; i < 8 && (n + 1) * 6 <= out.length; i++) {
+            Projector p = s.p[i];
+            if (!p.on || !p.show) {
+                continue;
+            }
+            int ci = i / 2;
+            float d = reach(ci, smooth(p.out));
+            out[n * 6] = CX[ci] + M_X[ci] * d + IN_X[ci] * LENS_OUT;
+            out[n * 6 + 1] = p.sy;
+            out[n * 6 + 2] = CZ[ci] + IN_Z[ci] * d + IN_Z[ci] * LENS_OUT;
+            out[n * 6 + 3] = p.st[0];
+            out[n * 6 + 4] = p.st[1];
+            out[n * 6 + 5] = p.st[2];
+            n++;
+        }
+        return n;
+    }
+
     static void renderBeams(TileReplicator te, float partialTicks) {
         if (!(te.laserState instanceof State) || !((State) te.laserState).anyBeam) {
             return;

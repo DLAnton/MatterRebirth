@@ -285,6 +285,8 @@ final class FieldShell {
         float r, g, b, op, time;
         /** Формирование: видна часть с путём от излучателей меньше form; минус — всё. Яркость кромки fglow. */
         float form = -1, fglow = 1;
+        /** Рябь: сила в вершинах из {@link #ripple} или null. */
+        float[] rip;
         /** Срыв (tearMode: порог «рваный фронт») или отпускание (путь от излучателей): скрыта часть с порогом меньше diss; минус — нет. */
         float diss = -1, soft;
         boolean tearMode;
@@ -350,6 +352,12 @@ final class FieldShell {
             float wave = 0.8F + 0.4F * (0.5F + 0.5F * cosTurns((y * 6 + t * 2.5F + fr * 4) * 0.15915494F - 0.25F));
             float r = ((k.r + (sr - k.r) * 0.55F) * rim + white) * wave, g = ((k.g + (sg - k.g) * 0.55F) * rim + white) * wave,
                     b = ((k.b + (sb - k.b) * 0.55F) * rim + white) * wave;
+            if (k.rip != null && k.rip[i] > 0) { // рябь: сумма мягко ограничена — где сходятся лучи, не пересвечивает
+                float rp = (1 - (float) Math.exp(-k.rip[i] * 0.9F)) * (0.3F + 0.4F * fr);
+                r += ((k.r + (sr - k.r) * 0.5F) * 0.8F + 0.1F) * rp;
+                g += ((k.g + (sg - k.g) * 0.5F) * 0.8F + 0.1F) * rp;
+                b += ((k.b + (sb - k.b) * 0.5F) * 0.8F + 0.1F) * rp;
+            }
             float glow = 0;
             if (diss >= 0 && dd * dd < edge * 6) {
                 glow += (float) Math.exp(-dd * dd / edge) * dissGain;
@@ -488,5 +496,134 @@ final class FieldShell {
             at = emit(cur, n, ePos, eCol, at, w);
         }
         return at;
+    }
+
+    // --- рябь: кольца от точек, где поле прошивают лучи и частицы материи ---
+
+    /** Жизнь кольца от луча и от частицы, с (раскадровка: HIT_LIFE 0,9 и 0,7). */
+    static final float BEAM_LIFE = 0.9F, PART_LIFE = 0.7F;
+    /** Одна запись удара: x, y, z, время начала (с), вид (0 — луч, 1 — частица). */
+    static final int HIT = 5;
+    private static final float GRID = 2;
+    private float gx0, gy0, gz0;
+    private int gnx, gny, gnz;
+    private int[] cellStart, cellVert;
+
+    private void grid() {
+        float x1 = -1e9F, y1 = -1e9F, z1 = -1e9F;
+        gx0 = gy0 = gz0 = 1e9F;
+        for (int i = 0; i < nv; i++) {
+            gx0 = Math.min(gx0, pos[i * 3]);
+            gy0 = Math.min(gy0, pos[i * 3 + 1]);
+            gz0 = Math.min(gz0, pos[i * 3 + 2]);
+            x1 = Math.max(x1, pos[i * 3]);
+            y1 = Math.max(y1, pos[i * 3 + 1]);
+            z1 = Math.max(z1, pos[i * 3 + 2]);
+        }
+        gnx = (int) ((x1 - gx0) / GRID) + 1;
+        gny = (int) ((y1 - gy0) / GRID) + 1;
+        gnz = (int) ((z1 - gz0) / GRID) + 1;
+        int[] cnt = new int[gnx * gny * gnz + 1], cell = new int[nv];
+        for (int i = 0; i < nv; i++) {
+            cell[i] = ((int) ((pos[i * 3 + 1] - gy0) / GRID) * gnz + (int) ((pos[i * 3 + 2] - gz0) / GRID)) * gnx + (int) ((pos[i * 3] - gx0) / GRID);
+            cnt[cell[i] + 1]++;
+        }
+        for (int c = 0; c < cnt.length - 1; c++) {
+            cnt[c + 1] += cnt[c];
+        }
+        cellStart = cnt.clone();
+        cellVert = new int[nv];
+        for (int i = 0; i < nv; i++) {
+            cellVert[cnt[cell[i]]++] = i;
+        }
+    }
+
+    /**
+     * Сила ряби в вершинах (out, до мягкого ограничения) от n ударов hits в момент now — формула ripple() раскадровки:
+     * кольцо расходится от точки удара (луч: 5,5 px/с, частица: 3,2 px/с, меньше и слабее) и вспышка в самой точке.
+     * Вершины берутся из сетки клеток 2 px только у кольца и точки, а не все подряд. Возвращает число затронутых вершин.
+     */
+    int ripple(float[] hits, int n, float now, float[] out) {
+        if (cellStart == null) {
+            grid();
+        }
+        java.util.Arrays.fill(out, 0, nv, 0);
+        int touched = 0;
+        for (int h = 0; h < n; h++) {
+            float hx = hits[h * HIT], hy = hits[h * HIT + 1], hz = hits[h * HIT + 2], a = now - hits[h * HIT + 3];
+            boolean part = hits[h * HIT + 4] > 0.5F;
+            float life = part ? PART_LIFE : BEAM_LIFE;
+            if (a < 0 || a >= life) {
+                continue;
+            }
+            float rr = part ? 0.1F + a * 3.2F : 0.25F + a * 5.5F, w = part ? 0.25F : 0.35F, w2 = w * w;
+            float ring = (float) Math.pow(1 - a / life, 1.6) * (part ? 0.55F : 0.6F);
+            float core = (float) Math.exp(-a * (part ? 8 : 5)) * (part ? 0.7F : 0.55F), cw = part ? 0.08F : 0.18F;
+            float coreR = core > 0.02F ? (float) Math.sqrt(cw * 4) : 0, reach = rr + 2 * w;
+            int cx0 = Math.max(0, (int) ((hx - reach - gx0) / GRID)), cx1 = Math.min(gnx - 1, (int) ((hx + reach - gx0) / GRID));
+            int cy0 = Math.max(0, (int) ((hy - reach - gy0) / GRID)), cy1 = Math.min(gny - 1, (int) ((hy + reach - gy0) / GRID));
+            int cz0 = Math.max(0, (int) ((hz - reach - gz0) / GRID)), cz1 = Math.min(gnz - 1, (int) ((hz + reach - gz0) / GRID));
+            float lo = Math.max(0, rr - 2 * w), lo2 = lo * lo, hi2 = reach * reach, core2 = coreR * coreR;
+            for (int cy = cy0; cy <= cy1; cy++) {
+                for (int cz = cz0; cz <= cz1; cz++) {
+                    for (int cx = cx0; cx <= cx1; cx++) {
+                        // клетка целиком внутри кольца или снаружи — мимо
+                        float mx = gx0 + (cx + 0.5F) * GRID - hx, my = gy0 + (cy + 0.5F) * GRID - hy, mz = gz0 + (cz + 0.5F) * GRID - hz;
+                        float md = (float) Math.sqrt(mx * mx + my * my + mz * mz), half = GRID * 0.867F;
+                        if (md - half > reach || md + half < lo && md - half > coreR) {
+                            continue;
+                        }
+                        int c = (cy * gnz + cz) * gnx + cx;
+                        for (int k = cellStart[c]; k < cellStart[c + 1]; k++) {
+                            int v = cellVert[k];
+                            float dx = pos[v * 3] - hx, dy = pos[v * 3 + 1] - hy, dz = pos[v * 3 + 2] - hz, d2 = dx * dx + dy * dy + dz * dz;
+                            float add = 0;
+                            if (d2 >= lo2 && d2 <= hi2) {
+                                float e = (float) Math.sqrt(d2) - rr;
+                                add = (float) Math.exp(-e * e / w2) * ring;
+                            }
+                            if (d2 < core2) {
+                                add += (float) Math.exp(-d2 / cw) * core;
+                            }
+                            if (add > 0.004F) {
+                                if (out[v] == 0) {
+                                    touched++;
+                                }
+                                out[v] += add;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return touched;
+    }
+
+    /** Точка, где отрезок от a к b входит в поле (в out), или false — не входит. Координаты оболочки. */
+    boolean entry(float ax, float ay, float az, float bx, float by, float bz, float[] out) {
+        if (sdf(ax, ay, az) < 0) {
+            return false;
+        }
+        float t0 = 0;
+        for (int i = 1; i <= 24; i++) {
+            float t = i / 24F;
+            if (sdf(ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t) < 0) {
+                float lo = t0, hi = t;
+                for (int k = 0; k < 6; k++) {
+                    float m = (lo + hi) * 0.5F;
+                    if (sdf(ax + (bx - ax) * m, ay + (by - ay) * m, az + (bz - az) * m) < 0) {
+                        hi = m;
+                    } else {
+                        lo = m;
+                    }
+                }
+                out[0] = ax + (bx - ax) * hi;
+                out[1] = ay + (by - ay) * hi;
+                out[2] = az + (bz - az) * hi;
+                return true;
+            }
+            t0 = t;
+        }
+        return false;
     }
 }

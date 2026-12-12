@@ -79,6 +79,11 @@ public class MRConfig {
         @Config.Comment("The holding field around the growing body is drawn as a volumetric shell: almost invisible head-on, with an iridescent rim; it forms from the emitters, collapses with a torn front when the power is lost and lets the finished clone go. Off: the plain outline with a grid wave. Needs 'Holding field while printing' on; not drawn beyond the detail distance.")
         public boolean fieldVolume = true;
 
+        @Config.Name("fieldRipple")
+        @Config.LangKey("matterrebirth.config.performance.fieldRipple")
+        @Config.Comment("Volumetric holding field only: rings of ripples run over the field from the points where the laser beams and matter particles pierce it. Off: the field is calm.")
+        public boolean fieldRipple = true;
+
         // дальше этого расстояния: готовая часть ровным срезом, без светодиодов и лучей; 0 — подробно всегда
         @Config.Name("detailDistance")
         @Config.LangKey("matterrebirth.config.performance.detailDistance")

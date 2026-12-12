@@ -1,5 +1,6 @@
 package dlx.matterrebirth.client;
 
+import dlx.matterrebirth.init.MRConfig;
 import dlx.matterrebirth.block.BlockReplicator;
 import dlx.matterrebirth.tile.TileReplicator;
 import net.minecraft.client.renderer.GlStateManager;
@@ -29,6 +30,83 @@ final class HoldField {
     private HoldField() {
     }
 
+    /** Рябь: ударов разом (раскадровка: 72, из них лучи до 48), лучи бьют раз в HIT_DT с. */
+    private static final int MAX_HITS = 72, MAX_BEAM_HITS = 48;
+    private static final float HIT_DT = 0.15F;
+    private static final float[] BEAMS = new float[8 * 6], PART = new float[24 * 3], ENTRY = new float[3];
+    private static float[] rip = new float[0];
+    static long dbgRippleNs;
+    static int dbgHitSum, dbgRipVerts;
+
+    /** Расстояние до оболочки поля в её координатах (минус — внутри); оболочки ещё нет — снаружи. */
+    static float dist(float x, float y, float z) {
+        Mesh m = MESH[1] != null ? MESH[1] : MESH[0];
+        return m == null ? 1 : m.shell.sdf(x, y, z);
+    }
+
+    /** Рябь: убрать отжившие удары, добавить новые от лучей (раз в HIT_DT) и вошедших частиц, посчитать силу в вершинах. */
+    private static float[] ripples(TileReplicator te, Field f, FieldShell s, double now, float feet) {
+        long t0 = System.nanoTime();
+        float[] h = f.hits;
+        int n = 0, beams = 0;
+        float tn = (float) (now % 3600);
+        for (int i = 0; i < f.hitN; i++) {
+            float a = tn - h[i * FieldShell.HIT + 3];
+            boolean part = h[i * FieldShell.HIT + 4] > 0.5F;
+            if (a >= 0 && a < (part ? FieldShell.PART_LIFE : FieldShell.BEAM_LIFE)) {
+                if (n != i) {
+                    System.arraycopy(h, i * FieldShell.HIT, h, n * FieldShell.HIT, FieldShell.HIT);
+                }
+                n++;
+                if (!part) {
+                    beams++;
+                }
+            }
+        }
+        if (f.st == ON || f.st == FORM || f.st == HEAL) {
+            if (now - f.beamT >= HIT_DT || now < f.beamT) {
+                f.beamT = now;
+                int nb = LaserProjectors.beams(te, BEAMS);
+                for (int i = 0; i < nb && n < MAX_HITS && beams < MAX_BEAM_HITS; i++) {
+                    // px машины -> координаты оболочки: начало в ступнях на оси клона, поворот на 180°
+                    if (s.entry(CloneRenderer.CENTER_X - BEAMS[i * 6], BEAMS[i * 6 + 1] - feet, CloneRenderer.CENTER_Z - BEAMS[i * 6 + 2],
+                            CloneRenderer.CENTER_X - BEAMS[i * 6 + 3], BEAMS[i * 6 + 4] - feet, CloneRenderer.CENTER_Z - BEAMS[i * 6 + 5], ENTRY)) {
+                        int o = n++ * FieldShell.HIT;
+                        h[o] = ENTRY[0];
+                        h[o + 1] = ENTRY[1];
+                        h[o + 2] = ENTRY[2];
+                        h[o + 3] = tn;
+                        h[o + 4] = 0;
+                        beams++;
+                    }
+                }
+            }
+            int np = CloneDissolve.fieldHits(te, PART);
+            for (int i = 0; i < np && n < MAX_HITS; i++) {
+                int o = n++ * FieldShell.HIT;
+                h[o] = PART[i * 3];
+                h[o + 1] = PART[i * 3 + 1];
+                h[o + 2] = PART[i * 3 + 2];
+                h[o + 3] = tn;
+                h[o + 4] = 1;
+            }
+        } else {
+            CloneDissolve.fieldHits(te, PART); // поле рвётся или отпускает: новые удары не считаются
+        }
+        f.hitN = n;
+        float[] out = null;
+        if (n > 0) {
+            if (rip.length < s.nv) {
+                rip = new float[s.nv];
+            }
+            dbgRipVerts += s.ripple(h, n, tn, rip);
+            out = rip;
+        }
+        dbgHitSum += n;
+        dbgRippleNs += System.nanoTime() - t0;
+        return out;
+    }
+
     static final float FORM_T = 1.6F, COLLAPSE_T = 2.2F, RELEASE_T = 2.4F, CQ_T = COLLAPSE_T - 0.15F;
     private static final int OFF = 0, FORM = 1, ON = 2, COLLAPSE = 3, HEAL = 4, RELEASE = 5, UNREL = 6;
     private static final String[] NAMES = {"off", "forming", "holding", "collapsing", "healing", "releasing", "gathering back"};
@@ -42,6 +120,10 @@ final class HoldField {
         double t0;
         float fq = 1, cq0, rq0;
         boolean fresh = true, seen;
+        /** Рябь: удары лучей и частиц по полю (FieldShell.HIT чисел на удар), время прошлого удара лучей. */
+        final float[] hits = new float[MAX_HITS * FieldShell.HIT];
+        int hitN;
+        double beamT = -1e9;
     }
 
     private static final Map<TileReplicator, Field> FIELDS = new WeakHashMap<>();
@@ -206,7 +288,7 @@ final class HoldField {
     private static final int EDGE_VERTS = 200000;
     static int dbgEdgeFrames, dbgEdgeSum;
     /** Сколько раз кладётся полоса свечения кромки при включённом шейдерпаке. */
-    private static final int SHADER_EDGE_PASSES = 3;
+    private static final int SHADER_EDGE_PASSES = 3, SHADER_TEAR_PASSES = 2;
     private static boolean pack;
     private static int packTick;
 
@@ -289,7 +371,8 @@ final class HoldField {
 
     static void dbgReset() {
         dbgSumNs = dbgWorstNs = dbgShadeNs = dbgGpuNs = 0;
-        dbgFrames = dbgGpuN = dbgSeenSum = dbgEdgeFrames = dbgEdgeSum = 0;
+        dbgFrames = dbgGpuN = dbgSeenSum = dbgEdgeFrames = dbgEdgeSum = dbgHitSum = dbgRipVerts = 0;
+        dbgRippleNs = 0;
     }
 
     private static void gpuBegin() {
@@ -432,6 +515,7 @@ final class HoldField {
             k.soft = 1;
         }
         k.op = Math.min(3, op) * c[3];
+        k.rip = MRConfig.PERFORMANCE.fieldRipple ? ripples(te, f, s, now, CloneRenderer.feetPx(te, partialTicks)) : null;
 
         GlStateManager.pushMatrix();
         GlStateManager.translate(CloneRenderer.CENTER_X, CloneRenderer.feetPx(te, partialTicks), CloneRenderer.CENTER_Z);
@@ -493,7 +577,8 @@ final class HoldField {
                     packTick = 120;
                     pack = RenderReplicator.shaderPackInUse();
                 }
-                for (int i = pack ? SHADER_EDGE_PASSES : 1; i > 0; i--) {
+                // срыв — в два слоя: в три его красный с зелёным насыщались в золото, а хвост полосы расплывался (прогон 16)
+                for (int i = !pack ? 1 : k.tearMode ? SHADER_TEAR_PASSES : SHADER_EDGE_PASSES; i > 0; i--) {
                     GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.edgeN);
                 }
             }

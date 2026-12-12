@@ -647,6 +647,9 @@ public final class CloneDissolve {
 
     /** Состояние машины для распада: скорость фронта, прошлый край, пыль. */
     private static final class State {
+        /** Входы частиц роста в поле удержания, ещё не забранные HoldField (рябь). */
+        final float[] fh = new float[FIELD_HITS * 3];
+        int fhN;
         float prevF = Float.NaN, rate, edge = Float.NaN;
         long prevNs;
         boolean dead;
@@ -2014,6 +2017,8 @@ public final class CloneDissolve {
         boolean down;
         /** Где сейчас: пиксели клона и клетка пути. */
         float px, py, pz;
+        /** Для ряби поля удержания: 1 — снаружи поля, 2 — внутри. */
+        byte fld;
         int cell;
         /**
          * Путь как в раскадровке (flyPath): точки через PSTEP секунд полёта, от места к излучателю (x, y, z подряд);
@@ -2584,8 +2589,23 @@ public final class CloneDissolve {
      * рисуются три грани, обращённые к ней). Ореола раскадровки нет: в игре частицы с ним «заметно светились», Антон
      * 12.12 — «неуместно».
      */
+    private static final int FIELD_HITS = 24;
+
+    /** Точки (координаты оболочки поля), где частицы роста вошли в поле с прошлого вызова: в out по 3 числа; возвращает число. */
+    static int fieldHits(TileReplicator te, float[] out) {
+        State s = STATES.get(te);
+        if (s == null) {
+            return 0;
+        }
+        int n = Math.min(s.fhN, out.length / 3);
+        System.arraycopy(s.fh, 0, out, 0, n * 3);
+        s.fhN = 0;
+        return n;
+    }
+
     private static void drawSeeds(State s, BufferBuilder buf, float dt, float feet, long now, float[] cam) {
         float t = (now % 100_000_000_000L) / 1e9F;
+        boolean rippleOn = MRConfig.PERFORMANCE.hologram && MRConfig.PERFORMANCE.fieldVolume && MRConfig.PERFORMANCE.fieldRipple;
         for (int i = s.seeds.size() - 1; i >= 0; i--) {
             Seed sd = s.seeds.get(i);
             if (s.grKey >= sd.key) { // воксель напечатан
@@ -2606,6 +2626,16 @@ public final class CloneDissolve {
             }
             sd.age += dt;
             place(sd, u, s.grKey);
+            if (rippleOn) { // частица входит в поле удержания — по полю идёт кольцо ряби
+                byte in = HoldField.dist(sd.px * S, sd.py * S, sd.pz * S) < 0 ? (byte) 2 : 1;
+                if (sd.fld == 1 && in == 2 && s.fhN < FIELD_HITS) {
+                    s.fh[s.fhN * 3] = sd.px * S;
+                    s.fh[s.fhN * 3 + 1] = sd.py * S;
+                    s.fh[s.fhN * 3 + 2] = sd.pz * S;
+                    s.fhN++;
+                }
+                sd.fld = in;
+            }
             if (!sd.fl.open(sd.px, sd.py, sd.pz, s.grKey)) {
                 s.grInside++;
             }

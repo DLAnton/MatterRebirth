@@ -130,7 +130,7 @@ public final class TestRun {
     private static int wasSpeed;
     private static int runSpeed;
     private static int rollMid;
-    private static boolean wasHolo, wasFieldVolume;
+    private static boolean wasHolo, wasFieldVolume, wasRipple;
     /** Тест выключил шейдеры и ещё не вернул. */
     private static boolean shadersOff;
     private static boolean registered;
@@ -232,6 +232,7 @@ public final class TestRun {
         wasLed = MRConfig.PERFORMANCE.ledPrint;
         wasHolo = MRConfig.PERFORMANCE.hologram;
         wasFieldVolume = MRConfig.PERFORMANCE.fieldVolume;
+        wasRipple = MRConfig.PERFORMANCE.fieldRipple;
         wasDensity = MRConfig.PERFORMANCE.matterParticles;
         wasLasers = MRConfig.PERFORMANCE.laserProjectors;
         wasShadows = MRConfig.PERFORMANCE.cloneShadows;
@@ -733,11 +734,12 @@ public final class TestRun {
         s.add(new Step("field (" + mode + "): power on, muscles from 40%, the holding field forms, 3 s", () -> true, () -> {
             MRConfig.PERFORMANCE.hologram = true;
             MRConfig.PERFORMANCE.fieldVolume = true;
+            MRConfig.PERFORMANCE.fieldRipple = true;
             server("poweron");
             server("grow4");
             HoldField.debugForm(machine());
         }, 3000, () -> expect("holding".equals(HoldField.debugState(machine())), "holding field is not holding 3 s after power on (" + mode + "): " + HoldField.debugState(machine())))
-                .shots("field_form" + tag, 0.14F, 0.26F, 0.38F, 0.5F));
+                .shots("field_form" + tag, 0.14F, 0.26F, 0.38F, 0.5F, 0.62F));
         s.add(new Step("field (" + mode + "): holding, measuring 4 s", () -> true, () -> {
             HoldField.dbgReset();
             HoldField.dbgGpuOn = true;
@@ -747,9 +749,11 @@ public final class TestRun {
             int n = Math.max(1, HoldField.dbgFrames);
             long dn = Math.max(1, CloneDissolve.dbgFrames - spanFrames);
             RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest field holding (%s): %.3f ms per frame (vertex colours %.3f ms), worst %.2f ms over %d frames, "
-                            + "%d vertices lit per frame, GPU %.3f ms per frame (%d samples); growth particles and voxels in the same frames %.3f ms per frame", mode,
+                            + "%d vertices lit per frame, GPU %.3f ms per frame (%d samples); ripples %.3f ms per frame (%d hits, %d vertices in rings per frame); "
+                            + "growth particles and voxels in the same frames %.3f ms per frame", mode,
                     HoldField.dbgSumNs / 1e6 / n, HoldField.dbgShadeNs / 1e6 / n, HoldField.dbgWorstNs / 1e6, HoldField.dbgFrames, HoldField.dbgSeenSum / n,
-                    HoldField.dbgGpuNs / 1e6 / Math.max(1, HoldField.dbgGpuN), HoldField.dbgGpuN, (CloneDissolve.dbgSumNs - spanSum) / 1e6 / dn));
+                    HoldField.dbgGpuNs / 1e6 / Math.max(1, HoldField.dbgGpuN), HoldField.dbgGpuN, HoldField.dbgRippleNs / 1e6 / n, HoldField.dbgHitSum / n,
+                    HoldField.dbgRipVerts / n, (CloneDissolve.dbgSumNs - spanSum) / 1e6 / dn));
             HoldField.dbgGpuOn = false;
             expect(HoldField.dbgFrames > 0, "holding field was not drawn while holding (" + mode + "; setting on, player near)");
             expect("holding".equals(HoldField.debugState(machine())), "holding field left the holding state (" + mode + "): " + HoldField.debugState(machine()));
@@ -966,6 +970,7 @@ public final class TestRun {
         MRConfig.PERFORMANCE.ledPrint = wasLed;
         MRConfig.PERFORMANCE.hologram = wasHolo;
         MRConfig.PERFORMANCE.fieldVolume = wasFieldVolume;
+        MRConfig.PERFORMANCE.fieldRipple = wasRipple;
         HoldField.dbgGpuOn = false;
         if (shadersOff) { // прогон оборван посреди шагов без шейдеров: вернуть (настройка Actinium пишется в файл)
             shadersOff = false;
