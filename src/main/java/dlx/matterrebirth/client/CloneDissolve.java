@@ -84,6 +84,8 @@ public final class CloneDissolve {
         float[] fv, x, y, z, nx, ny, nz, sz;
         int[] part;
         boolean[] inner;
+        /** Тело посреди роста (кожи нет): вся пыль — ткань под кожей. */
+        boolean tissue;
         int skinCount;
         /** 5н-4: воксели кожи по ключам в порядке вылета частиц роста: order[keyStart[k] .. keyStart[k + 1]). */
         int[] order, keyStart;
@@ -741,6 +743,12 @@ public final class CloneDissolve {
         }
     }
 
+    /**
+     * ВРЕМЕННО (выбор Антона, /mrtest dust): пыль разборки. 0 — вся одинаковая (0,5 px, одна яркость); 1 — как в
+     * раскадровке у всех тел: кожа 0,75, ткань под кожей 0,45, размер 0,5 px. После выбора — убрать вместе с лишней веткой.
+     */
+    static int dustLook;
+
     private static State state(TileReplicator te) {
         State s = STATES.get(te);
         if (s == null) {
@@ -1006,6 +1014,7 @@ public final class CloneDissolve {
         m.sz = new float[n];
         m.part = new int[n];
         m.inner = new boolean[n];
+        m.tissue = true;
         for (int i = 0; i < n; i++) {
             float[] c = all.get(i);
             m.x[i] = c[0];
@@ -1103,8 +1112,8 @@ public final class CloneDissolve {
             d.nx = -nx;
             d.ny = ny;
             d.nz = -nz;
-            d.sz = S * m.sz[i];
-            d.inner = m.inner[i];
+            d.sz = S * Math.min(m.sz[i], 0.5F); // один размер пыли разборки: внутренние воксели (1 px) крошатся так же мелко
+            d.inner = m.inner[i] || m.tissue;
             d.pale = s.slump;
             for (int k = 0; k < 6; k++) {
                 d.r[k] = RND.nextFloat();
@@ -1218,7 +1227,7 @@ public final class CloneDissolve {
                 flare = (float) Math.exp(-q * q);
             }
             float k = smooth(a / 0.5F);
-            float gain = (d.inner ? 0.45F : 0.75F) * (0.3F + 0.7F * fade) * (1 + 1.4F * flare); // яркость одна у всех тел (погибший был вдвое тусклее — убрано: одна схема на все случаи)
+            float gain = (d.inner && dustLook == 1 ? 0.45F : 0.75F) * (0.3F + 0.7F * fade) * (1 + 1.4F * flare); // яркость одна у всех тел (погибший был вдвое тусклее — убрано: одна схема на все случаи)
             float cr = (hot[0] + (lsh[0] - hot[0]) * k) * gain, cg = (hot[1] + (lsh[1] - hot[1]) * k) * gain,
                     cb = (hot[2] + (lsh[2] - hot[2]) * k) * gain;
             int kids = a > 0.2F ? 4 : 1;
@@ -1228,7 +1237,7 @@ public final class CloneDissolve {
             float cr2 = cr * 2, cg2 = cg * 2, cb2 = cb * 2;
             for (int ch = 0; ch < kids; ch++) {
                 float w = crumb(d, ch, a, boxes, hT, o);
-                float size = d.sz * (kids > 1 ? 0.55F : 1) * (float) Math.pow(Math.max(0, fade), 0.7) * w * (d.inner ? 0.8F : 1);
+                float size = d.sz * (kids > 1 ? 0.55F : 1) * (float) Math.pow(Math.max(0, fade), 0.7) * w;
                 if (size < 0.02F) {
                     continue;
                 }

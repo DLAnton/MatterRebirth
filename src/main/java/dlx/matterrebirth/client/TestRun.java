@@ -112,7 +112,7 @@ public final class TestRun {
     private static final long RELOAD_WAIT_MS = 30 * 1000;
     private static boolean holding, midDone;
     /** /mrtest dissolve: режим, причина провала из проверки шага, замеры. */
-    private static boolean dissolve, wasDissolve;
+    private static boolean dissolve, wasDissolve, dustOnly;
     /** /mrtest dissolve (5н-1+): сколько сеток было готово к началу прогона; предел худшего кадра распада, нс. */
     private static int builtStart, stageMark;
     private static final long WORST_FRAME_NS = 8_000_000;
@@ -158,7 +158,7 @@ public final class TestRun {
 
         @Override
         public String getUsage(ICommandSender sender) {
-            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest stop";
+            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest dust [speed 1-16] | /mrtest stop";
         }
 
         @Override
@@ -179,7 +179,8 @@ public final class TestRun {
             }
             int speed = 4;
             int a0 = 0;
-            dissolve = args.length > 0 && "dissolve".equals(args[0]);
+            dustOnly = args.length > 0 && "dust".equals(args[0]);
+            dissolve = dustOnly || args.length > 0 && "dissolve".equals(args[0]);
             if (dissolve) {
                 a0 = 1;
             }
@@ -254,7 +255,8 @@ public final class TestRun {
         MRConfig.DEBUG.debugReplicatorSpeed = runSpeed = speed;
         shotNo = 0;
         shotRun = new java.text.SimpleDateFormat("yyyy-MM-dd_HH.mm.ss").format(new java.util.Date());
-        steps = dissolve ? planDissolve() : plan();
+        CloneDissolve.dustLook = 0;
+        steps = dustOnly ? planDust() : dissolve ? planDissolve() : plan();
         index = 0;
         holding = false;
         waitStart = runStart = lastMove = System.currentTimeMillis();
@@ -497,6 +499,52 @@ public final class TestRun {
     private static int growMark;
 
     /** 5н-1: откат кожи и распад погибшего вокселями (раскадровка «Распад клона»). */
+    /**
+     * /mrtest dust (ВРЕМЕННО, Антон 12.12: «Нужно посмотреть 2 варианта в игре»): пыль разборки в двух вариантах подряд на
+     * погибшем, теле посреди роста и готовом клоне; вариант назван в строке шага и в именах снимков.
+     */
+    private static List<Step> planDust() {
+        List<Step> s = new ArrayList<>();
+        Runnable none = () -> {
+        };
+        BooleanSupplier idle = () -> machine() != null && !machine().isDecaying() && !machine().getPattern().isEmpty();
+        for (int v = 0; v < 2; v++) {
+            int look = v;
+            String n = v == 0 ? "variant A (all dust the same)" : "variant B (under the skin dimmer, as in the storyboard)", f = v == 0 ? "dustA_" : "dustB_";
+            s.add(new Step(n + ": a ready clone, 1.5 s", idle, () -> {
+                CloneDissolve.dustLook = look;
+                server("poweron");
+                server("ready");
+            }, 1500, none));
+            s.add(new Step(n + ": DEAD clone under the destructor, 6 s", () -> true, () -> {
+                server("die");
+                server("decayfast");
+            }, 6000, () -> RenderDebug.always(machine(), "mrtest dust " + n + ", dead clone: " + (machine() == null ? 0 : machine().getDecayLeft(0)) + " left, dust in air " + dust()))
+                    .shots(f + "dead", 0.5F, 0.75F));
+            s.add(new Step(n + ": the dead clone is gone", () -> machine() != null && !machine().isDecaying(), none, 1000, none));
+            s.add(new Step(n + ": muscles from 40%, growing 2 s", idle, () -> {
+                server("poweron");
+                server("grow4");
+            }, 2000, none));
+            s.add(new Step(n + ": body MID-GROWTH under the trash, 4 s", () -> true, () -> server("trash"), 4000,
+                    () -> RenderDebug.always(machine(), "mrtest dust " + n + ", mid-growth: " + (machine() == null ? 0 : machine().getDecayLeft(0)) + " left, dust in air " + dust()))
+                    .shots(f + "growth", 0.57F, 0.85F));
+            s.add(new Step(n + ": the body is gone", () -> machine() != null && !machine().isDecaying(), none, 1000, () -> server("pattern")));
+            s.add(new Step(n + ": a ready clone, 1.5 s", idle, () -> {
+                server("poweron");
+                server("ready");
+            }, 1500, none));
+            s.add(new Step(n + ": READY clone under the trash, 5 s", () -> true, () -> server("trash"), 5000,
+                    () -> RenderDebug.always(machine(), "mrtest dust " + n + ", ready clone: " + (machine() == null ? 0 : machine().getDecayLeft(0)) + " left, dust in air " + dust()))
+                    .shots(f + "ready", 0.6F, 0.9F));
+            s.add(new Step(n + ": the ready clone is gone", () -> machine() != null && !machine().isDecaying(), none, 1000, () -> {
+                server("pattern");
+                CloneDissolve.dustLook = 0;
+            }));
+        }
+        return s;
+    }
+
     private static List<Step> planDissolve() {
         List<Step> s = new ArrayList<>();
         Minecraft mc = Minecraft.getMinecraft();
