@@ -41,6 +41,11 @@ final class FieldShell {
         this.emMax = emMax;
     }
 
+    /** Расстояние до этой оболочки (минус — внутри) в её координатах (px модели от ступней, как вершины). */
+    float dist(float x, float y, float z) {
+        return sdf(box, x, y, z);
+    }
+
     /** Расстояние до оболочки (минус — внутри) в точке модели; b — коробки {x0, y0, z0, x1, y1, z1} в px модели машины. */
     static float sdf(float[][] b, float x, float y, float z) {
         float d = 1e9F;

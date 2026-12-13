@@ -31,10 +31,13 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 5н-7, ПРОБНИК: преломление поля удержания (раскадровка v7, shellLensMat). Поле само кадр не читает: когда мир уже
- * нарисован целиком (RenderWorldLastEvent — с шейдерпаком это после его проходов composite и final, см.
- * ClaudeDevEnv notes/actinium-refraction.md), прямоугольник кадра вокруг поля копируется в свою текстуру, и оболочка
- * поля рисуется ещё раз своей программой: каждый её пиксель берёт цвет из копии со сдвигом вдоль нормали. Формула силы и
+ * 5н-7: преломление поля удержания (раскадровка v7, shellLensMat). Когда всё, что ЗА полем, уже нарисовано, а всё, что
+ * перед ним, ещё нет (точку в кадре держит FieldOrder: конец непрозрачной части, до стекла, воды и частиц),
+ * прямоугольник кадра вокруг поля копируется в свою текстуру, и оболочка поля рисуется ещё раз своей программой: каждый
+ * её пиксель берёт цвет из копии со сдвигом вдоль нормали. С шейдерпаком это середина его конвейера: кадр там яркий
+ * (HDR) и с несколькими выходами, поэтому копия — RGBA16F, а рисует линза через свой буфер кадра с одним выходом — тем
+ * же цветом и той же глубиной (ClaudeDevEnv notes/actinium-refraction.md). Если точка FieldOrder не сработала, линза
+ * рисуется по-старому, в конце кадра (RenderWorldLastEvent), — тогда стекло камеры гнётся вместе с картинкой. Формула силы и
  * направления сдвига — из раскадровки без изменений; расстояния до кромок и рябь считает FieldShell.shade (те же числа,
  * что у свечения), сюда они приходят по вершинам.
  *
@@ -88,6 +91,13 @@ public final class FieldLens {
     private static boolean failed;
     private static String reason = "";
     private static int program, texId, depthId, texW, texH;
+    private static boolean texHdr;
+    /** Свой буфер кадра для середины конвейера шейдерпака: вложения — чужие цвет и глубина (имена и вид на момент сборки). */
+    private static int fbo, fboCol, fboDepth, fboDepthType;
+    /** Середина кадра линзе не далась (буфер пака не тот): до перезапуска — в конце кадра. */
+    private static boolean midOff;
+    /** Где линза рисовала в последний раз: в своей точке кадра или в его конце; через свой буфер кадра или прямо. */
+    private static String place = "nowhere yet";
     /** Копия глубины кадра берётся (первая копия прошла без ошибки OpenGL); иначе преломление идёт без защиты от затягивания. */
     private static boolean depthOk = true, depthTried;
     private static String variant = "none";
@@ -115,7 +125,7 @@ public final class FieldLens {
     /** «ok, GLSL 120» или причина, по которой линза выключена. */
     static String status() {
         return failed ? "OFF: " + reason : program == 0 ? "not used yet"
-                : "ok, GLSL " + variant + (vaoOk ? "" : ", no vertex array objects") + (depthOk ? "" : ", NO depth copy (things in front of the field are not protected)");
+                : "ok, GLSL " + variant + ", drawn " + place + (vaoOk ? "" : ", no vertex array objects") + (depthOk ? "" : ", NO depth copy (things in front of the field are not protected)");
     }
 
     private static boolean warm;
@@ -174,6 +184,29 @@ public final class FieldLens {
         dbgQueueNs += System.nanoTime() - t0;
     }
 
+    /**
+     * Точка линзы в кадре (FieldOrder): записи этого кадра рисуются сейчас. false — не вышло (буфер кадра шейдерпака не
+     * тот), записи остаются до конца кадра.
+     */
+    static boolean flush(float partial, boolean mid) {
+        int n = count;
+        if (failed || n == 0 || mid && midOff) {
+            return false;
+        }
+        long t0 = System.nanoTime();
+        boolean ok = false;
+        try {
+            ok = draw(n, partial, mid);
+        } catch (Throwable t) {
+            fail(t.toString());
+        }
+        if (ok || !mid) {
+            count = 0;
+        }
+        dbgCpuNs += System.nanoTime() - t0;
+        return ok;
+    }
+
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void onRenderWorldLast(RenderWorldLastEvent event) {
         int n = count;
@@ -189,12 +222,12 @@ public final class FieldLens {
                 Minecraft mc = Minecraft.getMinecraft();
                 Framebuffer fb = OpenGlHelper.isFramebufferEnabled() ? mc.getFramebuffer() : null;
                 int w = fb != null ? fb.framebufferWidth : mc.displayWidth, h = fb != null ? fb.framebufferHeight : mc.displayHeight;
-                if (w <= 0 || h <= 0 || program != 0 && texId != 0 && texW == w && texH == h) {
+                if (w <= 0 || h <= 0 || program != 0 && texId != 0 && texW == w && texH == h && texHdr == RenderReplicator.shaderPackInUse()) {
                     return;
                 }
                 warmUp(w, h);
             } else {
-                draw(n, event.getPartialTicks());
+                draw(n, event.getPartialTicks(), false);
             }
         } catch (Throwable t) {
             fail(t.toString());
@@ -238,16 +271,16 @@ public final class FieldLens {
 
     private static final int[] RECT = new int[4];
 
-    private static void draw(int n, float partial) {
+    private static boolean draw(int n, float partial, boolean mid) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc.world == null) {
-            return;
+            return true;
         }
         double now = (mc.world.getTotalWorldTime() + (double) partial) / 20;
         Framebuffer fb = OpenGlHelper.isFramebufferEnabled() ? mc.getFramebuffer() : null;
         int w = fb != null ? fb.framebufferWidth : mc.displayWidth, h = fb != null ? fb.framebufferHeight : mc.displayHeight;
         if (w <= 0 || h <= 0) {
-            return;
+            return true;
         }
         // прямоугольник копии: проекция границ оболочек на экран с запасом на самый большой сдвиг
         int rx0 = w, ry0 = h, rx1 = 0, ry1 = 0, live = 0;
@@ -269,7 +302,7 @@ public final class FieldLens {
             ry1 = Math.max(ry1, RECT[3]);
         }
         if (live == 0 || rx1 - rx0 < 2 || ry1 - ry0 < 2) {
-            return;
+            return true;
         }
         if (!capsRead) {
             capsRead = true;
@@ -291,15 +324,41 @@ public final class FieldLens {
         boolean wasBlend = GL11.glIsEnabled(GL11.GL_BLEND), wasDepth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST), wasCull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
         boolean wasMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
         int wasFunc = GL11.glGetInteger(GL11.GL_DEPTH_FUNC);
+        boolean pack = RenderReplicator.shaderPackInUse();
+        // буфер кадра, в который сейчас рисуют: один выход (свой кадр Minecraft) — линза рисует прямо в него; несколько
+        // (проход шейдерпака) — через свой буфер с его же цветом и глубиной, иначе испортила бы остальные выходы
+        int wasDraw = vaoOk ? GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING) : 0;
+        boolean many = mid && wasDraw != 0 && GL11.glGetInteger(GL20.GL_DRAW_BUFFER0 + 1) != GL11.GL_NONE;
+        int col = 0, colType = 0, dep = 0, depType = 0;
+        if (many || infoPending && wasDraw != 0) {
+            colType = GL30.glGetFramebufferAttachmentParameteri(GL30.GL_DRAW_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL30.GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
+            col = colType == GL11.GL_NONE ? 0 : GL30.glGetFramebufferAttachmentParameteri(GL30.GL_DRAW_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL30.GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
+            depType = GL30.glGetFramebufferAttachmentParameteri(GL30.GL_DRAW_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT, GL30.GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
+            dep = depType == GL11.GL_NONE ? 0 : GL30.glGetFramebufferAttachmentParameteri(GL30.GL_DRAW_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT, GL30.GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
+        }
         if (infoPending) {
             infoPending = false;
-            RenderDebug.always(null, String.format(Locale.ROOT, "field lens at the end of the world pass: frame %dx%d, bound framebuffer %s (Minecraft's own %s), shader pack %s, "
-                            + "program in use %d, depth test %s (func 0x%X, write %s), blend %s, vertex array objects %s",
-                    w, h, vaoOk ? String.valueOf(GL11.glGetInteger(GL30.GL_FRAMEBUFFER_BINDING)) : "?", fb != null ? String.valueOf(fb.framebufferObject) : "none",
-                    RenderReplicator.shaderPackInUse() ? "in use" : "not in use", wasProgram, wasDepth ? "on" : "off", wasFunc, wasMask ? "on" : "off", wasBlend ? "on" : "off",
+            int format = 0;
+            if (col != 0 && colType == GL11.GL_TEXTURE) {
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, col);
+                format = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_INTERNAL_FORMAT);
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, wasTex);
+            }
+            RenderDebug.always(null, String.format(Locale.ROOT, "field lens %s: frame %dx%d, bound framebuffer %s (Minecraft's own %s), %s, color attachment 0: %s %d format 0x%X, "
+                            + "depth attachment: %s %d, shader pack %s, program in use %d, depth test %s (func 0x%X, write %s), blend %s, vertex array objects %s",
+                    mid ? "at its point in the frame" : "at the end of the world pass", w, h, vaoOk ? String.valueOf(wasDraw) : "?", fb != null ? String.valueOf(fb.framebufferObject) : "none",
+                    many ? "several outputs" : "one output", colType == GL11.GL_TEXTURE ? "texture" : colType == GL11.GL_NONE ? "none" : "not a texture", col,
+                    format, depType == GL11.GL_TEXTURE ? "texture" : depType == GL11.GL_NONE ? "none" : "not a texture", dep,
+                    pack ? "in use" : "not in use", wasProgram, wasDepth ? "on" : "off", wasFunc, wasMask ? "on" : "off", wasBlend ? "on" : "off",
                     vaoOk ? "yes" : "no"));
         }
+        if (many && (colType != GL11.GL_TEXTURE || col == 0 || dep == 0)) {
+            midOff = true;
+            RenderDebug.always(null, "field lens: the shader pack's framebuffer has no color texture or no depth to draw through; the lens goes back to the end of the frame until the game restarts");
+            return false;
+        }
         boolean timing = dbgOn && timerOk;
+        boolean own = false;
         try {
             if (program == 0) {
                 build();
@@ -308,8 +367,8 @@ public final class FieldLens {
                 harvest();
                 timing = qHead - qTail < qCopy.length;
             }
-            // копия кадра
-            textures(w, h);
+            // копия кадра (с шейдерпаком кадр в середине конвейера ярче 1 — копия не должна его обрезать)
+            textures(w, h, pack);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
             int q = qHead % (qCopy == null ? 1 : qCopy.length);
             if (timing) {
@@ -343,6 +402,16 @@ public final class FieldLens {
                 qTime = false;
             }
 
+            if (many) {
+                if (!target(col, dep, depType, w, h)) {
+                    GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, wasDraw);
+                    midOff = true;
+                    RenderDebug.always(null, "field lens: its own framebuffer over the shader pack's color and depth is not complete; the lens goes back to the end of the frame until the game restarts");
+                    return false;
+                }
+                own = true;
+            }
+            // дальше до отрисовки BLEND и TEXTURE_2D не переключать: Actinium по ним заново выбирает программу шейдерпака
             GL11.glDisable(GL11.GL_BLEND);
             GL11.glDisable(GL11.GL_CULL_FACE);
             GL11.glDepthMask(false);
@@ -355,7 +424,6 @@ public final class FieldLens {
             GL20.glUseProgram(program);
             GL20.glUniform2f(uInv, 1F / w, 1F / h);
             GL20.glUniform4f(uRect, (rx0 + 0.5F) / w, (ry0 + 0.5F) / h, (rx1 - 0.5F) / w, (ry1 - 0.5F) / h);
-            boolean pack = RenderReplicator.shaderPackInUse();
             if (timing) {
                 GL15.glBeginQuery(GL15.GL_SAMPLES_PASSED, qSamp[q]);
                 qSamples = true;
@@ -388,9 +456,10 @@ public final class FieldLens {
                 GL20.glUniform2f(uK, K * 0.5F * e.pr[0], K * 0.5F * e.pr[5]);
                 GL20.glUniform4f(uA, e.aDiss, e.wInv, e.aForm, e.trem);
                 GL20.glUniform4f(uB, e.wav, e.band, e.time, e.bandSel);
-                // с шейдерпаком оболочка линзы шире на RIM_PX пикселя: сглаживание пака размывает светящийся край поля за
-                // геометрию, и по контуру оставалась несдвинутая линия (прогон 27)
-                GL20.glUniform2f(uG, pack ? RIM_PX * 2 / (Math.abs(e.pr[5]) * h) : 0, depthOk ? 1 : 0);
+                // в конце кадра с шейдерпаком оболочка линзы шире на RIM_PX пикселя: сглаживание пака размывает светящийся
+                // край поля за геометрию, и по контуру оставалась несдвинутая линия (прогон 27). В своей точке кадра
+                // сглаживание ещё впереди — запас не нужен
+                GL20.glUniform2f(uG, pack && !mid ? RIM_PX * 2 / (Math.abs(e.pr[5]) * h) : 0, depthOk ? 1 : 0);
                 // сначала дальняя сторона оболочки, потом ближняя — ближняя ложится поверх (в раскадровке их разводит запись глубины)
                 for (int side = tint ? 1 : 0; side < 2; side++) {
                     GL20.glUniform2f(uM, debugMode, side);
@@ -412,6 +481,7 @@ public final class FieldLens {
             dbgFrames++;
             dbgEntries += live;
             dbgRectPx += (long) (rx1 - rx0) * (ry1 - ry0);
+            place = (mid ? "at its point in the frame" : "at the END of the frame (glass in front of the field bends)") + (own ? ", through its own framebuffer" : "");
         } finally {
             if (qTime) { // ошибка посреди замера: открытый запрос сломал бы и замер поля в HoldField
                 qTime = false;
@@ -420,6 +490,10 @@ public final class FieldLens {
             if (qSamples) {
                 qSamples = false;
                 GL15.glEndQuery(GL15.GL_SAMPLES_PASSED);
+            }
+            // порядок выхода: буфер кадра, затем программа (Actinium по ней сам вернёт проход шейдерпака), затем остальное
+            if (own) {
+                GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, wasDraw);
             }
             GL20.glUseProgram(wasProgram);
             if (vaoOk) {
@@ -439,14 +513,50 @@ public final class FieldLens {
             set(GL11.GL_CULL_FACE, wasCull);
             set(GL11.GL_BLEND, wasBlend);
         }
+        return true;
+    }
+
+    /**
+     * Свой буфер кадра привязан на запись, в нём цвет col и глубина dep чужого буфера (у шейдерпака выходов несколько,
+     * линзе нужен один — цвет). Вложения меняются, только когда сменились имена (размер окна, перезагрузка пака).
+     * false — буфер не собрался (на запись остаётся привязан он — вызывающий возвращает прежний).
+     */
+    private static boolean target(int col, int dep, int depType, int w, int h) {
+        if (fbo == 0) {
+            fbo = GL30.glGenFramebuffers();
+            fboCol = fboDepth = 0;
+        }
+        GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, fbo);
+        if (col == fboCol && dep == fboDepth && depType == fboDepthType) {
+            return true;
+        }
+        GL30.glFramebufferTexture2D(GL30.GL_DRAW_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, col, 0);
+        if (depType == GL11.GL_TEXTURE) {
+            GL30.glFramebufferRenderbuffer(GL30.GL_DRAW_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT, GL30.GL_RENDERBUFFER, 0);
+            GL30.glFramebufferTexture2D(GL30.GL_DRAW_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT, GL11.GL_TEXTURE_2D, dep, 0);
+        } else {
+            GL30.glFramebufferTexture2D(GL30.GL_DRAW_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT, GL11.GL_TEXTURE_2D, 0, 0);
+            GL30.glFramebufferRenderbuffer(GL30.GL_DRAW_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT, GL30.GL_RENDERBUFFER, dep);
+        }
+        int status = GL30.glCheckFramebufferStatus(GL30.GL_DRAW_FRAMEBUFFER);
+        if (status != GL30.GL_FRAMEBUFFER_COMPLETE) {
+            fboCol = fboDepth = 0;
+            RenderDebug.always(null, String.format(Locale.ROOT, "field lens: framebuffer status 0x%X with color texture %d and depth %d", status, col, dep));
+            return false;
+        }
+        fboCol = col;
+        fboDepth = dep;
+        fboDepthType = depType;
+        RenderDebug.always(null, String.format(Locale.ROOT, "field lens: its own framebuffer %d is built over color texture %d and depth %d (%dx%d)", fbo, col, dep, w, h));
+        return true;
     }
 
     /**
      * Текстуры копии кадра (цвет и глубина) под размер кадра; есть и того же размера — ничего не делает. Меняет привязки
      * текстур блоков 0 и 1 (вызывающий их возвращает), активным оставляет блок 0.
      */
-    private static void textures(int w, int h) {
-        if (texId != 0 && texW == w && texH == h) {
+    private static void textures(int w, int h, boolean hdr) {
+        if (texId != 0 && texW == w && texH == h && texHdr == hdr) {
             return;
         }
         if (texId != 0) {
@@ -464,7 +574,8 @@ public final class FieldLens {
             depthId = texture(GL14.GL_DEPTH_COMPONENT24, GL11.GL_DEPTH_COMPONENT, GL11.GL_UNSIGNED_INT, GL11.GL_NEAREST, w, h);
             far(w, h);
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
-            texId = texture(GL11.GL_RGBA8, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, GL11.GL_LINEAR, w, h);
+            texId = hdr ? texture(GL30.GL_RGBA16F, GL11.GL_RGBA, GL11.GL_FLOAT, GL11.GL_LINEAR, w, h)
+                    : texture(GL11.GL_RGBA8, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, GL11.GL_LINEAR, w, h);
         } finally {
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
             if (wasPbo != 0) {
@@ -473,6 +584,7 @@ public final class FieldLens {
         }
         texW = w;
         texH = h;
+        texHdr = hdr;
     }
 
     /**
@@ -492,7 +604,7 @@ public final class FieldLens {
             if (program == 0) {
                 build();
             }
-            textures(w, h);
+            textures(w, h, RenderReplicator.shaderPackInUse());
         } finally {
             GL13.glActiveTexture(GL13.GL_TEXTURE1);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, wasTex1);

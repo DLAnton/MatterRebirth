@@ -959,6 +959,7 @@ public final class TestRun {
 
     /** Начать замер преломления (шаг, который сам сбрасывает замеры поля). */
     private static void lensOn() {
+        FieldOrder.dbgReset();
         FieldLens.dbgReset();
         FieldLens.dbgOn = true;
     }
@@ -969,6 +970,86 @@ public final class TestRun {
      * «на столько-то градусов от текущего взгляда» поле под руку не привёл (взгляд не был на машине, мышь двигалась).
      */
     private static final double HAND_X = 0.5, HAND_Y = 0.35;
+    /** Куда сейчас держится взгляд: доли половины кадра, на которые середина клона уходит вправо и вниз от центра. */
+    private static double aimX = HAND_X, aimY = HAND_Y;
+    /** 5н-7, порядок слоёв: тест переставил игрока к стеклу машины; с какой стороны (1 или −1); блоки сцены, поставленные тестом. */
+    private static boolean viewMoved;
+    private static int viewSide = 1;
+    private static final List<BlockPos> SCENE = new ArrayList<>();
+
+    /**
+     * Переставить игрока к машине: fwd блоков перед ней и side блоков вбок от её середины (сторона — где свободно).
+     * false — встать негде (оба места заняты блоками).
+     */
+    private static boolean viewTo(double fwd, double side) {
+        Minecraft mc = Minecraft.getMinecraft();
+        TileReplicator te = machine();
+        if (te == null || mc.player == null) {
+            return false;
+        }
+        IBlockState st = mc.world.getBlockState(te.getPos());
+        if (st.getBlock() != MRContent.replicator) {
+            return false;
+        }
+        net.minecraft.util.EnumFacing f = st.getValue(BlockReplicator.FACING), r = f.rotateY();
+        for (int sgn = 1; sgn >= -1; sgn -= 2) {
+            double x = te.getPos().getX() + 0.5 + f.getDirectionVec().getX() * fwd + r.getDirectionVec().getX() * side * sgn;
+            double z = te.getPos().getZ() + 0.5 + f.getDirectionVec().getZ() * fwd + r.getDirectionVec().getZ() * side * sgn;
+            BlockPos feet = new BlockPos(x, te.getPos().getY(), z);
+            if (mc.world.isAirBlock(feet) && mc.world.isAirBlock(feet.up())) {
+                viewSide = sgn;
+                viewMoved = true;
+                teleport(x, te.getPos().getY(), z);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Вернуть игрока на место начала прогона, если тест его переставлял. */
+    private static void viewBack() {
+        if (viewMoved) {
+            viewMoved = false;
+            teleport(homeX, homeY, homeZ);
+        }
+    }
+
+    /**
+     * Сцена для правила «гнётся только то, что за полем»: цветное стекло (полупрозрачный слой, глубину не пишет) ПЕРЕД
+     * машиной со стороны игрока (нижний блок) и ЗА ней (верхний блок). Ставится только в воздух; on = false — убрать
+     * поставленное.
+     */
+    private static void scene(boolean on) {
+        Minecraft mc = Minecraft.getMinecraft();
+        MinecraftServer server = mc.getIntegratedServer();
+        TileReplicator te = machine();
+        if (server == null || te == null && on) {
+            return;
+        }
+        int d = dim, side = viewSide;
+        BlockPos p = on ? te.getPos() : null;
+        net.minecraft.util.EnumFacing r = on ? mc.world.getBlockState(p).getValue(BlockReplicator.FACING).rotateY() : null;
+        server.addScheduledTask(() -> {
+            World w = server.getWorld(d);
+            if (!on) {
+                for (BlockPos q : SCENE) {
+                    w.setBlockToAir(q);
+                }
+                SCENE.clear();
+                return;
+            }
+            BlockPos front = p.offset(r, side), behind = p.offset(r, -side).up();
+            net.minecraft.item.EnumDyeColor[] dye = {net.minecraft.item.EnumDyeColor.MAGENTA, net.minecraft.item.EnumDyeColor.LIME};
+            BlockPos[] at = {front, behind};
+            for (int i = 0; i < 2; i++) {
+                if (w.isAirBlock(at[i])) {
+                    w.setBlockState(at[i], net.minecraft.init.Blocks.STAINED_GLASS.getDefaultState().withProperty(net.minecraft.block.BlockStainedGlass.COLOR, dye[i]));
+                    SCENE.add(at[i]);
+                }
+            }
+            RenderDebug.always(null, "mrtest lens scene: stained glass placed by the test: " + SCENE.size() + " of 2 blocks (in front of the machine and behind it)");
+        });
+    }
 
     private static void aimHand() {
         Minecraft mc = Minecraft.getMinecraft();
@@ -980,8 +1061,8 @@ public final class TestRun {
         double dx = te.getPos().getX() + 0.5 - p.posX, dz = te.getPos().getZ() + 0.5 - p.posZ;
         double dy = te.getPos().getY() + 1.2 - (p.posY + p.getEyeHeight());
         double t = Math.tan(Math.toRadians(mc.gameSettings.fovSetting) / 2);
-        double yaw = Math.toDegrees(Math.atan2(-dx, dz) - Math.atan(HAND_X * t * mc.displayWidth / Math.max(1, mc.displayHeight)));
-        double pitch = Math.toDegrees(-Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)) - Math.atan(HAND_Y * t));
+        double yaw = Math.toDegrees(Math.atan2(-dx, dz) - Math.atan(aimX * t * mc.displayWidth / Math.max(1, mc.displayHeight)));
+        double pitch = Math.toDegrees(-Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)) - Math.atan(aimY * t));
         p.rotationYaw = p.prevRotationYaw = (float) yaw;
         p.rotationPitch = p.prevRotationPitch = (float) Math.max(-89, Math.min(89, pitch));
     }
@@ -995,6 +1076,8 @@ public final class TestRun {
             p.inventory.currentItem = handSlot;
         }
         handTurned = false;
+        aimX = HAND_X;
+        aimY = HAND_Y;
     }
 
     private static float handYaw, handPitch;
@@ -1007,7 +1090,7 @@ public final class TestRun {
         int n = Math.max(1, FieldLens.dbgFrames), g = Math.max(1, FieldLens.dbgGpuN);
         RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest lens %s (%s): %s; drawn in %d frames of %d frames with the field; CPU %.3f ms per frame "
                         + "(of it handing the edge distances over %.3f ms); GPU: copy of the frame %.3f ms, drawing %.3f ms per frame (%d samples); "
-                        + "pixels refracted per frame %d; copied rectangle %d px per frame",
+                        + "pixels refracted per frame %d; copied rectangle %d px per frame; " + FieldOrder.dbgLine(),
                 what, mode, FieldLens.status(), FieldLens.dbgFrames, HoldField.dbgFrames, (FieldLens.dbgCpuNs + FieldLens.dbgQueueNs) / 1e6 / n, FieldLens.dbgQueueNs / 1e6 / n,
                 FieldLens.dbgCopyNs / 1e6 / g, FieldLens.dbgDrawNs / 1e6 / g, FieldLens.dbgGpuN, FieldLens.dbgSamples / g, FieldLens.dbgRectPx / n));
         // «finished: done» само не значит, что преломление работало. Прогон из-за линзы не обрывается (остальные замеры
@@ -1072,6 +1155,40 @@ public final class TestRun {
             FieldLens.debugMode = 0;
             aimBack();
         }).shots("lens_hand" + tag, 0.5F, 0.9F).look("\u0442\u0435\u0441\u0442 \u0441\u0430\u043C \u043F\u043E\u0432\u0435\u0440\u043D\u0443\u043B \u0432\u0437\u0433\u043B\u044F\u0434: \u0440\u0443\u043A\u0430 \u043F\u0435\u0440\u0435\u0434 \u043F\u043E\u043B\u0435\u043C \u043D\u0435 \u0434\u043E\u043B\u0436\u043D\u0430 \u0438\u0441\u043A\u0430\u0436\u0430\u0442\u044C\u0441\u044F"));
+        // 5н-7, порядок слоёв: стекло камеры перед полем. Тест сам встаёт наискось к машине — светлые полосы бокового
+        // стекла ложатся на тело; при полной силе преломления полосы должны стоять прямо (до 14.12 гнулись с картинкой)
+        s.add(new Step("lens (" + mode + "): check E - the test moves the player to look through the side glass, full strength, 3 s", () -> true, () -> {
+            Minecraft mc = Minecraft.getMinecraft();
+            handYaw = mc.player.rotationYaw;
+            handPitch = mc.player.rotationPitch;
+            handSlot = mc.player.inventory.currentItem;
+            aimX = 0;
+            aimY = 0;
+            boolean moved = viewTo(1.9, 1.6);
+            RenderDebug.always(machine(), "mrtest lens check E: the player " + (moved ? "is moved 1.9 blocks to the front and 1.6 to the side of the machine (side " + viewSide + ")"
+                    : "could NOT be moved (no free place), the view stays where it was"));
+            handTurned = true;
+            FieldLens.debugMode = 3;
+            lensMark();
+        }, 3000, () -> lensLine("check E, the chamber glass in front of the field", mode)).shots("lens_glass_hand" + tag, 0.5F, 0.9F)
+                .look("\u0442\u0435\u0441\u0442 \u0441\u0430\u043C \u0432\u0441\u0442\u0430\u043B \u043D\u0430\u0438\u0441\u043A\u043E\u0441\u044C: \u043F\u043E\u043B\u043E\u0441\u044B \u0441\u0442\u0435\u043A\u043B\u0430 \u043D\u0435 \u0434\u043E\u043B\u0436\u043D\u044B \u0433\u043D\u0443\u0442\u044C\u0441\u044F"));
+        // цветное стекло перед машиной и за ней: то, что перед полем, не гнётся никогда; то, что за полем, остаётся ровным
+        // (полупрозрачное за полем линза не преломляет — известная плата за правило)
+        s.add(new Step("lens (" + mode + "): check F - stained glass in front of the machine and behind it, side view, full strength, 3 s", () -> true, () -> {
+            boolean moved = viewTo(0, 2.8);
+            RenderDebug.always(machine(), "mrtest lens check F: the player " + (moved ? "is moved 2.8 blocks to the side of the machine (side " + viewSide + ")"
+                    : "could NOT be moved (no free place)"));
+            scene(true);
+            FieldLens.debugMode = 3;
+            lensMark();
+        }, 3000, () -> {
+            lensLine("check F, stained glass in front of the field and behind it", mode);
+            FieldLens.debugMode = 0;
+            scene(false);
+            viewBack();
+            aimBack();
+        }).shots("lens_scene_hand" + tag, 0.6F, 0.9F)
+                .look("\u0446\u0432\u0435\u0442\u043D\u043E\u0435 \u0441\u0442\u0435\u043A\u043B\u043E \u043F\u0435\u0440\u0435\u0434 \u043F\u043E\u043B\u0435\u043C \u0438 \u0437\u0430 \u043D\u0438\u043C \u043D\u0435 \u0434\u043E\u043B\u0436\u043D\u043E \u0433\u043D\u0443\u0442\u044C\u0441\u044F"));
         s.add(new Step("lens (" + mode + "): ripples refract, 3 s", () -> true, () -> {
             FieldLens.debugMode = 0;
             MRConfig.PERFORMANCE.fieldRipple = true;
@@ -1402,6 +1519,10 @@ public final class TestRun {
         MRConfig.PERFORMANCE.fieldRipple = wasRipple;
         MRConfig.PERFORMANCE.fieldLens = wasLens;
         aimBack(); // прогон оборвался на проверке руки — взгляд вернуть
+        viewBack(); // …или на взгляде сбоку: игрока и блоки сцены вернуть
+        if (!SCENE.isEmpty()) {
+            scene(false);
+        }
         FieldLens.debugMode = 0;
         FieldLens.dbgOn = false;
         HoldField.dbgGpuOn = false;

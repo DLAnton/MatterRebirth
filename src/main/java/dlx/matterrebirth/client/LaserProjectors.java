@@ -932,7 +932,15 @@ final class LaserProjectors {
         return n;
     }
 
-    static void renderBeams(TileReplicator te, float partialTicks) {
+    /** Части лучей для renderBeams: всё; только то, что за оболочкой поля (и вспышки на теле); только то, что перед ней. */
+    static final int BEAMS_ALL = 0, BEAMS_BEHIND = 1, BEAMS_FRONT = 2;
+    private static final float[] SEG = new float[3];
+
+    /**
+     * 5н-7, порядок слоёв: когда поле преломляет, луч рисуется двумя заходами — до линзы то, что за оболочкой поля
+     * (внутри неё и позади), после линзы то, что перед ней. part — какой заход; без преломления — BEAMS_ALL.
+     */
+    static void renderBeams(TileReplicator te, float partialTicks, int part) {
         if (!(te.laserState instanceof State) || !((State) te.laserState).anyBeam) {
             return;
         }
@@ -966,12 +974,36 @@ final class LaserProjectors {
             // начало луча — центр линзы: (0,36; 0,36) от центра корпуса к центру камеры
             float ox = CX[ci] + M_X[ci] * d + IN_X[ci] * LENS_OUT, oy = p.sy, oz = CZ[ci] + IN_Z[ci] * d + IN_Z[ci] * LENS_OUT;
             float fl = 0.85F + 0.15F * (float) Math.sin(t * 31 + i * 1.7F);
-            beam(buf, ox, oy, oz, p.st, coreRgb, 0.035F, 0.95F * fl, haloRgb, 0.2F, 0.22F * fl);
-            if (p.vox) {
-                // воксель под лучом вспыхивает (Антон 22.11): чуть больше вокселя, чтобы не лечь на его грани
-                flash(buf, p.vt, CloneRenderer.voxelSize() * 0.62F, spotRgb, 0.55F * fl);
+            if (part == BEAMS_ALL) {
+                beam(buf, ox, oy, oz, p.st, coreRgb, 0.035F, 0.95F * fl, haloRgb, 0.2F, 0.22F * fl);
+            } else {
+                // вход луча в оболочку: дальше он внутри поля (за её ближней стороной). Наружная часть — три куска,
+                // каждый по своей середине: виден мимо оболочки (перед ней) или сквозь неё
+                float[] e = p.st;
+                float in = HoldField.enters(ox, oy, oz, e[0], e[1], e[2]);
+                float from = 0;
+                for (int k = 1; k <= 3; k++) {
+                    float to = in * k / 3, mid = (from + to) / 2;
+                    boolean front = HoldField.inFront(ox + (e[0] - ox) * mid, oy + (e[1] - oy) * mid, oz + (e[2] - oz) * mid);
+                    if (front == (part == BEAMS_FRONT)) {
+                        SEG[0] = ox + (e[0] - ox) * to;
+                        SEG[1] = oy + (e[1] - oy) * to;
+                        SEG[2] = oz + (e[2] - oz) * to;
+                        beam(buf, ox + (e[0] - ox) * from, oy + (e[1] - oy) * from, oz + (e[2] - oz) * from, SEG, coreRgb, 0.035F, 0.95F * fl, haloRgb, 0.2F, 0.22F * fl);
+                    }
+                    from = to;
+                }
+                if (part == BEAMS_BEHIND && in < 1) {
+                    beam(buf, ox + (e[0] - ox) * in, oy + (e[1] - oy) * in, oz + (e[2] - oz) * in, e, coreRgb, 0.035F, 0.95F * fl, haloRgb, 0.2F, 0.22F * fl);
+                }
             }
-            spot(buf, p.st, spotRgb, 0.65F * (1.1F + 0.25F * (float) Math.sin(t * 23 + i)) / 1.1F, 0.9F * fl);
+            if (part != BEAMS_FRONT) { // вспышка вокселя и пятно — на теле, внутри поля
+                if (p.vox) {
+                    // воксель под лучом вспыхивает (Антон 22.11): чуть больше вокселя, чтобы не лечь на его грани
+                    flash(buf, p.vt, CloneRenderer.voxelSize() * 0.62F, spotRgb, 0.55F * fl);
+                }
+                spot(buf, p.st, spotRgb, 0.65F * (1.1F + 0.25F * (float) Math.sin(t * 23 + i)) / 1.1F, 0.9F * fl);
+            }
         }
         tess.draw();
 

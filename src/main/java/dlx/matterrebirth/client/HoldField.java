@@ -138,6 +138,81 @@ final class HoldField {
         /** Сила ряби в вершинах: считается через кадр (кольцо за кадр уходит на 0,05 px — глазу не видно). */
         float[] rip;
         boolean ripOdd, ripAny;
+        /** 5н-7, порядок слоёв: в каком кадре поле преломляло, его оболочка, камера в её координатах, высота ступней. */
+        long lensFrame = -1;
+        FieldShell lensShell;
+        float lcx, lcy, lcz, lFeet;
+    }
+
+    /** Поле, по которому сейчас делят свечения на «перед оболочкой» и «за ней» (см. lensSplit). */
+    private static Field cur;
+    /** Дальше стольких px модели от точки оболочку не ищем: камера за этим пределом её уже не заслонит. */
+    private static final float SPLIT_REACH = 72;
+
+    /**
+     * 5н-7, порядок слоёв. Преломляет ли поле машины в этом кадре (HoldField.render этого кадра уже прошёл и отдал
+     * запись линзе). true — свечения без записи глубины, у которых часть лежит перед оболочкой (лучи проекторов), надо
+     * делить: что за оболочкой — рисовать до линзы, что перед ней — после (inFront, enters считают по этому полю).
+     */
+    static boolean lensSplit(TileReplicator te) {
+        Field f = FIELDS.get(te);
+        cur = f != null && f.lensShell != null && f.lensFrame == FieldOrder.frame() ? f : null;
+        return cur != null;
+    }
+
+    /**
+     * Точка (px модели машины) видна из камеры НЕ сквозь оболочку поля: она снаружи, и отрезок от неё до камеры оболочку
+     * не задевает. Такое линза гнуть не должна. Шаг по отрезку — расстояние до оболочки (оно же запас до неё).
+     */
+    static boolean inFront(float mx, float my, float mz) {
+        Field f = cur;
+        FieldShell s = f.lensShell;
+        float px = CloneRenderer.CENTER_X - mx, py = my - f.lFeet, pz = CloneRenderer.CENTER_Z - mz; // поворот оболочки на 180° вокруг вертикали
+        if (s.dist(px, py, pz) < 0) {
+            return false;
+        }
+        float dx = f.lcx - px, dy = f.lcy - py, dz = f.lcz - pz;
+        float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 1e-3F) {
+            return true;
+        }
+        dx /= len;
+        dy /= len;
+        dz /= len;
+        float max = Math.min(len, SPLIT_REACH);
+        float t = 0.2F;
+        for (int i = 0; i < 32 && t < max; i++) {
+            float d = s.dist(px + dx * t, py + dy * t, pz + dz * t);
+            if (d < 0.02F) {
+                return false;
+            }
+            t += Math.max(d, 0.2F);
+        }
+        return t >= max;
+    }
+
+    /** Доля пути от a к b (px модели машины), на которой отрезок входит в оболочку поля; 1 — не входит. */
+    static float enters(float ax, float ay, float az, float bx, float by, float bz) {
+        Field f = cur;
+        FieldShell s = f.lensShell;
+        float px = CloneRenderer.CENTER_X - ax, py = ay - f.lFeet, pz = CloneRenderer.CENTER_Z - az;
+        float dx = ax - bx, dy = by - ay, dz = az - bz; // x и z оболочки смотрят в обратную сторону
+        float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 1e-3F) {
+            return 1;
+        }
+        dx /= len;
+        dy /= len;
+        dz /= len;
+        float t = 0;
+        for (int i = 0; i < 48 && t < len; i++) {
+            float d = s.dist(px + dx * t, py + dy * t, pz + dz * t);
+            if (d < 0.02F) {
+                return t / len;
+            }
+            t += Math.max(d, 0.2F);
+        }
+        return 1;
     }
 
     private static final Map<TileReplicator, Field> FIELDS = new WeakHashMap<>();
@@ -656,6 +731,12 @@ final class HoldField {
         long shadeNs = System.nanoTime() - ts;
         if (lens && m.lensOk) {
             FieldLens.queue(s, m.lens, VIEW_M, k, f.destroy, f.st == RELEASE || f.st == UNREL, trem, now);
+            f.lensFrame = FieldOrder.frame();
+            f.lensShell = s;
+            f.lcx = camX;
+            f.lcy = camY;
+            f.lcz = camZ;
+            f.lFeet = CloneRenderer.feetPx(te, partialTicks);
         }
 
         GlStateManager.enableBlend();

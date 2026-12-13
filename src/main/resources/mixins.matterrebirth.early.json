@@ -8,5 +8,9 @@
   },
   "mixins": [
     "EntitySerializeMixin"
+  ],
+  "client": [
+    "FieldOrderWorldMixin",
+    "FieldOrderTesrMixin"
   ]
 }

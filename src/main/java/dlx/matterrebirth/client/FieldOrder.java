@@ -1,0 +1,176 @@
+package dlx.matterrebirth.client;
+
+import dlx.matterrebirth.MatterRebirth;
+import dlx.matterrebirth.tile.TileReplicator;
+import net.minecraft.client.renderer.GlStateManager;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.common.gameevent.TickEvent;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.relauncher.SideOnly;
+import org.lwjgl.BufferUtils;
+import org.lwjgl.opengl.GL11;
+
+import java.nio.FloatBuffer;
+
+/**
+ * 5н-7, порядок слоёв. Правило Антона (14.12): искажение гнёт только то, что за ним; всё, что перед ним, остаётся на
+ * месте — без исключений. Готовый кадр этого не даёт: стекло камеры, вода, цветное стекло глубину не пишут, и линза в
+ * конце кадра сдвигала их вместе с картинкой. Поэтому линза стоит на своём месте в порядке слоёв — в конце
+ * НЕПРОЗРАЧНОЙ части кадра, до всего полупрозрачного:
+ *
+ *   непрозрачный мир, сущности, TESR прохода 0 (клон, пыль)
+ *   → свечения внутри поля (пыль, оболочка, лучи за оболочкой) → ЛИНЗА → части лучей перед оболочкой
+ *   → рамка выделения, частицы, дождь, стекло, вода, TESR прохода 1, рука
+ *
+ * Всё, что рисуется после, линза не видит и согнуть не может; непрозрачное перед полем закрывает проверка глубины в
+ * самой линзе. Плата: полупрозрачное ЗА полем (вода, цветное стекло позади машины) не преломляется.
+ *
+ * Точка в кадре (миксины mixin.early.FieldOrder*): без шейдерпака — сразу после сущностей прохода 0
+ * (EntityRenderer.renderWorldPass); с шейдерпаком — начало блочных сущностей прохода 1: непрозрачная часть готова только
+ * после проходов deferred пака, а Actinium рисует проход 1 до воды и стекла (ClaudeDevEnv notes/actinium-refraction.md,
+ * раздел про 0.2.0). С шейдерпаком до этой точки уже нарисованы рамка выделения и граница мира — они остаются открытым
+ * местом. Точка не сработала (нет миксина, чужой порядок кадра) — всё идёт по-старому: свечения в проходе 1, линза в
+ * конце кадра.
+ */
+@SideOnly(Side.CLIENT)
+@Mod.EventBusSubscriber(modid = MatterRebirth.MOD_ID, value = Side.CLIENT)
+public final class FieldOrder {
+
+    private FieldOrder() {
+    }
+
+    /** Точки кадра: после сущностей прохода 0; начало блочных сущностей прохода 1. */
+    public static final int ENTITIES_END = 0, TESR1_START = 1;
+    private static final String[] NAMES = {"after the entities of pass 0", "at the start of the block entities of pass 1"};
+    private static final int MAX = 8;
+
+    private static final class Job {
+        TileReplicator te;
+        final FloatBuffer mv = BufferUtils.createFloatBuffer(16);
+        float partial;
+        boolean far, done;
+    }
+
+    private static final Job[] JOBS = new Job[MAX];
+    private static int n;
+    private static long frame;
+    private static boolean staged, failed;
+    /** Для журнала теста: где сработала точка в последнем кадре с машиной (−1 — не сработала), сколько кадров и машин. */
+    static int dbgWhere = -1, dbgFrames, dbgJobs;
+    static long dbgNs;
+
+    static void dbgReset() {
+        dbgWhere = -1;
+        dbgFrames = dbgJobs = 0;
+        dbgNs = 0;
+    }
+
+    static String dbgLine() {
+        return dbgFrames == 0 ? "the lens point in the frame did NOT fire (glows in pass 1, lens at the end of the frame)"
+                : String.format(java.util.Locale.ROOT, "lens point %s in %d frames, %.3f ms per frame with glows and lens", NAMES[dbgWhere], dbgFrames, dbgNs / 1e6 / dbgFrames);
+    }
+
+    @SubscribeEvent
+    public static void onRenderTick(TickEvent.RenderTickEvent event) {
+        if (event.phase == TickEvent.Phase.START) {
+            frame++;
+            clear();
+        }
+    }
+
+    private static void clear() {
+        for (int i = 0; i < n; i++) {
+            JOBS[i].te = null;
+        }
+        n = 0;
+        staged = false;
+    }
+
+    /** Номер кадра (растёт перед каждым кадром). */
+    static long frame() {
+        return frame;
+    }
+
+    /** Машина в кадре (TESR прохода 0, не карта теней); матрица вида стоит на её модели (px). */
+    static void note(TileReplicator te, float partial, boolean far) {
+        if (staged) {
+            clear(); // мир в этом кадре рисуют ещё раз (чужая камера) — записи первого раза уже отработаны
+        }
+        if (failed || n >= MAX) {
+            return;
+        }
+        for (int i = 0; i < n; i++) {
+            if (JOBS[i].te == te) {
+                return; // тот же кадр, та же машина ещё раз (трещины при ломании блока)
+            }
+        }
+        Job j = JOBS[n];
+        if (j == null) {
+            JOBS[n] = j = new Job();
+        }
+        j.te = te;
+        j.partial = partial;
+        j.far = far;
+        j.done = false;
+        j.mv.clear();
+        GlStateManager.getFloat(GL11.GL_MODELVIEW_MATRIX, j.mv);
+        j.mv.rewind();
+        n++;
+    }
+
+    /** Свечения внутри поля этой машины в этом кадре уже нарисованы (точка линзы сработала). */
+    static boolean done(TileReplicator te) {
+        for (int i = 0; i < n; i++) {
+            if (JOBS[i].te == te) {
+                return JOBS[i].done;
+            }
+        }
+        return false;
+    }
+
+    /** Точка кадра at пройдена (зовут миксины). Первая подходящая за кадр рисует свечения внутри полей и линзу. */
+    public static void stage(int at) {
+        if (n == 0 || staged || failed) {
+            return;
+        }
+        // с шейдерпаком непрозрачная часть кадра готова только после его проходов deferred — это начало прохода 1
+        if (at == ENTITIES_END && RenderReplicator.shaderPackInUse() || RenderReplicator.shadowPassNow()) {
+            return;
+        }
+        staged = true;
+        long t0 = System.nanoTime();
+        try {
+            float partial = 0;
+            for (int phase = 0; phase < 2; phase++) {
+                for (int i = 0; i < n; i++) {
+                    Job j = JOBS[i];
+                    if (j.te == null || j.te.isInvalid() || j.te.getWorld() == null) {
+                        continue;
+                    }
+                    j.done = true;
+                    partial = j.partial;
+                    GlStateManager.pushMatrix();
+                    try {
+                        GlStateManager.loadIdentity();
+                        j.mv.rewind();
+                        GlStateManager.multMatrix(j.mv);
+                        RenderReplicator.inField(j.te, j.partial, j.far, phase);
+                    } finally {
+                        GlStateManager.popMatrix();
+                    }
+                }
+                if (phase == 0) {
+                    FieldLens.flush(partial, true);
+                }
+            }
+            dbgWhere = at;
+            dbgFrames++;
+            dbgJobs += n;
+        } catch (Throwable t) {
+            failed = true;
+            RenderDebug.always(null, "field order: the lens point in the frame is off until the game restarts (glows in pass 1, lens at the end of the frame): " + t);
+        }
+        dbgNs += System.nanoTime() - t0;
+    }
+}

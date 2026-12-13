@@ -159,6 +159,53 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         }
     }
 
+    /** Идёт ли проход карты теней шейдерпака (для FieldOrder). */
+    static boolean shadowPassNow() {
+        return shadowPass();
+    }
+
+    /**
+     * 5н-7, порядок слоёв (правило Антона 14.12: искажение гнёт только то, что за ним). Всё, что светится сложением без
+     * записи глубины ВНУТРИ камеры: пыль, оболочка поля, лучи проекторов. Матрицы стоят на модели машины (px).
+     * phase 0 — до линзы: всё, что за ближней стороной оболочки поля (гнётся вместе с телом); HoldField.render здесь же
+     * отдаёт линзе запись. phase 1 — после линзы: части лучей перед оболочкой (линза их уже не тронет).
+     * Вызывает FieldOrder в начале полупрозрачной части кадра; если та точка не сработала — проход 1, оба захода подряд.
+     * В основном проходе этому не место: шейдерпак клал облака поверх такого света там, где за ним небо (видео Антона 13.12).
+     */
+    static void inField(TileReplicator te, float partialTicks, boolean far, int phase) {
+        if (phase == 1) {
+            if (HoldField.lensSplit(te)) {
+                LaserProjectors.renderBeams(te, partialTicks, LaserProjectors.BEAMS_FRONT);
+            }
+            return;
+        }
+        BlockReplicator.Light light = te.deployClosedLook(te.getDeployTime(partialTicks)) ? BlockReplicator.Light.OFF : te.getLookLight();
+        // свечение пыли — до линзы целиком: оно тех же размеров, что сама пылинка, а та пишет глубину. Пылинку перед
+        // полем линза не трогает (проверка глубины), значит, и свечение на ней; пылинка за полем гнётся вместе со своим
+        CloneDissolve.renderDustGlow(te);
+        float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
+        OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240F, 240F);
+        GlStateManager.disableTexture2D();
+        GlStateManager.disableLighting();
+        GlStateManager.disableCull();
+        if (MRConfig.PERFORMANCE.hologram) {
+            int ringRgb = glowColor(light, Shimmer.color(te.getWorld()));
+            if (MRConfig.PERFORMANCE.fieldVolume) {
+                if (MRConfig.PERFORMANCE.fieldLens && !far) {
+                    FieldLens.warm(); // 5н-7: программу преломления собрать заранее, не на первом кадре кромки
+                }
+                HoldField.render(te, partialTicks, light, ringRgb, far); // 5н-5: поле удержания — оболочка
+            } else {
+                BirthEffects.hologram(te, partialTicks, light, ringRgb, far); // вид «Голограмма»: контур и сетка
+            }
+        }
+        GlStateManager.enableCull();
+        GlStateManager.enableLighting();
+        GlStateManager.enableTexture2D();
+        OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
+        LaserProjectors.renderBeams(te, partialTicks, HoldField.lensSplit(te) ? LaserProjectors.BEAMS_BEHIND : LaserProjectors.BEAMS_ALL);
+    }
+
     @Override
     public void render(TileReplicator te, double x, double y, double z, float partialTicks, int destroyStage, float alpha) {
         IBlockState state = te.getWorld().getBlockState(te.getPos());
@@ -193,41 +240,36 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         double cx = x + 0.5, cy = y + 1, cz = z + 0.5;
         boolean far = detail > 0 && cx * cx + cy * cy + cz * cz > (double) detail * detail;
         if (MinecraftForgeClient.getRenderPass() == 1) {
-            // прозрачный проход (после стекла): лучи проекторов (5з); при развёртывании — отблеск по стеклу (5и)
+            // проход 1 (без Actinium — после стекла, с Actinium — до него): при развёртывании — отблеск по стеклу (5и),
+            // вспышка рождения. Свечения ВНУТРИ поля (пыль, оболочка, лучи) рисует FieldOrder в начале полупрозрачной
+            // части кадра, вместе с линзой; здесь они рисуются, только если та точка кадра в этом кадре не сработала
             if (deploy >= TileReplicator.DEPLOY_SWEEP_FROM && deploy < TileReplicator.DEPLOY_SWEEP_END) {
                 ReplicatorDeploy.renderSweep(te, deploy);
             }
-            // всё, что светится сложением без записи глубины (пыль, поле, вспышка), — здесь же, как лучи: в основном
-            // проходе шейдерпак клал облака поверх такого света там, где за ним небо (видео Антона 13.12)
             if (!shadowPass()) {
-                CloneDissolve.renderDustGlow(te);
-                float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
-                OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240F, 240F);
-                GlStateManager.disableTexture2D();
-                GlStateManager.disableLighting();
-                GlStateManager.disableCull();
-                float birth = te.getBirthFlash(partialTicks);
-                if (MRConfig.PERFORMANCE.hologram) {
-                    int ringRgb = glowColor(light, Shimmer.color(te.getWorld()));
-                    if (MRConfig.PERFORMANCE.fieldVolume) {
-                        if (MRConfig.PERFORMANCE.fieldLens && !far) {
-                            FieldLens.warm(); // 5н-7: программу преломления собрать заранее, не на первом кадре кромки
-                        }
-                        HoldField.render(te, partialTicks, light, ringRgb, far); // 5н-5: поле удержания — оболочка
-                    } else {
-                        BirthEffects.hologram(te, partialTicks, light, ringRgb, far); // вид «Голограмма»: контур и сетка
-                    }
+                if (!FieldOrder.done(te)) {
+                    inField(te, partialTicks, far, 0);
+                    inField(te, partialTicks, far, 1);
                 }
-                BirthEffects.flash(te, birth);
+                float birth = te.getBirthFlash(partialTicks);
+                if (birth > 0) {
+                    float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
+                    OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240F, 240F);
+                    GlStateManager.disableTexture2D();
+                    GlStateManager.disableLighting();
+                    GlStateManager.disableCull();
+                    BirthEffects.flash(te, birth);
+                    GlStateManager.enableCull();
+                    GlStateManager.enableLighting();
+                    GlStateManager.enableTexture2D();
+                    OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
+                }
                 if (dbg) {
                     RenderDebug.state(te, "birth flash", birth > 0 ? "drawn" : "none");
                 }
-                GlStateManager.enableCull();
-                GlStateManager.enableLighting();
-                GlStateManager.enableTexture2D();
-                OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
+            } else {
+                LaserProjectors.renderBeams(te, partialTicks, LaserProjectors.BEAMS_ALL);
             }
-            LaserProjectors.renderBeams(te, partialTicks);
             GlStateManager.popMatrix();
             if (dbg) {
                 RenderDebug.time("beams", System.nanoTime() - t0);
@@ -235,6 +277,9 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             return;
         }
 
+        if (!shadowPass()) {
+            FieldOrder.note(te, partialTicks, far); // 5н-7: матрицы стоят на модели машины — запомнить для точки линзы
+        }
         CloneRenderer.lite = far || !MRConfig.PERFORMANCE.ledPrint;
         CloneRenderer.far = far;
         LaserProjectors.far = far;
