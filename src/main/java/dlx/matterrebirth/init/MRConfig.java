@@ -84,6 +84,12 @@ public class MRConfig {
         @Config.Comment("Volumetric holding field only: rings of ripples run over the field from the points where the laser beams and matter particles pierce it. Off: the field is calm.")
         public boolean fieldRipple = true;
 
+        // 5н-7 (пробник): преломление рисуется по готовому кадру после мира — см. client/FieldLens
+        @Config.Name("fieldLens")
+        @Config.LangKey("matterrebirth.config.performance.fieldLens")
+        @Config.Comment("Volumetric holding field only: the field bends the picture behind it like a lens - along the edge while it forms, collapses or lets the clone go, in the waves of the destructor field and in the ripples. Off: the field only glows.")
+        public boolean fieldLens = true;
+
         // дальше этого расстояния: готовая часть ровным срезом, без светодиодов и лучей; 0 — подробно всегда
         @Config.Name("detailDistance")
         @Config.LangKey("matterrebirth.config.performance.detailDistance")

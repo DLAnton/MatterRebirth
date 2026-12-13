@@ -122,7 +122,7 @@ public final class TestRun {
     private static final long RELOAD_WAIT_MS = 30 * 1000;
     private static boolean holding, midDone;
     /** /mrtest dissolve: режим, причина провала из проверки шага, замеры. */
-    private static boolean dissolve, wasDissolve;
+    private static boolean dissolve, wasDissolve, lensOnly, wasLens;
     /** /mrtest dissolve (5н-1+): сколько сеток было готово к началу прогона; предел худшего кадра распада, нс. */
     private static int builtStart, stageMark;
     private static final long WORST_FRAME_NS = 8_000_000;
@@ -168,7 +168,7 @@ public final class TestRun {
 
         @Override
         public String getUsage(ICommandSender sender) {
-            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest stop";
+            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest lens | /mrtest stop";
         }
 
         @Override
@@ -189,7 +189,8 @@ public final class TestRun {
             }
             int speed = 4;
             int a0 = 0;
-            dissolve = args.length > 0 && "dissolve".equals(args[0]);
+            lensOnly = args.length > 0 && "lens".equals(args[0]);
+            dissolve = lensOnly || args.length > 0 && "dissolve".equals(args[0]);
             if (dissolve) {
                 a0 = 1;
             }
@@ -245,6 +246,10 @@ public final class TestRun {
         wasHolo = MRConfig.PERFORMANCE.hologram;
         wasFieldVolume = MRConfig.PERFORMANCE.fieldVolume;
         wasRipple = MRConfig.PERFORMANCE.fieldRipple;
+        wasLens = MRConfig.PERFORMANCE.fieldLens;
+        // пока преломление — пробник (5н-7), прежние прогоны идут без него: их замеры и снимки поля сравнимы с прошлыми
+        MRConfig.PERFORMANCE.fieldLens = lensOnly;
+        FieldLens.debugMode = 0;
         wasDensity = MRConfig.PERFORMANCE.matterParticles;
         wasLasers = MRConfig.PERFORMANCE.laserProjectors;
         wasShadows = MRConfig.PERFORMANCE.cloneShadows;
@@ -264,14 +269,14 @@ public final class TestRun {
         MRConfig.DEBUG.debugReplicatorSpeed = runSpeed = speed;
         shotNo = 0;
         shotRun = new java.text.SimpleDateFormat("yyyy-MM-dd_HH.mm.ss").format(new java.util.Date());
-        steps = dissolve ? planDissolve() : plan();
+        steps = lensOnly ? planLens() : dissolve ? planDissolve() : plan();
         index = 0;
         holding = false;
         waitStart = runStart = lastMove = System.currentTimeMillis();
         pausedAt = 0;
         shown = 0;
         lastPlace = -1;
-        RenderDebug.always(te, "mrtest" + (dissolve ? " dissolve" : "") + " started: speed x" + speed + ", " + steps.size() + " steps, player at "
+        RenderDebug.always(te, "mrtest" + (lensOnly ? " lens" : dissolve ? " dissolve" : "") + " started: speed x" + speed + ", " + steps.size() + " steps, player at "
                 + String.format("%.1f %.1f %.1f", homeX, homeY, homeZ) + ", config before: debugLog " + wasLog
                 + ", ledPrint " + wasLed + ", laserProjectors " + wasLasers + ", cloneShadows " + wasShadows
                 + ", detailDistance " + MRConfig.PERFORMANCE.detailDistance);
@@ -620,30 +625,9 @@ public final class TestRun {
         boolean pack = RenderReplicator.shaderPackInUse();
         fieldSteps(s, pack ? "shaders on" : "no shader pack", "");
         if (pack) {
-            s.add(new Step("field: shaders off", () -> true, () -> {
-                CloneDissolve.quiet(15000);
-                shadersOff = RenderReplicator.setShaders(false);
-                expect(shadersOff, "could not turn the shaders off (IrisApi config)");
-            }, 0, none));
-            s.add(new Step("field: world redrawn without shaders, 2 s",
-                    () -> !RenderReplicator.shaderPackInUse() && System.currentTimeMillis() - waitStart > 3000 || System.currentTimeMillis() - waitStart > RELOAD_WAIT_MS,
-                    () -> {
-                        RenderDebug.always(machine(), "mrtest field: shaders off after " + (System.currentTimeMillis() - waitStart) + " ms");
-                        CloneDissolve.quiet(3000);
-                    }, 2000, () -> expect(!RenderReplicator.shaderPackInUse(), "shader pack still in use after the toggle")));
+            shaderSteps(s, false);
             fieldSteps(s, "shaders off", "_noshaders");
-            s.add(new Step("field: shaders back on", () -> true, () -> {
-                CloneDissolve.quiet(15000);
-                boolean ok = RenderReplicator.setShaders(true);
-                shadersOff = !ok;
-                expect(ok, "could not turn the shaders back on (IrisApi config) - turn them on by hand");
-            }, 0, none));
-            s.add(new Step("field: world redrawn with shaders, 2 s",
-                    () -> RenderReplicator.shaderPackInUse() && System.currentTimeMillis() - waitStart > 3000 || System.currentTimeMillis() - waitStart > RELOAD_WAIT_MS,
-                    () -> {
-                        RenderDebug.always(machine(), "mrtest field: shaders on after " + (System.currentTimeMillis() - waitStart) + " ms");
-                        CloneDissolve.quiet(3000);
-                    }, 2000, () -> expect(RenderReplicator.shaderPackInUse(), "shader pack is not in use after turning the shaders back on")));
+            shaderSteps(s, true);
         } else {
             RenderDebug.always(machine(), "mrtest field: no shader pack in use, steps without shaders skipped");
         }
@@ -903,6 +887,138 @@ public final class TestRun {
                     "the window draws the disassembly differently from the chamber (" + what + "): window '" + gui + "', chamber '" + world + "'");
             expect(Math.abs(CloneRenderer.dbgWavesGui - CloneRenderer.dbgWavesWorld) < 0.02F, "the window and the chamber show a different share of the body (" + what + ")");
         }).shots(shot, 0.5F, 0.9F);
+    }
+
+    /** Шаги: выключить шейдеры Actinium (on = false) или вернуть их, и дождаться перерисовки мира. */
+    private static void shaderSteps(List<Step> s, boolean on) {
+        Runnable none = () -> {
+        };
+        if (!on) {
+            s.add(new Step("field: shaders off", () -> true, () -> {
+                CloneDissolve.quiet(15000);
+                shadersOff = RenderReplicator.setShaders(false);
+                expect(shadersOff, "could not turn the shaders off (IrisApi config)");
+            }, 0, none));
+            s.add(new Step("field: world redrawn without shaders, 2 s",
+                    () -> !RenderReplicator.shaderPackInUse() && System.currentTimeMillis() - waitStart > 3000 || System.currentTimeMillis() - waitStart > RELOAD_WAIT_MS,
+                    () -> {
+                        RenderDebug.always(machine(), "mrtest field: shaders off after " + (System.currentTimeMillis() - waitStart) + " ms");
+                        CloneDissolve.quiet(3000);
+                    }, 2000, () -> expect(!RenderReplicator.shaderPackInUse(), "shader pack still in use after the toggle")));
+            return;
+        }
+        s.add(new Step("field: shaders back on", () -> true, () -> {
+            CloneDissolve.quiet(15000);
+            boolean ok = RenderReplicator.setShaders(true);
+            shadersOff = !ok;
+            expect(ok, "could not turn the shaders back on (IrisApi config) - turn them on by hand");
+        }, 0, none));
+        s.add(new Step("field: world redrawn with shaders, 2 s",
+                () -> RenderReplicator.shaderPackInUse() && System.currentTimeMillis() - waitStart > 3000 || System.currentTimeMillis() - waitStart > RELOAD_WAIT_MS,
+                () -> {
+                    RenderDebug.always(machine(), "mrtest field: shaders on after " + (System.currentTimeMillis() - waitStart) + " ms");
+                    CloneDissolve.quiet(3000);
+                }, 2000, () -> expect(RenderReplicator.shaderPackInUse(), "shader pack is not in use after turning the shaders back on")));
+    }
+
+    /**
+     * /mrtest lens (5н-7, ПРОБНИК, ~2 минуты): преломление поля по готовому кадру (FieldLens) с шейдерпаком и без него —
+     * рисуется ли оно, на месте ли (проверка A: оболочка зелёным без сдвига), не закрывает ли его глубина стекла
+     * (проверка B: то же без теста глубины — сравнить число закрашенных пикселей), сколько стоит (проверка C: вся
+     * оболочка преломляет в полную силу; мс процессора и видеокарты, копия кадра отдельно) и как выглядит на кромке
+     * формирования, в ряби, в срыве, при отпускании клона и у поля-деструктора. Неудача линзы прогон не останавливает —
+     * она и есть результат: причина стоит в строках «mrtest lens …».
+     */
+    private static List<Step> planLens() {
+        List<Step> s = new ArrayList<>();
+        boolean pack = RenderReplicator.shaderPackInUse();
+        lensSteps(s, pack ? "shaders on" : "no shader pack", "");
+        if (pack) {
+            shaderSteps(s, false);
+            lensSteps(s, "shaders off", "_noshaders");
+            shaderSteps(s, true);
+        } else {
+            RenderDebug.always(machine(), "mrtest lens: no shader pack in use, one pass only");
+        }
+        return s;
+    }
+
+    private static void lensMark() {
+        HoldField.dbgReset();
+        FieldLens.dbgReset();
+        FieldLens.dbgOn = true;
+    }
+
+    private static void lensLine(String what, String mode) {
+        int n = Math.max(1, FieldLens.dbgFrames), g = Math.max(1, FieldLens.dbgGpuN);
+        RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest lens %s (%s): %s; drawn in %d frames of %d frames with the field; CPU %.3f ms per frame "
+                        + "(of it handing the edge distances over %.3f ms); GPU: copy of the frame %.3f ms, drawing %.3f ms per frame (%d samples); "
+                        + "pixels refracted per frame %d; copied rectangle %d px per frame",
+                what, mode, FieldLens.status(), FieldLens.dbgFrames, HoldField.dbgFrames, (FieldLens.dbgCpuNs + FieldLens.dbgQueueNs) / 1e6 / n, FieldLens.dbgQueueNs / 1e6 / n,
+                FieldLens.dbgCopyNs / 1e6 / g, FieldLens.dbgDrawNs / 1e6 / g, FieldLens.dbgGpuN, FieldLens.dbgSamples / g, FieldLens.dbgRectPx / n));
+        FieldLens.dbgOn = false;
+    }
+
+    private static void lensSteps(List<Step> s, String mode, String tag) {
+        Runnable none = () -> {
+        };
+        BooleanSupplier idle = () -> machine() != null && !machine().isDecaying() && !machine().getPattern().isEmpty();
+        s.add(new Step("lens (" + mode + "): power on, muscles from 40%, the field forms, 3 s", idle, () -> {
+            MRConfig.PERFORMANCE.hologram = true;
+            MRConfig.PERFORMANCE.fieldVolume = true;
+            MRConfig.PERFORMANCE.fieldRipple = false;
+            MRConfig.PERFORMANCE.fieldLens = true;
+            FieldLens.debugMode = 0;
+            server("poweron");
+            server("grow4");
+            HoldField.debugForm(machine());
+            lensMark();
+        }, 3000, () -> lensLine("forming", mode)).shots("lens_form" + tag, 0.14F, 0.26F, 0.38F, 0.5F).look("\u043F\u0440\u0435\u043B\u043E\u043C\u043B\u0435\u043D\u0438\u0435 \u043D\u0430 \u043A\u0440\u043E\u043C\u043A\u0435 \u043F\u043E\u043B\u044F, \u043F\u043E\u043A\u0430 \u043E\u043D\u043E \u0444\u043E\u0440\u043C\u0438\u0440\u0443\u0435\u0442\u0441\u044F"));
+        s.add(new Step("lens (" + mode + "): check A - the shell in green, no shift, depth test on, 2 s", () -> true, () -> {
+            FieldLens.debugMode = 1;
+            lensMark();
+        }, 2000, () -> lensLine("check A, green shell with the depth test", mode)).shots("lens_checkA" + tag, 0.5F));
+        s.add(new Step("lens (" + mode + "): check B - the shell in green, no shift, depth test off, 2 s", () -> true, () -> {
+            FieldLens.debugMode = 2;
+            lensMark();
+        }, 2000, () -> lensLine("check B, green shell without the depth test", mode)).shots("lens_checkB" + tag, 0.5F));
+        s.add(new Step("lens (" + mode + "): check C - the whole shell refracts at full strength, 3 s", () -> true, () -> {
+            FieldLens.debugMode = 3;
+            lensMark();
+        }, 3000, () -> {
+            lensLine("check C, whole shell at full strength", mode);
+            FieldLens.debugMode = 0;
+        }).shots("lens_checkC" + tag, 0.4F, 0.8F).look("\u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0430: \u0432\u0441\u044F \u043E\u0431\u043E\u043B\u043E\u0447\u043A\u0430 \u043F\u043E\u043B\u044F \u043F\u0440\u0435\u043B\u043E\u043C\u043B\u044F\u0435\u0442 \u0432 \u043F\u043E\u043B\u043D\u0443\u044E \u0441\u0438\u043B\u0443"));
+        s.add(new Step("lens (" + mode + "): ripples refract, 3 s", () -> true, () -> {
+            FieldLens.debugMode = 0;
+            MRConfig.PERFORMANCE.fieldRipple = true;
+            lensMark();
+        }, 3000, () -> {
+            lensLine("ripples", mode);
+            MRConfig.PERFORMANCE.fieldRipple = false;
+        }).shots("lens_ripple" + tag, 0.5F, 0.9F).look("\u0440\u044F\u0431\u044C \u043E\u0442 \u043B\u0443\u0447\u0435\u0439 \u043F\u0440\u0435\u043B\u043E\u043C\u043B\u044F\u0435\u0442 \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0443 \u0437\u0430 \u043F\u043E\u043B\u0435\u043C"));
+        s.add(new Step("lens (" + mode + "): power off, the field collapses with a tremor, 1.6 s", () -> true, () -> {
+            lensMark();
+            server("poweroff");
+        }, 1600, () -> lensLine("collapsing", mode)).shots("lens_collapse" + tag, 0.1F, 0.2F, 0.35F, 0.55F, 0.75F, 0.95F).look("\u0441\u0440\u044B\u0432 \u043F\u043E\u043B\u044F: \u0434\u0440\u043E\u0436\u044C \u0438 \u043F\u0440\u0435\u043B\u043E\u043C\u043B\u0435\u043D\u0438\u0435 \u0432\u0434\u043E\u043B\u044C \u0440\u0432\u0430\u043D\u043E\u0439 \u043A\u0440\u043E\u043C\u043A\u0438"));
+        s.add(new Step("lens (" + mode + "): power back in the middle of the collapse, holes heal, 3.5 s", () -> true, () -> {
+            lensMark();
+            server("poweron");
+        }, 3500, () -> lensLine("healing", mode)).shots("lens_heal" + tag, 0.1F, 0.25F));
+        s.add(new Step("lens (" + mode + "): clone ready, the field lets it go, 1.8 s", () -> true, () -> {
+            lensMark();
+            server("ready");
+        }, 1800, () -> lensLine("releasing", mode)).shots("lens_release" + tag, 0.3F, 0.55F, 0.8F).look("\u043F\u043E\u043B\u0435 \u043E\u0442\u043F\u0443\u0441\u043A\u0430\u0435\u0442 \u0433\u043E\u0442\u043E\u0432\u043E\u0433\u043E \u043A\u043B\u043E\u043D\u0430: \u043C\u044F\u0433\u043A\u043E\u0435 \u043F\u0440\u0435\u043B\u043E\u043C\u043B\u0435\u043D\u0438\u0435"));
+        s.add(new Step("lens (" + mode + "): released, 1.5 s", () -> true, none, 1500, none));
+        s.add(new Step("lens (" + mode + "): muscles from 40% again, growing 2.5 s", idle, () -> {
+            server("poweron");
+            server("grow4");
+        }, 2500, none));
+        s.add(new Step("lens (" + mode + "): trash in the middle of growth, the destructor waves refract, 4 s", () -> true, () -> {
+            lensMark();
+            server("trash");
+        }, 4000, () -> lensLine("destructor", mode)).shots("lens_destructor" + tag, 0.3F, 0.57F, 0.85F).look("\u043F\u043E\u043B\u0435-\u0434\u0435\u0441\u0442\u0440\u0443\u043A\u0442\u043E\u0440: \u0432\u043E\u043B\u043D\u044B \u043F\u0440\u0435\u043B\u043E\u043C\u043B\u0435\u043D\u0438\u044F \u043F\u0435\u0440\u0435\u0434 \u0444\u0440\u043E\u043D\u0442\u043E\u043C"));
+        s.add(new Step("lens (" + mode + "): the body is gone", () -> machine() != null && !machine().isDecaying(), none, 1000, () -> server("pattern")));
     }
 
     /** Шаги поля удержания: формирование, удержание с замером, срыв, затягивание. mode — подпись замера, tag — хвост имён снимков. */
@@ -1184,6 +1300,9 @@ public final class TestRun {
         MRConfig.PERFORMANCE.hologram = wasHolo;
         MRConfig.PERFORMANCE.fieldVolume = wasFieldVolume;
         MRConfig.PERFORMANCE.fieldRipple = wasRipple;
+        MRConfig.PERFORMANCE.fieldLens = wasLens;
+        FieldLens.debugMode = 0;
+        FieldLens.dbgOn = false;
         HoldField.dbgGpuOn = false;
         if (shadersOff) { // прогон оборван посреди шагов без шейдеров: вернуть (настройка Actinium пишется в файл)
             shadersOff = false;

@@ -366,7 +366,15 @@ final class FieldShell {
         float gain = -1;
         /** Срыв поля-деструктора (питание пропало): пройденное волнами остаётся открытым — скрыта часть с путём волны меньше cut; минус — нет. */
         float cut = -1;
+        /**
+         * Преломление (5н-7): сюда shade кладёт по три числа на вершину — до кромки срыва/волны, до кромки формирования
+         * (NO_EDGE — такой кромки нет; минус — за кромкой, скрыто) и силу ряби; null — не нужно.
+         */
+        float[] lens;
     }
+
+    /** «Кромки нет» в числах для преломления (Look.lens): так далеко её свет и сдвиг равны нулю. */
+    static final float NO_EDGE = 1000F;
 
     private static final float[] COS = new float[1024];
 
@@ -415,6 +423,11 @@ final class FieldShell {
             }
             if (sd != null) {
                 sd[i] = d;
+            }
+            if (k.lens != null) {
+                k.lens[i * 3] = diss >= 0 ? dd : NO_EDGE;
+                k.lens[i * 3 + 1] = fe ? fd : NO_EDGE;
+                k.lens[i * 3 + 2] = k.rip != null ? k.rip[i] : 0;
             }
             if (d < 0 && (sd == null || d < -1.5F)) {
                 out[i] = 0;

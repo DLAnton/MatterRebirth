@@ -299,6 +299,9 @@ final class HoldField {
         /** Чьи цвета лежат в буферах (одна оболочка на все машины) и сколько вершин было видно. */
         Object owner;
         int seen;
+        /** Преломление (5н-7): расстояния до кромок и рябь в вершинах для FieldLens; lensOk — посчитаны для owner. */
+        float[] lens;
+        boolean lensOk;
     }
 
     /** Запас вершин на грани у кромки, разрезанные ступенями свечения (FieldShell.bands). */
@@ -562,7 +565,8 @@ final class HoldField {
         k.gain = -1;
         k.waveMode = false;
         k.cut = -1;
-        float op = 1;
+        k.lens = null;
+        float op = 1, trem = 0;
         if (f.destroy) {
             // волны от излучателей к поясу (раскадровка: d2 = pr · EMAX · 1,04; вспышка, когда сошлись на поясе)
             float pr = 1 - Math.max(0, Math.min(1, te.getDecayLeft(partialTicks) / Math.max(1e-6F, te.getDecayFrom())));
@@ -590,6 +594,7 @@ final class HoldField {
             k.tearMode = true;
             if (f.st == COLLAPSE && f.fresh) { // срыв: вспышка поля
                 op = 1 + 1.6F * (float) Math.exp(-Math.pow((a - 0.15F) / 0.14F, 2));
+                trem = 1.1F * (float) Math.exp(-Math.pow((a - 0.15F) / 0.13F, 2)); // и дрожь преломления (раскадровка: trem)
             }
         } else if (f.st == RELEASE || f.st == UNREL) {
             k.diss = rq <= 0 ? -1 : rq * r;
@@ -613,8 +618,18 @@ final class HoldField {
         int[] quads = s.quads, vc = m.vcol, qc = m.qcol;
         // деструктор: цвета и полосы пересчитываются через кадр (полосы бегут 2,2 в секунду — на глаз то же, цена вдвое меньше)
         f.alt = !f.alt;
-        boolean reuse = f.destroy && f.alt && m.owner == f;
+        boolean lens = FieldLens.wanted() && (k.diss >= 0 || k.form >= 0 || k.cut >= 0 || trem > 0.01F || k.rip != null || FieldLens.debugMode != 0);
+        boolean reuse = f.destroy && f.alt && m.owner == f && (!lens || m.lensOk);
         m.owner = f;
+        if (lens && !reuse) { // преломление: shade заодно отдаёт расстояния до кромок и рябь по вершинам
+            if (m.lens == null) {
+                m.lens = new float[s.nv * 3];
+            }
+            k.lens = m.lens;
+        }
+        if (!reuse) {
+            m.lensOk = lens;
+        }
         if (reuse) {
             seen = m.seen;
         } else if (k.diss >= 0 || k.form >= 0 || k.cut >= 0) {
@@ -639,6 +654,9 @@ final class HoldField {
             m.colInts.put(qc);
         }
         long shadeNs = System.nanoTime() - ts;
+        if (lens && m.lensOk) {
+            FieldLens.queue(s, m.lens, VIEW_M, k, f.destroy, f.st == RELEASE || f.st == UNREL, trem, now);
+        }
 
         GlStateManager.enableBlend();
         GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
