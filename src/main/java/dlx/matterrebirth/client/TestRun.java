@@ -247,8 +247,8 @@ public final class TestRun {
         wasFieldVolume = MRConfig.PERFORMANCE.fieldVolume;
         wasRipple = MRConfig.PERFORMANCE.fieldRipple;
         wasLens = MRConfig.PERFORMANCE.fieldLens;
-        // пока преломление — пробник (5н-7), прежние прогоны идут без него: их замеры и снимки поля сравнимы с прошлыми
-        MRConfig.PERFORMANCE.fieldLens = lensOnly;
+        // 5н-7: преломление поля включено во всех прогонах — его цену и работу меряют шаги поля (строки «mrtest lens …»)
+        MRConfig.PERFORMANCE.fieldLens = true;
         FieldLens.debugMode = 0;
         wasDensity = MRConfig.PERFORMANCE.matterParticles;
         wasLasers = MRConfig.PERFORMANCE.laserProjectors;
@@ -256,6 +256,8 @@ public final class TestRun {
         wasDissolve = MRConfig.PERFORMANCE.cloneDissolve;
         MRConfig.PERFORMANCE.cloneDissolve = true;
         fail = null;
+        later = null;
+        handTurned = false;
         peakRoll = peakDecay = decayTicks = decayDrawn = 0;
         CloneDissolve.dbgWorstNs = CloneDissolve.dbgSumNs = CloneDissolve.dbgFrames = 0;
         CloneDissolve.dbgReloadWorstNs = 0;
@@ -475,7 +477,9 @@ public final class TestRun {
             shotHid = mc.gameSettings.hideGUI;
         }
         shotWait = name;
-        mc.gameSettings.hideGUI = true;
+        if (!name.contains("_hand")) { // снимок с рукой: без интерфейса рука не рисуется
+            mc.gameSettings.hideGUI = true;
+        }
     }
 
     /** Кадр без интерфейса нарисован — снять его и вернуть интерфейс. */
@@ -763,7 +767,9 @@ public final class TestRun {
             decayLeft0 = -1;
             HoldField.dbgReset();
             HoldField.dbgGpuOn = true;
+            lensOn();
         }, 4000, () -> {
+            lensLine("destructor", "dissolve");
             TileReplicator te = machine();
             int fn = Math.max(1, HoldField.dbgFrames);
             RenderDebug.always(te, String.format(Locale.ROOT, "mrtest destructor field: %.3f ms per frame (vertex colours, front and running stripes %.3f ms), worst %.2f ms "
@@ -945,9 +951,30 @@ public final class TestRun {
 
     private static void lensMark() {
         HoldField.dbgReset();
+        lensOn();
+    }
+
+    /** Начать замер преломления (шаг, который сам сбрасывает замеры поля). */
+    private static void lensOn() {
         FieldLens.dbgReset();
         FieldLens.dbgOn = true;
     }
+
+    /** Повернуть взгляд игрока (только на клиенте, на время шага): градусы вправо и вниз. */
+    private static void turn(float yaw, float pitch) {
+        net.minecraft.client.entity.EntityPlayerSP p = Minecraft.getMinecraft().player;
+        if (p != null) {
+            p.rotationYaw += yaw;
+            p.prevRotationYaw += yaw;
+            p.rotationPitch += pitch;
+            p.prevRotationPitch += pitch;
+        }
+    }
+
+    private static float handYaw, handPitch;
+    private static boolean handTurned;
+    /** Провал, который прогон не обрывает (преломление): причина для последней строки. */
+    private static String later;
 
     private static void lensLine(String what, String mode) {
         int n = Math.max(1, FieldLens.dbgFrames), g = Math.max(1, FieldLens.dbgGpuN);
@@ -956,6 +983,11 @@ public final class TestRun {
                         + "pixels refracted per frame %d; copied rectangle %d px per frame",
                 what, mode, FieldLens.status(), FieldLens.dbgFrames, HoldField.dbgFrames, (FieldLens.dbgCpuNs + FieldLens.dbgQueueNs) / 1e6 / n, FieldLens.dbgQueueNs / 1e6 / n,
                 FieldLens.dbgCopyNs / 1e6 / g, FieldLens.dbgDrawNs / 1e6 / g, FieldLens.dbgGpuN, FieldLens.dbgSamples / g, FieldLens.dbgRectPx / n));
+        // «finished: done» само не значит, что преломление работало. Прогон из-за линзы не обрывается (остальные замеры
+        // нужны все), но в конце вместо «done» будет FAILED с первой причиной
+        if (FieldLens.dbgFrames == 0 && later == null) {
+            later = "the lens drew nothing while " + what + " (" + mode + "): " + FieldLens.status();
+        }
         FieldLens.dbgOn = false;
     }
 
@@ -989,6 +1021,23 @@ public final class TestRun {
             lensLine("check C, whole shell at full strength", mode);
             FieldLens.debugMode = 0;
         }).shots("lens_checkC" + tag, 0.4F, 0.8F).look("\u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0430: \u0432\u0441\u044F \u043E\u0431\u043E\u043B\u043E\u0447\u043A\u0430 \u043F\u043E\u043B\u044F \u043F\u0440\u0435\u043B\u043E\u043C\u043B\u044F\u0435\u0442 \u0432 \u043F\u043E\u043B\u043D\u0443\u044E \u0441\u0438\u043B\u0443"));
+        // рука (или предмет в руке) перед полем: с шейдерпаком она к концу кадра уже нарисована — линза не должна ни
+        // закрасить её, ни затянуть в преломление. Взгляд тест поворачивает сам: поле уходит вправо вниз, под руку
+        s.add(new Step("lens (" + mode + "): check D - the view turns by itself for 2.5 s, the hand is in front of the field at full strength", () -> true, () -> {
+            Minecraft mc = Minecraft.getMinecraft();
+            double t = Math.tan(Math.toRadians(mc.gameSettings.fovSetting) / 2);
+            handYaw = -(float) Math.toDegrees(Math.atan(0.5 * t * mc.displayWidth / Math.max(1, mc.displayHeight)));
+            handPitch = -(float) Math.toDegrees(Math.atan(0.5 * t));
+            turn(handYaw, handPitch);
+            handTurned = true;
+            FieldLens.debugMode = 3;
+            lensMark();
+        }, 2500, () -> {
+            lensLine("check D, the hand in front of the field", mode);
+            FieldLens.debugMode = 0;
+            turn(-handYaw, -handPitch);
+            handTurned = false;
+        }).shots("lens_hand" + tag, 0.5F, 0.9F).look("\u0442\u0435\u0441\u0442 \u0441\u0430\u043C \u043F\u043E\u0432\u0435\u0440\u043D\u0443\u043B \u0432\u0437\u0433\u043B\u044F\u0434: \u0440\u0443\u043A\u0430 \u043F\u0435\u0440\u0435\u0434 \u043F\u043E\u043B\u0435\u043C \u043D\u0435 \u0434\u043E\u043B\u0436\u043D\u0430 \u0438\u0441\u043A\u0430\u0436\u0430\u0442\u044C\u0441\u044F"));
         s.add(new Step("lens (" + mode + "): ripples refract, 3 s", () -> true, () -> {
             FieldLens.debugMode = 0;
             MRConfig.PERFORMANCE.fieldRipple = true;
@@ -1000,7 +1049,7 @@ public final class TestRun {
         s.add(new Step("lens (" + mode + "): power off, the field collapses with a tremor, 1.6 s", () -> true, () -> {
             lensMark();
             server("poweroff");
-        }, 1600, () -> lensLine("collapsing", mode)).shots("lens_collapse" + tag, 0.1F, 0.2F, 0.35F, 0.55F, 0.75F, 0.95F).look("\u0441\u0440\u044B\u0432 \u043F\u043E\u043B\u044F: \u0434\u0440\u043E\u0436\u044C \u0438 \u043F\u0440\u0435\u043B\u043E\u043C\u043B\u0435\u043D\u0438\u0435 \u0432\u0434\u043E\u043B\u044C \u0440\u0432\u0430\u043D\u043E\u0439 \u043A\u0440\u043E\u043C\u043A\u0438"));
+        }, 1600, () -> lensLine("collapsing", mode)).shots("lens_collapse" + tag, 0.15F, 0.5F, 0.9F).look("\u0441\u0440\u044B\u0432 \u043F\u043E\u043B\u044F: \u0434\u0440\u043E\u0436\u044C \u0438 \u043F\u0440\u0435\u043B\u043E\u043C\u043B\u0435\u043D\u0438\u0435 \u0432\u0434\u043E\u043B\u044C \u0440\u0432\u0430\u043D\u043E\u0439 \u043A\u0440\u043E\u043C\u043A\u0438"));
         s.add(new Step("lens (" + mode + "): power back in the middle of the collapse, holes heal, 3.5 s", () -> true, () -> {
             lensMark();
             server("poweron");
@@ -1035,6 +1084,7 @@ public final class TestRun {
         s.add(new Step("field (" + mode + "): holding, measuring 4 s", () -> true, () -> {
             HoldField.dbgReset();
             HoldField.dbgGpuOn = true;
+            lensOn();
             spanFrames = CloneDissolve.dbgFrames;
             spanSum = CloneDissolve.dbgSumNs;
         }, 4000, () -> {
@@ -1047,13 +1097,22 @@ public final class TestRun {
                     HoldField.dbgGpuNs / 1e6 / Math.max(1, HoldField.dbgGpuN), HoldField.dbgGpuN, HoldField.dbgRippleNs / 1e6 / n, HoldField.dbgHitSum / n,
                     HoldField.dbgRipVerts / n, (CloneDissolve.dbgSumNs - spanSum) / 1e6 / dn));
             HoldField.dbgGpuOn = false;
+            // поле просто держит (ни кромки, ни ряби) — преломлять нечего, линза не должна стоить ничего
+            RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest lens holding still (%s): %s; drawn in %d frames of %d frames with the field (0 is right)",
+                    mode, FieldLens.status(), FieldLens.dbgFrames, HoldField.dbgFrames));
+            if (FieldLens.dbgFrames != 0 && later == null) {
+                later = "the lens was drawn while the field just holds, without an edge or ripples (" + mode + "): " + FieldLens.dbgFrames + " frames";
+            }
+            FieldLens.dbgOn = false;
             expect(HoldField.dbgFrames > 0, "holding field was not drawn while holding (" + mode + "; setting on, player near)");
             expect("holding".equals(HoldField.debugState(machine())), "holding field left the holding state (" + mode + "): " + HoldField.debugState(machine()));
         }).shots("field_hold" + tag, 0.5F, 0.75F));
         s.add(new Step("field (" + mode + "): ripples on, measuring 2 s", () -> true, () -> {
             MRConfig.PERFORMANCE.fieldRipple = true;
             HoldField.dbgReset();
+            lensOn();
         }, 2000, () -> {
+            lensLine("ripples", mode);
             int n = Math.max(1, HoldField.dbgFrames);
             RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest field ripples (%s): field %.3f ms per frame with ripples, of them ripples %.3f ms (%d hits, %d vertices in rings per frame), "
                     + "worst %.2f ms over %d frames", mode, HoldField.dbgSumNs / 1e6 / n, HoldField.dbgRippleNs / 1e6 / n, HoldField.dbgHitSum / n, HoldField.dbgRipVerts / n,
@@ -1064,9 +1123,11 @@ public final class TestRun {
         s.add(new Step("field (" + mode + "): power off, the field collapses with a torn front, 1.6 s", () -> true, () -> {
             HoldField.dbgReset();
             HoldField.dbgGpuOn = true;
+            lensOn();
             server("poweroff");
         }, 1600,
                 () -> {
+                    lensLine("collapsing", mode);
                     int n = Math.max(1, HoldField.dbgFrames);
                     RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest field collapsing (%s): %.3f ms per frame (vertex colours and edge %.3f ms), worst %.2f ms over %d frames, "
                                     + "GPU %.3f ms per frame (%d samples), frames with the edge %d, edge vertices per such frame %d", mode, HoldField.dbgSumNs / 1e6 / n, HoldField.dbgShadeNs / 1e6 / n,
@@ -1210,7 +1271,7 @@ public final class TestRun {
             pausedAt = 0;
         }
         if (index >= steps.size()) {
-            finish("done");
+            finish(later != null ? "FAILED, though the run went to the end: " + later : "done");
             return;
         }
         Step st = steps.get(index);
@@ -1301,6 +1362,10 @@ public final class TestRun {
         MRConfig.PERFORMANCE.fieldVolume = wasFieldVolume;
         MRConfig.PERFORMANCE.fieldRipple = wasRipple;
         MRConfig.PERFORMANCE.fieldLens = wasLens;
+        if (handTurned) { // прогон оборвался на проверке руки — взгляд вернуть
+            handTurned = false;
+            turn(-handYaw, -handPitch);
+        }
         FieldLens.debugMode = 0;
         FieldLens.dbgOn = false;
         HoldField.dbgGpuOn = false;

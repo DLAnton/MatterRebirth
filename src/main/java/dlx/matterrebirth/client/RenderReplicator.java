@@ -210,6 +210,9 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
                 if (MRConfig.PERFORMANCE.hologram) {
                     int ringRgb = glowColor(light, Shimmer.color(te.getWorld()));
                     if (MRConfig.PERFORMANCE.fieldVolume) {
+                        if (MRConfig.PERFORMANCE.fieldLens && !far) {
+                            FieldLens.warm(); // 5н-7: программу преломления собрать заранее, не на первом кадре кромки
+                        }
                         HoldField.render(te, partialTicks, light, ringRgb, far); // 5н-5: поле удержания — оболочка
                     } else {
                         BirthEffects.hologram(te, partialTicks, light, ringRgb, far); // вид «Голограмма»: контур и сетка

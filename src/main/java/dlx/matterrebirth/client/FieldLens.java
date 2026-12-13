@@ -15,8 +15,10 @@ import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
+import org.lwjgl.opengl.GL14;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
+import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL33;
 import org.lwjgl.opengl.GLContext;
@@ -58,6 +60,7 @@ public final class FieldLens {
      */
     private static final float S_MAX = 3.2F, DIR_MAX = 1.31F;
     private static final int MAX = 4;
+    private static final float RIM_PX = 1.5F;
 
     /** Для /mrtest lens: 0 — как в игре; 1 — оболочка зелёным без сдвига, с тестом глубины; 2 — то же без теста глубины; 3 — сдвиг в полную силу по всей оболочке. */
     static int debugMode;
@@ -84,9 +87,11 @@ public final class FieldLens {
 
     private static boolean failed;
     private static String reason = "";
-    private static int program, texId, texW, texH;
+    private static int program, texId, depthId, texW, texH;
+    /** Копия глубины кадра берётся (первая копия прошла без ошибки OpenGL); иначе преломление идёт без защиты от затягивания. */
+    private static boolean depthOk = true, depthTried;
     private static String variant = "none";
-    private static int uMvp, uMv, uInv, uRect, uK, uA, uB, uM;
+    private static int uProj, uMv, uInv, uRect, uK, uA, uB, uM, uG;
     private static boolean vaoOk, capsRead, timerOk;
 
     // --- замеры для /mrtest lens (мс процессора и видеокарты на свой код) ---
@@ -109,7 +114,18 @@ public final class FieldLens {
 
     /** «ok, GLSL 120» или причина, по которой линза выключена. */
     static String status() {
-        return failed ? "OFF: " + reason : program == 0 ? "not used yet" : "ok, GLSL " + variant + (vaoOk ? "" : ", no vertex array objects");
+        return failed ? "OFF: " + reason : program == 0 ? "not used yet"
+                : "ok, GLSL " + variant + (vaoOk ? "" : ", no vertex array objects") + (depthOk ? "" : ", NO depth copy (things in front of the field are not protected)");
+    }
+
+    private static boolean warm;
+
+    /**
+     * Машина в кадре: программу линзы собрать заранее, в конце этого кадра, — её сборка (около 60 мс в прогоне 27) не
+     * должна приходиться на первый кадр формирования или срыва поля.
+     */
+    static void warm() {
+        warm = true;
     }
 
     /** Нужны ли линзе в этом кадре расстояния до кромок (FieldShell.Look.lens). */
@@ -162,12 +178,21 @@ public final class FieldLens {
     public static void onRenderWorldLast(RenderWorldLastEvent event) {
         int n = count;
         count = 0;
-        if (n == 0 || failed) {
+        if (failed || n == 0 && (!warm || program != 0)) {
             return;
         }
         long t0 = System.nanoTime();
         try {
-            draw(n, event.getPartialTicks());
+            if (n == 0) {
+                int was = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
+                try {
+                    build();
+                } finally {
+                    GL20.glUseProgram(was);
+                }
+            } else {
+                draw(n, event.getPartialTicks());
+            }
         } catch (Throwable t) {
             fail(t.toString());
         }
@@ -254,6 +279,9 @@ public final class FieldLens {
         int wasUnit = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
         GL13.glActiveTexture(GL13.GL_TEXTURE0);
         int wasTex = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        GL13.glActiveTexture(GL13.GL_TEXTURE1);
+        int wasTex1 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
         int wasVao = vaoOk ? GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING) : 0;
         int wasArray = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
         int wasElem = vaoOk ? 0 : GL11.glGetInteger(GL15.GL_ELEMENT_ARRAY_BUFFER_BINDING);
@@ -281,25 +309,55 @@ public final class FieldLens {
             if (texId == 0 || texW != w || texH != h) {
                 if (texId != 0) {
                     GL11.glDeleteTextures(texId);
+                    GL11.glDeleteTextures(depthId);
                 }
-                texId = GL11.glGenTextures();
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
-                GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, w, h, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, (ByteBuffer) null);
-                GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
-                GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
-                GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
-                GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
+                // чужой буфер пикселей (PBO), останься он привязан, подменил бы данные новой текстуры
+                int wasPbo = GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING);
+                if (wasPbo != 0) {
+                    GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
+                }
+                try {
+                    texId = texture(GL11.GL_RGBA8, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, GL11.GL_LINEAR, w, h);
+                    GL13.glActiveTexture(GL13.GL_TEXTURE1);
+                    depthId = texture(GL14.GL_DEPTH_COMPONENT24, GL11.GL_DEPTH_COMPONENT, GL11.GL_UNSIGNED_INT, GL11.GL_NEAREST, w, h);
+                    far(w, h);
+                } finally {
+                    GL13.glActiveTexture(GL13.GL_TEXTURE0);
+                    if (wasPbo != 0) {
+                        GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, wasPbo);
+                    }
+                }
                 texW = w;
                 texH = h;
-            } else {
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
             }
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
             int q = qHead % (qCopy == null ? 1 : qCopy.length);
             if (timing) {
                 GL15.glBeginQuery(GL33.GL_TIME_ELAPSED, qCopy[q]);
                 qTime = true;
             }
             GL11.glCopyTexSubImage2D(GL11.GL_TEXTURE_2D, 0, rx0, ry0, rx0, ry0, rx1 - rx0, ry1 - ry0);
+            // глубина того же прямоугольника: предмет перед полем (стойка, рука) в линзу не затягивается
+            GL13.glActiveTexture(GL13.GL_TEXTURE1);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, depthId);
+            if (depthOk) {
+                if (!depthTried) { // первая копия глубины: прошла ли она, скажет только ошибка OpenGL
+                    depthTried = true;
+                    for (int i = 0; i < 16 && GL11.glGetError() != GL11.GL_NO_ERROR; i++) {
+                        // чужие ошибки этого кадра — мимо
+                    }
+                    GL11.glCopyTexSubImage2D(GL11.GL_TEXTURE_2D, 0, rx0, ry0, rx0, ry0, rx1 - rx0, ry1 - ry0);
+                    int err = GL11.glGetError();
+                    if (err != GL11.GL_NO_ERROR) {
+                        depthOk = false;
+                        RenderDebug.always(null, String.format(Locale.ROOT, "field lens: the depth of the frame cannot be copied (OpenGL error 0x%X), "
+                                + "refraction goes on without the guard for things in front of the field", err));
+                    }
+                } else {
+                    GL11.glCopyTexSubImage2D(GL11.GL_TEXTURE_2D, 0, rx0, ry0, rx0, ry0, rx1 - rx0, ry1 - ry0);
+                }
+            }
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
             if (timing) {
                 GL15.glEndQuery(GL33.GL_TIME_ELAPSED);
                 qTime = false;
@@ -317,6 +375,7 @@ public final class FieldLens {
             GL20.glUseProgram(program);
             GL20.glUniform2f(uInv, 1F / w, 1F / h);
             GL20.glUniform4f(uRect, (rx0 + 0.5F) / w, (ry0 + 0.5F) / h, (rx1 - 0.5F) / w, (ry1 - 0.5F) / h);
+            boolean pack = RenderReplicator.shaderPackInUse();
             if (timing) {
                 GL15.glBeginQuery(GL15.GL_SAMPLES_PASSED, qSamp[q]);
                 qSamples = true;
@@ -341,14 +400,17 @@ public final class FieldLens {
                 GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, g.vboDyn);
                 GL15.glBufferData(GL15.GL_ARRAY_BUFFER, e.dyn, GL15.GL_STREAM_DRAW);
                 FB16.clear();
-                FB16.put(e.mvp).flip();
-                OpenGlHelper.glUniformMatrix4(uMvp, false, FB16);
+                FB16.put(e.pr).flip();
+                OpenGlHelper.glUniformMatrix4(uProj, false, FB16);
                 FB16.clear();
                 FB16.put(e.mv).flip();
                 OpenGlHelper.glUniformMatrix4(uMv, false, FB16);
                 GL20.glUniform2f(uK, K * 0.5F * e.pr[0], K * 0.5F * e.pr[5]);
                 GL20.glUniform4f(uA, e.aDiss, e.wInv, e.aForm, e.trem);
                 GL20.glUniform4f(uB, e.wav, e.band, e.time, e.bandSel);
+                // с шейдерпаком оболочка линзы шире на RIM_PX пикселя: сглаживание пака размывает светящийся край поля за
+                // геометрию, и по контуру оставалась несдвинутая линия (прогон 27)
+                GL20.glUniform2f(uG, pack ? RIM_PX * 2 / (Math.abs(e.pr[5]) * h) : 0, depthOk ? 1 : 0);
                 // сначала дальняя сторона оболочки, потом ближняя — ближняя ложится поверх (в раскадровке их разводит запись глубины)
                 for (int side = tint ? 1 : 0; side < 2; side++) {
                     GL20.glUniform2f(uM, debugMode, side);
@@ -386,6 +448,9 @@ public final class FieldLens {
                 GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, wasElem);
             }
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, wasArray);
+            GL13.glActiveTexture(GL13.GL_TEXTURE1);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, wasTex1);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, wasTex);
             GL13.glActiveTexture(wasUnit);
             GL11.glDepthFunc(wasFunc);
@@ -393,6 +458,34 @@ public final class FieldLens {
             set(GL11.GL_DEPTH_TEST, wasDepth);
             set(GL11.GL_CULL_FACE, wasCull);
             set(GL11.GL_BLEND, wasBlend);
+        }
+    }
+
+    /** Своя текстура размером с кадр на текущем текстурном блоке (остаётся привязанной). */
+    private static int texture(int internal, int format, int type, int filter, int w, int h) {
+        int id = GL11.glGenTextures();
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, id);
+        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, internal, w, h, 0, format, type, (ByteBuffer) null);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, filter);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, filter);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
+        return id;
+    }
+
+    /**
+     * Текстура глубины (привязана) целиком «дальше всего»: если копия глубины молча не пройдёт (контекст без сообщений
+     * об ошибках), защита просто никого не закроет, а не погасит всё преломление.
+     */
+    private static void far(int w, int h) {
+        int rows = Math.min(h, 64);
+        IntBuffer ones = BufferUtils.createIntBuffer(w * rows);
+        for (int i = w * rows; i > 0; i--) {
+            ones.put(-1);
+        }
+        for (int y = 0; y < h; y += rows) {
+            ones.position(0);
+            GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, y, w, Math.min(rows, h - y), GL11.GL_DEPTH_COMPONENT, GL11.GL_UNSIGNED_INT, ones);
         }
     }
 
@@ -486,18 +579,24 @@ public final class FieldLens {
 
     private static final String VS = "#version 120\n"
             + "attribute vec3 aPos;\nattribute vec3 aNor;\nattribute vec3 aDyn;\n"
-            + "uniform mat4 uMvp;\nuniform mat4 uMv;\n"
+            + "uniform mat4 uProj;\nuniform mat4 uMv;\nuniform vec2 uG;\n"
             + "varying vec3 vN;\nvarying vec3 vE;\nvarying vec3 vW;\nvarying vec3 vD;\n"
             + "void main(){\n"
-            + " vec4 e=uMv*vec4(aPos,1.);\n vE=e.xyz;\n vN=mat3(uMv)*aNor;\n vW=aPos;\n vD=aDyn;\n"
-            + " gl_Position=uMvp*vec4(aPos,1.);\n}\n";
+            + " vec4 e=uMv*vec4(aPos,1.);\n vN=mat3(uMv)*aNor;\n"
+            + " e.xyz+=normalize(vN)*(uG.x*-e.z);\n" // шире на uG.x долей высоты кадра (на расстоянии вершины)
+            + " vE=e.xyz;\n vW=aPos;\n vD=aDyn;\n"
+            + " gl_Position=uProj*e;\n}\n";
 
     // формула — shellLensMat раскадровки: uA = (сила кромки срыва/волны, 1/ширина², сила кромки формирования, дрожь срыва),
     // uB = (бегущие волны деструктора, полоса перед фронтом, время в секундах, полоса считается от кромки формирования),
-    // uM = (режим пробника, сторона оболочки: 0 — дальняя, 1 — ближняя)
+    // uM = (режим пробника, сторона оболочки: 0 — дальняя, 1 — ближняя), uG = (расширение оболочки, защита по глубине: 1 — есть)
+    // at(): откуда брать цвет — со сдвигом, но если там предмет ближе самой линзы (глубина кадра меньше), то без сдвига
     private static final String FS = "#version 120\n"
-            + "uniform sampler2D uScene;\nuniform vec2 uInv;\nuniform vec4 uRect;\nuniform vec2 uK;\nuniform vec4 uA;\nuniform vec4 uB;\nuniform vec2 uM;\n"
+            + "uniform sampler2D uScene;\nuniform sampler2D uDepth;\nuniform vec2 uG;\nuniform vec2 uInv;\nuniform vec4 uRect;\nuniform vec2 uK;\nuniform vec4 uA;\nuniform vec4 uB;\nuniform vec2 uM;\n"
             + "varying vec3 vN;\nvarying vec3 vE;\nvarying vec3 vW;\nvarying vec3 vD;\n"
+            + "vec2 at(vec2 uv,vec2 o){\n"
+            + " vec2 p=clamp(uv+o,uRect.xy,uRect.zw);\n"
+            + " return uG.y>.5&&texture2D(uDepth,p).r<gl_FragCoord.z-.00002?uv:p;\n}\n"
             + "void main(){\n"
             + " vec3 n=normalize(vN);\n"
             + " float away=dot(n,vE);\n"
@@ -516,8 +615,7 @@ public final class FieldLens {
             + " float rim=1.-abs(n.z);\n"
             + " vec2 dir=n.xy*(.35+.65*rim)+.22*vec2(sin(vW.y*3.1+uB.z*9.),cos(vW.x*2.7-uB.z*7.));\n"
             + " vec2 off=dir*s*uK*gl_FragCoord.w;\n"
-            + " vec3 c=vec3(texture2D(uScene,clamp(uv+off*1.5,uRect.xy,uRect.zw)).r,texture2D(uScene,clamp(uv+off,uRect.xy,uRect.zw)).g,"
-            + "texture2D(uScene,clamp(uv+off*.5,uRect.xy,uRect.zw)).b);\n"
+            + " vec3 c=vec3(texture2D(uScene,at(uv,off*1.5)).r,texture2D(uScene,at(uv,off)).g,texture2D(uScene,at(uv,off*.5)).b);\n"
             + " gl_FragColor=vec4(c,1.);\n}\n";
 
     /** Тот же текст для контекста без старого GLSL (core profile): версия 330. */
@@ -582,7 +680,7 @@ public final class FieldLens {
                 throw new IllegalStateException("GLSL 120: " + first + "; GLSL 330 core: " + e2.getMessage());
             }
         }
-        uMvp = GL20.glGetUniformLocation(program, "uMvp");
+        uProj = GL20.glGetUniformLocation(program, "uProj");
         uMv = GL20.glGetUniformLocation(program, "uMv");
         uInv = GL20.glGetUniformLocation(program, "uInv");
         uRect = GL20.glGetUniformLocation(program, "uRect");
@@ -590,9 +688,11 @@ public final class FieldLens {
         uA = GL20.glGetUniformLocation(program, "uA");
         uB = GL20.glGetUniformLocation(program, "uB");
         uM = GL20.glGetUniformLocation(program, "uM");
+        uG = GL20.glGetUniformLocation(program, "uG");
         GL20.glUseProgram(program);
         GL20.glUniform1i(GL20.glGetUniformLocation(program, "uScene"), 0);
-        RenderDebug.always(null, "field lens: program built, GLSL " + variant + ", uniforms " + uMvp + " " + uMv + " " + uInv + " " + uRect + " " + uK + " " + uA + " " + uB + " " + uM);
+        GL20.glUniform1i(GL20.glGetUniformLocation(program, "uDepth"), 1);
+        RenderDebug.always(null, "field lens: program built, GLSL " + variant + ", uniforms " + uProj + " " + uMv + " " + uInv + " " + uRect + " " + uK + " " + uA + " " + uB + " " + uM + " " + uG);
     }
 
     // --- время видеокарты и число закрашенных пикселей ---
