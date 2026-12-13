@@ -1,6 +1,7 @@
 {
   "package": "dlx.matterrebirth.mixin.early",
   "required": true,
+  "refmap": "mixins.matterrebirth.refmap.json",
   "minVersion": "0.8",
   "compatibilityLevel": "JAVA_8",
   "injectors": {
