@@ -992,11 +992,13 @@ public final class TestRun {
         if (handTurned && p != null) {
             p.rotationYaw = p.prevRotationYaw = handYaw;
             p.rotationPitch = p.prevRotationPitch = handPitch;
+            p.inventory.currentItem = handSlot;
         }
         handTurned = false;
     }
 
     private static float handYaw, handPitch;
+    private static int handSlot;
     private static boolean handTurned;
     /** Провал, который прогон не обрывает (преломление): причина для последней строки. */
     private static String later;
@@ -1052,6 +1054,15 @@ public final class TestRun {
             Minecraft mc = Minecraft.getMinecraft();
             handYaw = mc.player.rotationYaw;
             handPitch = mc.player.rotationPitch;
+            // в руке должен быть предмет: голую руку в прогоне 29 не было видно. Берётся первый непустой слот панели
+            handSlot = mc.player.inventory.currentItem;
+            for (int i = 0; i < 9; i++) {
+                if (!mc.player.inventory.getStackInSlot(i).isEmpty()) {
+                    mc.player.inventory.currentItem = i;
+                    break;
+                }
+            }
+            RenderDebug.always(machine(), "mrtest lens check D: in the hand " + mc.player.getHeldItemMainhand());
             handTurned = true;
             aimHand();
             FieldLens.debugMode = 3;
@@ -1231,6 +1242,9 @@ public final class TestRun {
     public static void onOverlay(RenderGameOverlayEvent.Post event) {
         if (event.getType() != RenderGameOverlayEvent.ElementType.ALL || steps == null) {
             return;
+        }
+        if (shotWait != null && shotWait.contains("_hand")) {
+            return; // снимок с рукой: табличка теста закрыла бы руку (прогон 29) — на кадр снимка её нет
         }
         Minecraft mc = Minecraft.getMinecraft();
         FontRenderer font = mc.fontRenderer;
