@@ -1106,15 +1106,17 @@ public final class TestRun {
 
     /** Шаги поля удержания: формирование, удержание с замером, срыв, затягивание. mode — подпись замера, tag — хвост имён снимков. */
     private static void fieldSteps(List<Step> s, String mode, String tag) {
-        s.add(new Step("field (" + mode + "): power on, muscles from 40%, the holding field forms, 3 s", () -> true, () -> {
+        // 4,5 с, не 3: поле сначала затягивается (до 1 с), потом формируется 1,6 с, а снимки шага с шейдерпаком держат
+        // игру ещё ~1,2 с — в прогоне 30 проверка «holding» пришла на тик раньше конца формирования (в прогоне 29 запас был 1 тик)
+        s.add(new Step("field (" + mode + "): power on, muscles from 40%, the holding field forms, 4.5 s", () -> true, () -> {
             MRConfig.PERFORMANCE.hologram = true;
             MRConfig.PERFORMANCE.fieldVolume = true;
             MRConfig.PERFORMANCE.fieldRipple = false;
             server("poweron");
             server("grow4");
             HoldField.debugForm(machine());
-        }, 3000, () -> expect("holding".equals(HoldField.debugState(machine())), "holding field is not holding 3 s after power on (" + mode + "): " + HoldField.debugState(machine())))
-                .shots("field_form" + tag, 0.14F, 0.26F, 0.38F, 0.5F, 0.62F));
+        }, 4500, () -> expect("holding".equals(HoldField.debugState(machine())), "holding field is not holding 4.5 s after power on (" + mode + "): " + HoldField.debugState(machine())))
+                .shots("field_form" + tag, 0.093F, 0.173F, 0.253F, 0.333F, 0.413F)); // те же моменты, что были при 3 с
         s.add(new Step("field (" + mode + "): holding, measuring 4 s", () -> true, () -> {
             HoldField.dbgReset();
             HoldField.dbgGpuOn = true;
@@ -1170,9 +1172,9 @@ public final class TestRun {
                     expect(HoldField.debugState(machine()).startsWith("collaps"), "holding field is not collapsing 1.6 s after power off (" + mode + "): " + HoldField.debugState(machine()));
                 })
                 .shots("field_collapse" + tag, 0.35F, 0.55F, 0.75F, 0.95F));
-        s.add(new Step("field (" + mode + "): power back in the middle of the collapse, holes heal, 3.5 s", () -> true, () -> server("poweron"), 3500,
-                () -> expect("holding".equals(HoldField.debugState(machine())), "holding field did not heal 3.5 s after power returned (" + mode + "): " + HoldField.debugState(machine())))
-                .shots("field_heal" + tag, 0.08F, 0.2F, 0.35F));
+        s.add(new Step("field (" + mode + "): power back in the middle of the collapse, holes heal, 5 s", () -> true, () -> server("poweron"), 5000,
+                () -> expect("holding".equals(HoldField.debugState(machine())), "holding field did not heal 5 s after power returned (" + mode + "): " + HoldField.debugState(machine())))
+                .shots("field_heal" + tag, 0.056F, 0.14F, 0.245F)); // те же моменты, что были при 3,5 с
     }
 
     /** Замеры /mrtest dissolve на каждом тике клиента. */
