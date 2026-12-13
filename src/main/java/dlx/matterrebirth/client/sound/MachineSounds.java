@@ -304,9 +304,18 @@ public final class MachineSounds {
         live = false;
         String why;
         try {
-            Object lib = Class.forName("paulscode.sound.SoundSystem").getMethod("currentLibrary").invoke(null);
-            String name = lib instanceof Class ? ((Class<?>) lib).getName() : "none";
-            if (!name.contains("OpenAL")) {
+            // библиотека звуковой системы — в её поле soundLibrary (SoundSystem.currentLibrary() всегда отдаёт null):
+            // в тихом режиме там базовая paulscode.sound.Library, со звуком — LibraryLWJGLOpenAL
+            String name = "unknown";
+            try {
+                Field f = Class.forName("paulscode.sound.SoundSystem").getDeclaredField("soundLibrary");
+                f.setAccessible(true);
+                Object lib = f.get(sys);
+                name = lib == null ? "none" : lib.getClass().getName();
+            } catch (Throwable t) {
+                // поля нет или оно закрыто: решает проверка контекста ниже
+            }
+            if ("none".equals(name) || "paulscode.sound.Library".equals(name)) {
                 why = "the game runs without a sound device (sound library " + name + ")";
             } else {
                 Class<?> al = Class.forName("org.lwjgl.openal.AL");
@@ -322,8 +331,12 @@ public final class MachineSounds {
                         created = false; // «No ALCapabilities instance» — контекста нет
                     }
                 }
-                live = created == null || created;
-                why = live ? null : "OpenAL has no context";
+                // ни одной проверки контекста нет — верить только явному имени библиотеки OpenAL
+                live = created != null ? created : name.contains("OpenAL");
+                why = live ? null : created != null ? "OpenAL has no context (sound library " + name + ")" : "cannot tell whether OpenAL is there (sound library " + name + ")";
+                if (live) {
+                    MatterRebirth.LOG.info("[MR-sound] OpenAL is there (sound library {}, context {}): machine sounds are on", name, created);
+                }
             }
         } catch (Throwable t) {
             why = "cannot tell whether OpenAL is there: " + t;
