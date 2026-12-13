@@ -483,9 +483,23 @@ public final class FieldLens {
         for (int i = w * rows; i > 0; i--) {
             ones.put(-1);
         }
-        for (int y = 0; y < h; y += rows) {
-            ones.position(0);
-            GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, y, w, Math.min(rows, h - y), GL11.GL_DEPTH_COMPONENT, GL11.GL_UNSIGNED_INT, ones);
+        // чужая раскладка распаковки (длина строки, пропуски) увела бы чтение за конец буфера — на время заливки своя
+        int wasRow = GL11.glGetInteger(GL11.GL_UNPACK_ROW_LENGTH), wasSkipR = GL11.glGetInteger(GL11.GL_UNPACK_SKIP_ROWS);
+        int wasSkipP = GL11.glGetInteger(GL11.GL_UNPACK_SKIP_PIXELS), wasAlign = GL11.glGetInteger(GL11.GL_UNPACK_ALIGNMENT);
+        GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, 0);
+        GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, 0);
+        GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_PIXELS, 0);
+        GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
+        try {
+            for (int y = 0; y < h; y += rows) {
+                ones.position(0);
+                GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, y, w, Math.min(rows, h - y), GL11.GL_DEPTH_COMPONENT, GL11.GL_UNSIGNED_INT, ones);
+            }
+        } finally {
+            GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, wasRow);
+            GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, wasSkipR);
+            GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_PIXELS, wasSkipP);
+            GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, wasAlign);
         }
     }
 
