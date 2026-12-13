@@ -262,6 +262,9 @@ public final class MachineSounds {
         SoundManager mgr = (SoundManager) managerField.get(mc.getSoundHandler());
         boolean loaded = mgr != null && loadedField.getBoolean(mgr);
         Object sys = loaded ? systemField.get(mgr) : null;
+        if (sys != null && !openAlLive(sys)) {
+            sys = null; // игра без звука: к OpenAL не обращаться вовсе
+        }
         if (sys != system) {
             if (system != null) {
                 MatterRebirth.LOG.info("[MR-sound] game sound system reloaded: machine sound sources made anew");
@@ -272,6 +275,63 @@ public final class MachineSounds {
             }
         }
         return sys != null;
+    }
+
+    /** То же вне кадра (тик машины, тест): можно ли сейчас обращаться к OpenAL. */
+    private static boolean ready() {
+        try {
+            return !broken && soundSystemReady(Minecraft.getMinecraft());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static Object liveFor;
+    private static boolean live;
+
+    /**
+     * У звуковой системы игры есть настоящий OpenAL. Без звукового устройства игра стартует в «тихом режиме»: система
+     * «загружена», а контекста OpenAL нет. Любой вызов AL10 без контекста в LWJGL 3 (Cleanroom) навсегда ломает
+     * инициализацию его класса, и следующая перезагрузка звука (F3+T, устройство появилось) роняет игру — вылет 14.12.
+     * Поэтому до первого вызова AL10: библиотека звуковой системы — OpenAL, и контекст создан. Ответ запоминается на
+     * звуковую систему: с новой (перезагрузка звука) проверяется заново — появилось устройство, звук машин вернётся.
+     */
+    private static boolean openAlLive(Object sys) {
+        if (sys == liveFor) {
+            return live;
+        }
+        liveFor = sys;
+        live = false;
+        String why;
+        try {
+            Object lib = Class.forName("paulscode.sound.SoundSystem").getMethod("currentLibrary").invoke(null);
+            String name = lib instanceof Class ? ((Class<?>) lib).getName() : "none";
+            if (!name.contains("OpenAL")) {
+                why = "the game runs without a sound device (sound library " + name + ")";
+            } else {
+                Class<?> al = Class.forName("org.lwjgl.openal.AL");
+                Boolean created = null;
+                try {
+                    created = (Boolean) al.getMethod("isCreated").invoke(null);
+                } catch (NoSuchMethodException e) {
+                    try {
+                        created = al.getMethod("getCapabilities").invoke(null) != null;
+                    } catch (NoSuchMethodException e2) {
+                        // ни того ни другого: остаётся имя библиотеки
+                    } catch (java.lang.reflect.InvocationTargetException e2) {
+                        created = false; // «No ALCapabilities instance» — контекста нет
+                    }
+                }
+                live = created == null || created;
+                why = live ? null : "OpenAL has no context";
+            }
+        } catch (Throwable t) {
+            why = "cannot tell whether OpenAL is there: " + t;
+        }
+        if (!live) {
+            MatterRebirth.LOG.info("[MR-sound] machine sounds are silent: {}; they come back when the game reloads its sound", why);
+        }
+        return live;
     }
 
     private static void releaseAll() {
@@ -314,7 +374,7 @@ public final class MachineSounds {
     /** Источник машины играет (OpenAL). */
     public static boolean debugPlaying(BlockPos p) {
         Voice v = VOICES.get(p);
-        return v != null && v.src != 0 && AL10.alGetSourcei(v.src, AL10.AL_SOURCE_STATE) == AL10.AL_PLAYING;
+        return v != null && ready() && v.src != 0 && AL10.alGetSourcei(v.src, AL10.AL_SOURCE_STATE) == AL10.AL_PLAYING;
     }
 
     // ------------------------------------------------------------------ голос одной машины
@@ -340,7 +400,8 @@ public final class MachineSounds {
         }
 
         void want(boolean hum, boolean lasers, boolean roll, boolean powerLost, long worldTime) {
-            long queued = src == 0 ? 0
+            // ready() первым: после перезагрузки звука он обнуляет устаревший номер источника
+            long queued = !ready() || src == 0 ? 0
                     : (long) (AL10.alGetSourcei(src, AL10.AL_BUFFERS_QUEUED) - AL10.alGetSourcei(src, AL10.AL_BUFFERS_PROCESSED)) * BUF;
             mix.want(hum, lasers, roll, powerLost, worldTime, queued);
         }
