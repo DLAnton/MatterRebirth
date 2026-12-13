@@ -355,6 +355,7 @@ public final class FieldLens {
         if (many && (colType != GL11.GL_TEXTURE || col == 0 || dep == 0)) {
             midOff = true;
             RenderDebug.always(null, "field lens: the shader pack's framebuffer has no color texture or no depth to draw through; the lens goes back to the end of the frame until the game restarts");
+            GL13.glActiveTexture(wasUnit);
             return false;
         }
         boolean timing = dbgOn && timerOk;
@@ -402,6 +403,9 @@ public final class FieldLens {
                 qTime = false;
             }
 
+            // смешивание гасится ДО своего буфера кадра: Actinium по нему заново выбирает проход шейдерпака и мог бы
+            // вернуть его буфер с несколькими выходами. Дальше до отрисовки BLEND и TEXTURE_2D не переключать
+            GL11.glDisable(GL11.GL_BLEND);
             if (many) {
                 if (!target(col, dep, depType, w, h)) {
                     GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, wasDraw);
@@ -411,8 +415,6 @@ public final class FieldLens {
                 }
                 own = true;
             }
-            // дальше до отрисовки BLEND и TEXTURE_2D не переключать: Actinium по ним заново выбирает программу шейдерпака
-            GL11.glDisable(GL11.GL_BLEND);
             GL11.glDisable(GL11.GL_CULL_FACE);
             GL11.glDepthMask(false);
             GL11.glDepthFunc(GL11.GL_LEQUAL);

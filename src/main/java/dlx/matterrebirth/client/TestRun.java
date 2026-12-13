@@ -976,6 +976,9 @@ public final class TestRun {
     private static boolean viewMoved;
     private static int viewSide = 1;
     private static final List<BlockPos> SCENE = new ArrayList<>();
+    /** Блоки сцены стоят (или ставятся): знает поток игры; сам список SCENE трогает только поток сервера. Мир сцены. */
+    private static volatile boolean scenePlaced;
+    private static int sceneDim;
 
     /**
      * Переставить игрока к машине: fwd блоков перед ней и side блоков вбок от её середины (сторона — где свободно).
@@ -1024,20 +1027,28 @@ public final class TestRun {
         MinecraftServer server = mc.getIntegratedServer();
         TileReplicator te = machine();
         if (server == null || te == null && on) {
-            return;
+            return; // сервера нет (вышли из мира): блоки остались в том мире, scenePlaced и список не сбрасываются
         }
-        int d = dim, side = viewSide;
+        if (on) {
+            scenePlaced = true;
+            sceneDim = dim;
+        }
+        int d = on ? dim : sceneDim, side = viewSide;
         BlockPos p = on ? te.getPos() : null;
         net.minecraft.util.EnumFacing r = on ? mc.world.getBlockState(p).getValue(BlockReplicator.FACING).rotateY() : null;
         server.addScheduledTask(() -> {
             World w = server.getWorld(d);
             if (!on) {
-                for (BlockPos q : SCENE) {
-                    w.setBlockToAir(q);
+                for (BlockPos q : SCENE) { // убирается только то, что тест поставил сам и что всё ещё цветное стекло
+                    if (w != null && w.isBlockLoaded(q) && w.getBlockState(q).getBlock() == net.minecraft.init.Blocks.STAINED_GLASS) {
+                        w.setBlockToAir(q);
+                    }
                 }
                 SCENE.clear();
+                scenePlaced = false;
                 return;
             }
+            SCENE.clear(); // остаток прошлого раза (вышли из мира посреди проверки): чужие координаты не трогать
             BlockPos front = p.offset(r, side), behind = p.offset(r, -side).up();
             net.minecraft.item.EnumDyeColor[] dye = {net.minecraft.item.EnumDyeColor.MAGENTA, net.minecraft.item.EnumDyeColor.LIME};
             BlockPos[] at = {front, behind};
@@ -1520,7 +1531,7 @@ public final class TestRun {
         MRConfig.PERFORMANCE.fieldLens = wasLens;
         aimBack(); // прогон оборвался на проверке руки — взгляд вернуть
         viewBack(); // …или на взгляде сбоку: игрока и блоки сцены вернуть
-        if (!SCENE.isEmpty()) {
+        if (scenePlaced) {
             scene(false);
         }
         FieldLens.debugMode = 0;

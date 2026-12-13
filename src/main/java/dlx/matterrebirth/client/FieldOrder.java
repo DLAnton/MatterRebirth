@@ -140,6 +140,10 @@ public final class FieldOrder {
         }
         staged = true;
         long t0 = System.nanoTime();
+        // свечения написаны под TESR и выходят с выключенным смешиванием и включённой записью глубины. В начале прохода 1
+        // Actinium уже включил смешивание для всех блочных сущностей — вернуть как было, иначе чужие TESR, которые сами
+        // его не включают, нарисовались бы непрозрачными
+        boolean wasBlend = GL11.glIsEnabled(GL11.GL_BLEND), wasMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
         try {
             float partial = 0;
             for (int phase = 0; phase < 2; phase++) {
@@ -171,6 +175,12 @@ public final class FieldOrder {
             failed = true;
             RenderDebug.always(null, "field order: the lens point in the frame is off until the game restarts (glows in pass 1, lens at the end of the frame): " + t);
         }
+        if (wasBlend) {
+            GlStateManager.enableBlend();
+        } else {
+            GlStateManager.disableBlend();
+        }
+        GlStateManager.depthMask(wasMask);
         dbgNs += System.nanoTime() - t0;
     }
 }
