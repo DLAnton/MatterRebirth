@@ -485,6 +485,9 @@ public final class TestRun {
     /** Кадр без интерфейса нарисован — снять его и вернуть интерфейс. */
     @SubscribeEvent
     public static void onFrame(TickEvent.RenderTickEvent event) {
+        if (event.phase == TickEvent.Phase.START && handTurned && steps != null) {
+            aimHand(); // проверка руки: взгляд держится каждый кадр
+        }
         if (event.phase != TickEvent.Phase.END || shotWait == null) {
             return;
         }
@@ -960,15 +963,37 @@ public final class TestRun {
         FieldLens.dbgOn = true;
     }
 
-    /** Повернуть взгляд игрока (только на клиенте, на время шага): градусы вправо и вниз. */
-    private static void turn(float yaw, float pitch) {
-        net.minecraft.client.entity.EntityPlayerSP p = Minecraft.getMinecraft().player;
-        if (p != null) {
-            p.rotationYaw += yaw;
-            p.prevRotationYaw += yaw;
-            p.rotationPitch += pitch;
-            p.prevRotationPitch += pitch;
+    /**
+     * Проверка руки: взгляд ставится так, чтобы середина клона была в кадре правее и ниже центра (доли половины кадра
+     * HAND_X и HAND_Y) — там, где рука или предмет в руке. Угол абсолютный и держится каждый кадр: в прогоне 28 поворот
+     * «на столько-то градусов от текущего взгляда» поле под руку не привёл (взгляд не был на машине, мышь двигалась).
+     */
+    private static final double HAND_X = 0.5, HAND_Y = 0.35;
+
+    private static void aimHand() {
+        Minecraft mc = Minecraft.getMinecraft();
+        TileReplicator te = machine();
+        net.minecraft.client.entity.EntityPlayerSP p = mc.player;
+        if (te == null || p == null) {
+            return;
         }
+        double dx = te.getPos().getX() + 0.5 - p.posX, dz = te.getPos().getZ() + 0.5 - p.posZ;
+        double dy = te.getPos().getY() + 1.2 - (p.posY + p.getEyeHeight());
+        double t = Math.tan(Math.toRadians(mc.gameSettings.fovSetting) / 2);
+        double yaw = Math.toDegrees(Math.atan2(-dx, dz) - Math.atan(HAND_X * t * mc.displayWidth / Math.max(1, mc.displayHeight)));
+        double pitch = Math.toDegrees(-Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)) - Math.atan(HAND_Y * t));
+        p.rotationYaw = p.prevRotationYaw = (float) yaw;
+        p.rotationPitch = p.prevRotationPitch = (float) Math.max(-89, Math.min(89, pitch));
+    }
+
+    /** Вернуть взгляд, каким он был до проверки руки. */
+    private static void aimBack() {
+        net.minecraft.client.entity.EntityPlayerSP p = Minecraft.getMinecraft().player;
+        if (handTurned && p != null) {
+            p.rotationYaw = p.prevRotationYaw = handYaw;
+            p.rotationPitch = p.prevRotationPitch = handPitch;
+        }
+        handTurned = false;
     }
 
     private static float handYaw, handPitch;
@@ -1023,20 +1048,18 @@ public final class TestRun {
         }).shots("lens_checkC" + tag, 0.4F, 0.8F).look("\u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0430: \u0432\u0441\u044F \u043E\u0431\u043E\u043B\u043E\u0447\u043A\u0430 \u043F\u043E\u043B\u044F \u043F\u0440\u0435\u043B\u043E\u043C\u043B\u044F\u0435\u0442 \u0432 \u043F\u043E\u043B\u043D\u0443\u044E \u0441\u0438\u043B\u0443"));
         // рука (или предмет в руке) перед полем: с шейдерпаком она к концу кадра уже нарисована — линза не должна ни
         // закрасить её, ни затянуть в преломление. Взгляд тест поворачивает сам: поле уходит вправо вниз, под руку
-        s.add(new Step("lens (" + mode + "): check D - the view turns by itself for 2.5 s, the hand is in front of the field at full strength", () -> true, () -> {
+        s.add(new Step("lens (" + mode + "): check D - the test holds the view for 2.5 s so that the hand is in front of the field at full strength", () -> true, () -> {
             Minecraft mc = Minecraft.getMinecraft();
-            double t = Math.tan(Math.toRadians(mc.gameSettings.fovSetting) / 2);
-            handYaw = -(float) Math.toDegrees(Math.atan(0.5 * t * mc.displayWidth / Math.max(1, mc.displayHeight)));
-            handPitch = -(float) Math.toDegrees(Math.atan(0.5 * t));
-            turn(handYaw, handPitch);
+            handYaw = mc.player.rotationYaw;
+            handPitch = mc.player.rotationPitch;
             handTurned = true;
+            aimHand();
             FieldLens.debugMode = 3;
             lensMark();
         }, 2500, () -> {
             lensLine("check D, the hand in front of the field", mode);
             FieldLens.debugMode = 0;
-            turn(-handYaw, -handPitch);
-            handTurned = false;
+            aimBack();
         }).shots("lens_hand" + tag, 0.5F, 0.9F).look("\u0442\u0435\u0441\u0442 \u0441\u0430\u043C \u043F\u043E\u0432\u0435\u0440\u043D\u0443\u043B \u0432\u0437\u0433\u043B\u044F\u0434: \u0440\u0443\u043A\u0430 \u043F\u0435\u0440\u0435\u0434 \u043F\u043E\u043B\u0435\u043C \u043D\u0435 \u0434\u043E\u043B\u0436\u043D\u0430 \u0438\u0441\u043A\u0430\u0436\u0430\u0442\u044C\u0441\u044F"));
         s.add(new Step("lens (" + mode + "): ripples refract, 3 s", () -> true, () -> {
             FieldLens.debugMode = 0;
@@ -1362,10 +1385,7 @@ public final class TestRun {
         MRConfig.PERFORMANCE.fieldVolume = wasFieldVolume;
         MRConfig.PERFORMANCE.fieldRipple = wasRipple;
         MRConfig.PERFORMANCE.fieldLens = wasLens;
-        if (handTurned) { // прогон оборвался на проверке руки — взгляд вернуть
-            handTurned = false;
-            turn(-handYaw, -handPitch);
-        }
+        aimBack(); // прогон оборвался на проверке руки — взгляд вернуть
         FieldLens.debugMode = 0;
         FieldLens.dbgOn = false;
         HoldField.dbgGpuOn = false;

@@ -60,7 +60,7 @@ public final class FieldLens {
      */
     private static final float S_MAX = 3.2F, DIR_MAX = 1.31F;
     private static final int MAX = 4;
-    private static final float RIM_PX = 1.5F;
+    private static final float RIM_PX = 2.5F;
 
     /** Для /mrtest lens: 0 — как в игре; 1 — оболочка зелёным без сдвига, с тестом глубины; 2 — то же без теста глубины; 3 — сдвиг в полную силу по всей оболочке. */
     static int debugMode;
@@ -178,18 +178,21 @@ public final class FieldLens {
     public static void onRenderWorldLast(RenderWorldLastEvent event) {
         int n = count;
         count = 0;
-        if (failed || n == 0 && (!warm || program != 0)) {
+        boolean seen = warm;
+        warm = false;
+        if (failed || n == 0 && !seen) {
             return;
         }
         long t0 = System.nanoTime();
         try {
             if (n == 0) {
-                int was = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
-                try {
-                    build();
-                } finally {
-                    GL20.glUseProgram(was);
+                Minecraft mc = Minecraft.getMinecraft();
+                Framebuffer fb = OpenGlHelper.isFramebufferEnabled() ? mc.getFramebuffer() : null;
+                int w = fb != null ? fb.framebufferWidth : mc.displayWidth, h = fb != null ? fb.framebufferHeight : mc.displayHeight;
+                if (w <= 0 || h <= 0 || program != 0 && texId != 0 && texW == w && texH == h) {
+                    return;
                 }
+                warmUp(w, h);
             } else {
                 draw(n, event.getPartialTicks());
             }
@@ -306,30 +309,7 @@ public final class FieldLens {
                 timing = qHead - qTail < qCopy.length;
             }
             // копия кадра
-            if (texId == 0 || texW != w || texH != h) {
-                if (texId != 0) {
-                    GL11.glDeleteTextures(texId);
-                    GL11.glDeleteTextures(depthId);
-                }
-                // чужой буфер пикселей (PBO), останься он привязан, подменил бы данные новой текстуры
-                int wasPbo = GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING);
-                if (wasPbo != 0) {
-                    GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
-                }
-                try {
-                    texId = texture(GL11.GL_RGBA8, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, GL11.GL_LINEAR, w, h);
-                    GL13.glActiveTexture(GL13.GL_TEXTURE1);
-                    depthId = texture(GL14.GL_DEPTH_COMPONENT24, GL11.GL_DEPTH_COMPONENT, GL11.GL_UNSIGNED_INT, GL11.GL_NEAREST, w, h);
-                    far(w, h);
-                } finally {
-                    GL13.glActiveTexture(GL13.GL_TEXTURE0);
-                    if (wasPbo != 0) {
-                        GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, wasPbo);
-                    }
-                }
-                texW = w;
-                texH = h;
-            }
+            textures(w, h);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
             int q = qHead % (qCopy == null ? 1 : qCopy.length);
             if (timing) {
@@ -458,6 +438,68 @@ public final class FieldLens {
             set(GL11.GL_DEPTH_TEST, wasDepth);
             set(GL11.GL_CULL_FACE, wasCull);
             set(GL11.GL_BLEND, wasBlend);
+        }
+    }
+
+    /**
+     * Текстуры копии кадра (цвет и глубина) под размер кадра; есть и того же размера — ничего не делает. Меняет привязки
+     * текстур блоков 0 и 1 (вызывающий их возвращает), активным оставляет блок 0.
+     */
+    private static void textures(int w, int h) {
+        if (texId != 0 && texW == w && texH == h) {
+            return;
+        }
+        if (texId != 0) {
+            GL11.glDeleteTextures(texId);
+            GL11.glDeleteTextures(depthId);
+            texId = depthId = 0;
+        }
+        // чужой буфер пикселей (PBO), останься он привязан, подменил бы данные новой текстуры
+        int wasPbo = GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING);
+        if (wasPbo != 0) {
+            GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
+        }
+        try {
+            GL13.glActiveTexture(GL13.GL_TEXTURE1);
+            depthId = texture(GL14.GL_DEPTH_COMPONENT24, GL11.GL_DEPTH_COMPONENT, GL11.GL_UNSIGNED_INT, GL11.GL_NEAREST, w, h);
+            far(w, h);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            texId = texture(GL11.GL_RGBA8, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, GL11.GL_LINEAR, w, h);
+        } finally {
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            if (wasPbo != 0) {
+                GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, wasPbo);
+            }
+        }
+        texW = w;
+        texH = h;
+    }
+
+    /**
+     * Машина в кадре, а линзе рисовать нечего: программу и текстуры копии завести заранее — их разовая цена (сборка
+     * программы ~60 мс, заливка текстуры глубины — прогон 28: первый шаг формирования 0,36 мс на кадр вместо 0,09) не
+     * должна приходиться на первый кадр кромки поля.
+     */
+    private static void warmUp(int w, int h) {
+        int wasProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
+        int wasUnit = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
+        int wasTex = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        GL13.glActiveTexture(GL13.GL_TEXTURE1);
+        int wasTex1 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
+        try {
+            if (program == 0) {
+                build();
+            }
+            textures(w, h);
+        } finally {
+            GL13.glActiveTexture(GL13.GL_TEXTURE1);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, wasTex1);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, wasTex);
+            GL13.glActiveTexture(wasUnit);
+            GL20.glUseProgram(wasProgram);
         }
     }
 
