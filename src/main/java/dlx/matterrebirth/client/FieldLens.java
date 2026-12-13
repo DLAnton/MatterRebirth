@@ -97,11 +97,14 @@ public final class FieldLens {
     private static boolean infoPending;
     private static int[] qCopy, qDraw, qSamp;
     private static int qHead, qTail;
+    /** Открытые запросы времени и пикселей: при ошибке посреди отрисовки их закрывает finally. */
+    private static boolean qTime, qSamples;
 
     static void dbgReset() {
         dbgFrames = dbgEntries = dbgGpuN = 0;
         dbgCpuNs = dbgQueueNs = dbgCopyNs = dbgDrawNs = dbgSamples = dbgRectPx = 0;
         infoPending = true;
+        qTail = qHead; // замеры, начатые до сброса, в новый счёт не идут
     }
 
     /** «ok, GLSL 120» или причина, по которой линза выключена. */
@@ -294,10 +297,12 @@ public final class FieldLens {
             int q = qHead % (qCopy == null ? 1 : qCopy.length);
             if (timing) {
                 GL15.glBeginQuery(GL33.GL_TIME_ELAPSED, qCopy[q]);
+                qTime = true;
             }
             GL11.glCopyTexSubImage2D(GL11.GL_TEXTURE_2D, 0, rx0, ry0, rx0, ry0, rx1 - rx0, ry1 - ry0);
             if (timing) {
                 GL15.glEndQuery(GL33.GL_TIME_ELAPSED);
+                qTime = false;
             }
 
             GL11.glDisable(GL11.GL_BLEND);
@@ -314,7 +319,9 @@ public final class FieldLens {
             GL20.glUniform4f(uRect, (rx0 + 0.5F) / w, (ry0 + 0.5F) / h, (rx1 - 0.5F) / w, (ry1 - 0.5F) / h);
             if (timing) {
                 GL15.glBeginQuery(GL15.GL_SAMPLES_PASSED, qSamp[q]);
+                qSamples = true;
                 GL15.glBeginQuery(GL33.GL_TIME_ELAPSED, qDraw[q]);
+                qTime = true;
             }
             boolean tint = debugMode == 1 || debugMode == 2;
             for (int i = 0; i < n; i++) {
@@ -355,13 +362,23 @@ public final class FieldLens {
             }
             if (timing) {
                 GL15.glEndQuery(GL33.GL_TIME_ELAPSED);
+                qTime = false;
                 GL15.glEndQuery(GL15.GL_SAMPLES_PASSED);
+                qSamples = false;
                 qHead++;
             }
             dbgFrames++;
             dbgEntries += live;
             dbgRectPx += (long) (rx1 - rx0) * (ry1 - ry0);
         } finally {
+            if (qTime) { // ошибка посреди замера: открытый запрос сломал бы и замер поля в HoldField
+                qTime = false;
+                GL15.glEndQuery(GL33.GL_TIME_ELAPSED);
+            }
+            if (qSamples) {
+                qSamples = false;
+                GL15.glEndQuery(GL15.GL_SAMPLES_PASSED);
+            }
             GL20.glUseProgram(wasProgram);
             if (vaoOk) {
                 GL30.glBindVertexArray(wasVao);
