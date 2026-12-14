@@ -63,7 +63,12 @@ public final class FieldLens {
      */
     private static final float S_MAX = 3.2F, DIR_MAX = 1.31F;
     private static final int MAX = 4;
-    private static final float RIM_PX = 2.5F;
+    /**
+     * Линза закрывает ВСЁ свечение оболочки с запасом: свечение ярче всего как раз по контуру, и пиксель контура, не попавший
+     * под линзу, остаётся несдвинутой «леской» по настоящей границе модели. Расхождение растеризации свечения и линзы: в своей
+     * точке кадра — дрожание кадра шейдерпака (до половины пикселя) и округление, в конце кадра с паком — ещё и его сглаживание.
+     */
+    private static final float RIM_PX = 2.5F, RIM_MID_PX = 1.0F;
 
     /** Для /mrtest lens: 0 — как в игре; 1 — оболочка зелёным без сдвига, с тестом глубины; 2 — то же без теста глубины; 3 — сдвиг в полную силу по всей оболочке. */
     static int debugMode;
@@ -458,10 +463,9 @@ public final class FieldLens {
                 GL20.glUniform2f(uK, K * 0.5F * e.pr[0], K * 0.5F * e.pr[5]);
                 GL20.glUniform4f(uA, e.aDiss, e.wInv, e.aForm, e.trem);
                 GL20.glUniform4f(uB, e.wav, e.band, e.time, e.bandSel);
-                // в конце кадра с шейдерпаком оболочка линзы шире на RIM_PX пикселя: сглаживание пака размывает светящийся
-                // край поля за геометрию, и по контуру оставалась несдвинутая линия (прогон 27). В своей точке кадра
-                // сглаживание ещё впереди — запас не нужен
-                GL20.glUniform2f(uG, pack && !mid ? RIM_PX * 2 / (Math.abs(e.pr[5]) * h) : 0, depthOk ? 1 : 0);
+                // оболочка линзы шире свечения поля (см. RIM_PX): в конце кадра с шейдерпаком — на RIM_PX пикселя (сглаживание
+                // пака размывает светящийся край за геометрию, прогон 27), иначе — на RIM_MID_PX
+                GL20.glUniform2f(uG, (pack && !mid ? RIM_PX : RIM_MID_PX) * 2 / (Math.abs(e.pr[5]) * h), depthOk ? 1 : 0);
                 // сначала дальняя сторона оболочки, потом ближняя — ближняя ложится поверх (в раскадровке их разводит запись глубины)
                 for (int side = tint ? 1 : 0; side < 2; side++) {
                     GL20.glUniform2f(uM, debugMode, side);
@@ -761,6 +765,9 @@ public final class FieldLens {
     // uB = (бегущие волны деструктора, полоса перед фронтом, время в секундах, полоса считается от кромки формирования),
     // uM = (режим пробника, сторона оболочки: 0 — дальняя, 1 — ближняя), uG = (расширение оболочки, защита по глубине: 1 — есть)
     // at(): откуда брать цвет — со сдвигом, но если там предмет ближе самой линзы (глубина кадра меньше), то без сдвига
+    // ПРАВИЛО (14.12): сдвиг задаёт НАРУЖНАЯ нормаль оболочки, одинаково для ближней и дальней стороны. На контуре стороны сходятся,
+    // и сдвиг обязан совпасть: с переворотом нормали у дальней стороны он был там наибольшим и противоположным, и полоска дальней
+    // стороны шириной в долю пикселя показывала по настоящему контуру чужой кусок картинки («леска», замечание Антона).
     private static final String FS = "#version 120\n"
             + "uniform sampler2D uScene;\nuniform sampler2D uDepth;\nuniform vec2 uG;\nuniform vec2 uInv;\nuniform vec4 uRect;\nuniform vec2 uK;\nuniform vec4 uA;\nuniform vec4 uB;\nuniform vec2 uM;\n"
             + "varying vec3 vN;\nvarying vec3 vE;\nvarying vec3 vW;\nvarying vec3 vD;\n"
@@ -770,8 +777,7 @@ public final class FieldLens {
             + "void main(){\n"
             + " vec3 n=normalize(vN);\n"
             + " float away=dot(n,vE);\n"
-            + " if(uM.y>.5?away>0.:away<=0.)discard;\n"
-            + " if(away>0.)n=-n;\n"
+            + " if(uM.y>.5?away>0.:away<=0.)discard;\n" // сторона — только для порядка отрисовки; нормаль НЕ переворачивается (см. ниже)
             + " float dd=vD.x,fd=vD.y;\n"
             + " if(dd<0.||fd<0.)discard;\n"
             + " vec2 uv=gl_FragCoord.xy*uInv;\n"

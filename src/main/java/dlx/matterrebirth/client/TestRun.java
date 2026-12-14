@@ -235,6 +235,9 @@ public final class TestRun {
             say("the replicator has no pattern: put a blood sample in first");
             return;
         }
+        if (scenePlaced) {
+            scene(false); // прошлый прогон оборвался посреди проверки F (вышли из мира): убрать своё стекло или забыть его
+        }
         pos = te.getPos();
         dim = mc.player.dimension;
         homeX = mc.player.posX;
@@ -979,6 +982,8 @@ public final class TestRun {
     /** Блоки сцены стоят (или ставятся): знает поток игры; сам список SCENE трогает только поток сервера. Мир сцены. */
     private static volatile boolean scenePlaced;
     private static int sceneDim;
+    /** Мир (папка сохранения), в котором стоит сцена: в другом мире по тем же координатам ничего не трогать. */
+    private static String sceneWorld = "";
 
     /**
      * Переставить игрока к машине: fwd блоков перед ней и side блоков вбок от её середины (сторона — где свободно).
@@ -1032,15 +1037,17 @@ public final class TestRun {
         if (on) {
             scenePlaced = true;
             sceneDim = dim;
+            sceneWorld = String.valueOf(server.getFolderName());
         }
+        boolean same = on || sceneWorld.equals(String.valueOf(server.getFolderName()));
         int d = on ? dim : sceneDim, side = viewSide;
         BlockPos p = on ? te.getPos() : null;
         net.minecraft.util.EnumFacing r = on ? mc.world.getBlockState(p).getValue(BlockReplicator.FACING).rotateY() : null;
         server.addScheduledTask(() -> {
             World w = server.getWorld(d);
             if (!on) {
-                for (BlockPos q : SCENE) { // убирается только то, что тест поставил сам и что всё ещё цветное стекло
-                    if (w != null && w.isBlockLoaded(q) && w.getBlockState(q).getBlock() == net.minecraft.init.Blocks.STAINED_GLASS) {
+                for (BlockPos q : SCENE) { // убирается только то, что тест поставил сам, в том же мире, и что всё ещё цветное стекло
+                    if (same && w != null && w.isBlockLoaded(q) && w.getBlockState(q).getBlock() == net.minecraft.init.Blocks.STAINED_GLASS) {
                         w.setBlockToAir(q);
                     }
                 }
