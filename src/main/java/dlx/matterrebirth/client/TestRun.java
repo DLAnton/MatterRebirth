@@ -456,6 +456,11 @@ public final class TestRun {
      * нарисованный без интерфейса (F1): подсказка блока и уведомление «Клон погиб» закрывали верх камеры. Игра стоит,
      * пока пишется файл.
      */
+    /** Снимок общей подготовки (камера машины после сброса в конце теста) — в папку этого же прогона. */
+    static void benchShot(String name) {
+        shot(name);
+    }
+
     private static void shot(String name) {
         Minecraft mc = Minecraft.getMinecraft();
         if (shotWait != null) {

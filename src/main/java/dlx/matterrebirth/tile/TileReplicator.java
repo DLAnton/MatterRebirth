@@ -1188,12 +1188,29 @@ public class TileReplicator extends TileEntity implements ITickable {
             tank.fill(new FluidStack(uu, Math.min(uuBefore, TANK_CAPACITY)), true);
         }
         sink.setEnergyStored(Math.max(0, Math.min(euBefore, sink.getCapacity())));
+        debugFillReserve();
         markSaveDirty();
         sync();
         boolean was = MRConfig.DEBUG.debugLog;
         MRConfig.DEBUG.debugLog = true;
         debug("mrtest bench: reset to the base state after the test: status " + status + (paused ? ", paused" : "") + " | " + debugDetails());
         MRConfig.DEBUG.debugLog = was;
+    }
+
+    /**
+     * TODO(релиз): отладка /mrtest — кристалл резерва машины теста заряжен полностью: это часть её базового вида
+     * (перед тестом и после него). Возвращает, сколько EU добавлено; −1 — кристалла в машине нет.
+     */
+    public double debugFillReserve() {
+        ItemStack reserve = inventory.getStackInSlot(ReplicatorInventory.RESERVE);
+        if (reserve.isEmpty()) {
+            return -1;
+        }
+        double got = ElectricItem.manager.charge(reserve, 1e12, Integer.MAX_VALUE, true, false);
+        if (got > 0) {
+            markSaveDirty();
+        }
+        return got;
     }
 
     /** Тест: шаблон, который стоял перед корзиной теста, — вернуть его, если хранилища шаблонов рядом нет. */
@@ -2661,7 +2678,9 @@ public class TileReplicator extends TileEntity implements ITickable {
         ItemStack reserve = inventory.getStackInSlot(ReplicatorInventory.RESERVE);
         double stored = sink.getEnergyStored();
         double room = sink.getCapacity() - stored;
-        if (reserve.isEmpty() || room <= 0 || debugNoInput) { // debugNoInput — TODO(релиз): отладка /mrtest
+        // debugNoInput, debugSupply — TODO(релиз): отладка /mrtest. С бесконечным источником теста запас и так полон
+        // каждый тик — кристалл резерва тест не тратит (прогоны 32–33 выпили его до нуля, заметил сеанс ПК 15.12)
+        if (reserve.isEmpty() || room <= 0 || debugNoInput || debugSupply) {
             return;
         }
         double got = ElectricItem.manager.discharge(reserve, room, sink.getSinkTier(), true, false, false);

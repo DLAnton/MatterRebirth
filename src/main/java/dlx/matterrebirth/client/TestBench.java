@@ -47,8 +47,17 @@ public final class TestBench {
     public static final double VIEW_FWD = 2.5, VIEW_SIDE = 1.7;
     /** Куда смотрит взгляд: середина клона над полом машины, блоков. */
     private static final double AIM_UP = 1.2;
-    private static final int IDLE = 0, PREPARING = 1, WAITING = 2, READY = 3;
+    private static final int IDLE = 0, PREPARING = 1, WAITING = 2, READY = 3, RESET = 4;
     private static final long SERVER_WAIT_MS = 10_000, CLIENT_WAIT_MS = 20_000;
+    /**
+     * Конец теста: после сброса машины взгляд ещё держится на ней RESET_TICKS тиков; за SHOT_LEFT тиков до конца
+     * снимается камера машины (снимок bench_reset: после сброса в ней пусто, пыль и сетки клона не висят) — тест
+     * проверяет свой сброс сам, а не глазами Антона.
+     */
+    private static final int RESET_TICKS = 50, SHOT_LEFT = 10;
+    /** Сервер → клиент: машина сброшена, сколько тиков ещё держать взгляд (−1 — сервер ещё не ответил). */
+    private static volatile int resetTicks = -1;
+    private static volatile Runnable goBack;
 
     private static boolean registered;
     private static volatile int state = IDLE;
@@ -211,6 +220,10 @@ public final class TestBench {
             te.debugReset(beforeUu, beforeEu);
             did += ", it was decaying: reset to the base state first";
         }
+        double charged = te.debugFillReserve();
+        if (charged >= 1) {
+            did += String.format(Locale.ROOT, ", the reserve crystal is charged full (+%.0f EU)", charged);
+        }
         if (te.getPattern().isEmpty()) {
             te.debugPattern(((ItemBloodSample) MRContent.bloodSample).create(p));
             did += ", it had no pattern: the pattern is set from the player's blood";
@@ -335,6 +348,10 @@ public final class TestBench {
 
     @SubscribeEvent
     public static void onTick(TickEvent.ClientTickEvent event) {
+        if (event.phase == TickEvent.Phase.END && state == RESET) {
+            resetTick();
+            return;
+        }
         if (event.phase != TickEvent.Phase.END || state != PREPARING && state != WAITING) {
             return;
         }
@@ -381,10 +398,42 @@ public final class TestBench {
         }
     }
 
+    /** Конец теста, поток игры: машина сброшена — подождать, снять её камеру, вернуть игрока на место. */
+    private static void resetTick() {
+        Minecraft mc = Minecraft.getMinecraft();
+        int n = resetTicks;
+        if (mc.world == null || mc.player == null || n < 0 && System.currentTimeMillis() - since > SERVER_WAIT_MS) {
+            endReset(); // мир закрыт или сервер не ответил: взгляд отпустить, снимка не будет
+            return;
+        }
+        if (n < 0) {
+            return; // сервер ещё не сбросил машину
+        }
+        if (n == SHOT_LEFT) {
+            TestRun.benchShot("bench_reset");
+        }
+        if (n == 0) {
+            endReset();
+            return;
+        }
+        resetTicks = n - 1;
+    }
+
+    private static void endReset() {
+        state = IDLE;
+        hold = false;
+        resetTicks = -1;
+        Runnable r = goBack;
+        goBack = null;
+        if (r != null) {
+            r.run();
+        }
+    }
+
     /** Взгляд держится на машине каждый кадр: мышь и пакеты сервера о перестановке его не сбивают. */
     @SubscribeEvent
     public static void onFrame(TickEvent.RenderTickEvent event) {
-        if (event.phase == TickEvent.Phase.START && hold && state == READY) {
+        if (event.phase == TickEvent.Phase.START && hold && (state == READY || state == RESET)) {
             aimNow();
         }
     }
@@ -472,9 +521,16 @@ public final class TestBench {
         if (state == IDLE) {
             return;
         }
+        if (state == RESET) { // /mrtest stop, пока ждём снимок после сброса: машина уже сброшена — только вернуть игрока
+            endReset();
+            return;
+        }
         boolean back = state == WAITING || state == READY;
+        boolean look = state == READY; // тест шёл: после сброса снять камеру машины, потом вернуть игрока
         state = IDLE;
         hold = false;
+        resetTicks = -1;
+        goBack = null;
         onReady = null;
         onFail = null;
         Minecraft mc = Minecraft.getMinecraft();
@@ -486,15 +542,29 @@ public final class TestBench {
         UUID id = mc.player == null ? null : mc.player.getUniqueID();
         double x = origX, y = origY, z = origZ;
         float yaw = origYaw, pitch = origPitch;
+        Runnable home = () -> { // поток сервера
+            EntityPlayerMP p = id == null ? null : server.getPlayerList().getPlayerByUUID(id);
+            if (back && p != null) {
+                p.connection.setPlayerLocation(x, y, z, yaw, pitch);
+            }
+        };
+        if (look && mc.player != null) {
+            aimX = aimY = 0;
+            since = System.currentTimeMillis();
+            state = RESET; // новый тест не начнётся, пока снимок после сброса не сделан
+            hold = true;
+        }
         server.addScheduledTask(() -> {
             try {
                 serverRestore(server);
             } catch (Throwable t) {
                 RenderDebug.always(null, "mrtest bench: the machine was NOT reset: " + t);
             }
-            EntityPlayerMP p = id == null ? null : server.getPlayerList().getPlayerByUUID(id);
-            if (back && p != null) {
-                p.connection.setPlayerLocation(x, y, z, yaw, pitch);
+            if (look && state == RESET) {
+                goBack = () -> server.addScheduledTask(home);
+                resetTicks = RESET_TICKS;
+            } else {
+                home.run();
             }
         });
     }
@@ -528,6 +598,6 @@ public final class TestBench {
         }
         ((TileReplicator) t).debugReset(beforeUu, beforeEu);
         RenderDebug.always(null, String.format(Locale.ROOT, "mrtest bench: the machine at %d %d %d is reset to the base state (empty chamber, growth not started, "
-                + "tank %d mB and storage %.0f EU as before the test); time of day, daylight cycle and weather are back", at.getX(), at.getY(), at.getZ(), beforeUu, beforeEu));
+                + "tank %d mB and storage %.0f EU as before the test, the reserve crystal full); time of day, daylight cycle and weather are back", at.getX(), at.getY(), at.getZ(), beforeUu, beforeEu));
     }
 }
