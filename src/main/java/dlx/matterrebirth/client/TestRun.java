@@ -198,8 +198,9 @@ public final class TestRun {
         public void execute(MinecraftServer server, ICommandSender sender, String[] args) {
             if (args.length > 0 && "stop".equals(args[0])) {
                 if (steps == null && TestBench.busy()) {
-                    TestBench.restore(); // остановили ещё на подготовке
-                    say("stopped while preparing");
+                    boolean over = TestBench.resetting();
+                    TestBench.restore(); // остановили ещё на подготовке или уже после сброса машины (пауза до снимка)
+                    say(over ? "the test is already over: the player is back" : "stopped while preparing");
                     return;
                 }
                 finish("stopped by command");
@@ -456,11 +457,6 @@ public final class TestRun {
      * нарисованный без интерфейса (F1): подсказка блока и уведомление «Клон погиб» закрывали верх камеры. Игра стоит,
      * пока пишется файл.
      */
-    /** Снимок общей подготовки (камера машины после сброса в конце теста) — в папку этого же прогона. */
-    static void benchShot(String name) {
-        shot(name);
-    }
-
     private static void shot(String name) {
         Minecraft mc = Minecraft.getMinecraft();
         if (shotWait != null) {
@@ -472,6 +468,11 @@ public final class TestRun {
         if (!name.contains("_hand")) { // снимок с рукой: без интерфейса рука не рисуется
             mc.gameSettings.hideGUI = true;
         }
+    }
+
+    /** Снимок общей подготовки (камера машины после сброса в конце теста) — в папку этого же прогона. */
+    static void benchShot(String name) {
+        shot(name);
     }
 
     /** Кадр без интерфейса нарисован — снять его и вернуть интерфейс. */
@@ -1056,9 +1057,10 @@ public final class TestRun {
         int n = Math.max(1, FieldLens.dbgFrames), g = Math.max(1, FieldLens.dbgGpuN);
         RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest lens %s (%s): %s; drawn in %d frames of %d frames with the field; CPU %.3f ms per frame "
                         + "(of it handing the edge distances over %.3f ms); GPU: copy of the frame %.3f ms, drawing %.3f ms per frame (%d samples); "
-                        + "pixels refracted per frame %d; copied rectangle %d px per frame; " + FieldOrder.dbgLine(),
+                        + "pixels refracted per frame %d; copied rectangle %d px per frame; fringe: %d silhouette edges per frame, CPU %.3f ms per frame (inside the CPU above); " + FieldOrder.dbgLine(),
                 what, mode, FieldLens.status(), FieldLens.dbgFrames, HoldField.dbgFrames, (FieldLens.dbgCpuNs + FieldLens.dbgQueueNs) / 1e6 / n, FieldLens.dbgQueueNs / 1e6 / n,
-                FieldLens.dbgCopyNs / 1e6 / g, FieldLens.dbgDrawNs / 1e6 / g, FieldLens.dbgGpuN, FieldLens.dbgSamples / g, FieldLens.dbgRectPx / n));
+                FieldLens.dbgCopyNs / 1e6 / g, FieldLens.dbgDrawNs / 1e6 / g, FieldLens.dbgGpuN, FieldLens.dbgSamples / g, FieldLens.dbgRectPx / n,
+                FieldLens.dbgFinEdges / n, FieldLens.dbgFinNs / 1e6 / n));
         // «finished: done» само не значит, что преломление работало. Прогон из-за линзы не обрывается (остальные замеры
         // нужны все), но в конце вместо «done» будет FAILED с первой причиной
         if (FieldLens.dbgFrames == 0 && later == null) {
@@ -1146,6 +1148,24 @@ public final class TestRun {
             viewBack();
         }).shots("lens_scene_hand" + tag, 0.6F, 0.9F)
                 .look("\u0446\u0432\u0435\u0442\u043D\u043E\u0435 \u0441\u0442\u0435\u043A\u043B\u043E \u043F\u0435\u0440\u0435\u0434 \u043F\u043E\u043B\u0435\u043C \u0438 \u0437\u0430 \u043D\u0438\u043C \u043D\u0435 \u0434\u043E\u043B\u0436\u043D\u043E \u0433\u043D\u0443\u0442\u044C\u0441\u044F"));
+        // правило 15.12 «у поля нет жёсткой оптической границы»: вплотную к полю (запись Антона — ступенька около ста
+        // пикселей по настоящему контуру оболочки). Тест сам встаёт к стеклу и ставит контур поля у середины кадра на фоне
+        // горизонта: горизонт должен входить в поле без излома, прямой линии по контуру быть не должно
+        s.add(new Step("lens (" + mode + "): check G - close to the field, its contour against the horizon, full strength, 2.5 s", () -> true, () -> {
+            boolean moved = viewTo(0.85, 0.55);
+            TestBench.aim(-0.3, 0);
+            RenderDebug.always(machine(), "mrtest lens check G: the player " + (moved ? "is moved close to the field: 0.85 blocks to the front and 0.55 to the side of the machine (side " + viewSide + ")"
+                    : "could NOT be moved (no free place), the view stays where it was"));
+            FieldLens.debugMode = 3;
+            lensMark();
+        }, 2500, () -> {
+            lensLine("check G, close to the field", mode);
+            FieldLens.debugMode = 0;
+        }).after(() -> {
+            TestBench.aim(0, 0);
+            viewBack();
+        }).shots("lens_close" + tag, 0.5F, 0.9F)
+                .look("\u0442\u0435\u0441\u0442 \u0441\u0430\u043C \u0432\u0441\u0442\u0430\u043B \u0432\u043F\u043B\u043E\u0442\u043D\u0443\u044E \u043A \u043F\u043E\u043B\u044E: \u043F\u043E \u043A\u043E\u043D\u0442\u0443\u0440\u0443 \u043F\u043E\u043B\u044F \u043D\u0435\u0442 \u043F\u0440\u044F\u043C\u043E\u0439 \u043B\u0438\u043D\u0438\u0438, \u0433\u043E\u0440\u0438\u0437\u043E\u043D\u0442 \u0432\u0445\u043E\u0434\u0438\u0442 \u0432 \u043F\u043E\u043B\u0435 \u0431\u0435\u0437 \u0438\u0437\u043B\u043E\u043C\u0430"));
         s.add(new Step("lens (" + mode + "): ripples refract, 3 s", () -> true, () -> {
             FieldLens.debugMode = 0;
             MRConfig.PERFORMANCE.fieldRipple = true;

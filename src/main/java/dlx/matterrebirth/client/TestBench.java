@@ -8,10 +8,13 @@ import dlx.matterrebirth.tile.TileReplicator;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
+import net.minecraft.entity.EntityLiving;
+import net.minecraft.entity.monster.IMob;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.EnumFacing;
+import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.World;
 import net.minecraft.world.storage.WorldInfo;
@@ -55,6 +58,8 @@ public final class TestBench {
      * проверяет свой сброс сам, а не глазами Антона.
      */
     private static final int RESET_TICKS = 50, SHOT_LEFT = 10;
+    /** Враждебные мобы ближе стольких блоков от машины на время теста убираются (в кадре и между камерой и полем их быть не должно). */
+    private static final int MOBS_AWAY = 48;
     /** Сервер → клиент: машина сброшена, сколько тиков ещё держать взгляд (−1 — сервер ещё не ответил). */
     private static volatile int resetTicks = -1;
     private static volatile Runnable goBack;
@@ -76,7 +81,9 @@ public final class TestBench {
     private static double beforeEu;
     private static String beforeWorld = "";
     private static long beforeTime;
-    private static boolean beforeCycle, beforeRain, beforeThunder;
+    private static boolean beforeCycle, beforeRain, beforeThunder, beforeMobs;
+    /** Время суток, погода и правила мира ещё не возвращены (возвращаются после снимка bench_reset — он снимается при полудне). */
+    private static boolean skyPending;
     private static int beforeClean, beforeRainTime, beforeThunderTime;
     /** Полдень: солнце в зените, свет в кадре самый ровный. */
     private static final long NOON = 6000;
@@ -102,6 +109,11 @@ public final class TestBench {
 
     public static boolean busy() {
         return state != IDLE;
+    }
+
+    /** Тест уже кончился: машина сброшена, идёт пауза до снимка после сброса. */
+    public static boolean resetting() {
+        return state == RESET;
     }
 
     public static BlockPos pos() {
@@ -179,7 +191,7 @@ public final class TestBench {
             failure = "the player is not on the server";
             return;
         }
-        serverRestore(server); // остаток оборванного прогона: сбросить (тот же мир) или забыть (другой)
+        serverRestore(server, false); // остаток оборванного прогона: сбросить (тот же мир) или забыть (другой)
         World w = p.world;
         TileReplicator te = nearest(w, p);
         boolean made = te == null;
@@ -211,8 +223,18 @@ public final class TestBench {
         wi.setThunderTime(0);
         wi.setRaining(false);
         wi.setThundering(false);
-        String sky = String.format(Locale.ROOT, "; noon, the daylight cycle is stopped, clear weather for the test (before: time of day %d, cycle %s, %s)",
-                Math.floorMod(beforeTime, 24000L), beforeCycle ? "on" : "off", beforeThunder ? "thunder" : beforeRain ? "rain" : "clear");
+        // мобы: слизни плоского мира заходили в кадр (прогон 34) — на время теста новых не появляется, тех, что у машины, нет
+        beforeMobs = w.getGameRules().getBoolean("doMobSpawning");
+        w.getGameRules().setOrCreateGameRule("doMobSpawning", "false");
+        int mobs = 0;
+        for (EntityLiving e : w.getEntitiesWithinAABB(EntityLiving.class, new AxisAlignedBB(te.getPos()).grow(MOBS_AWAY), e -> e instanceof IMob)) {
+            e.setDead();
+            mobs++;
+        }
+        skyPending = true;
+        String sky = String.format(Locale.ROOT, "; noon, the daylight cycle is stopped, clear weather for the test (before: time of day %d, cycle %s, %s); "
+                        + "mob spawning is off for the test (before: %s), hostile mobs removed within %d blocks of the machine: %d",
+                Math.floorMod(beforeTime, 24000L), beforeCycle ? "on" : "off", beforeThunder ? "thunder" : beforeRain ? "rain" : "clear", beforeMobs ? "on" : "off", MOBS_AWAY, mobs);
         String did = made ? "built by the test at " : "found at ";
         did += te.getPos().getX() + " " + te.getPos().getY() + " " + te.getPos().getZ();
         if (te.isDecaying() || te.isTrashing()) {
@@ -543,6 +565,7 @@ public final class TestBench {
         double x = origX, y = origY, z = origZ;
         float yaw = origYaw, pitch = origPitch;
         Runnable home = () -> { // поток сервера
+            serverSky(server);
             EntityPlayerMP p = id == null ? null : server.getPlayerList().getPlayerByUUID(id);
             if (back && p != null) {
                 p.connection.setPlayerLocation(x, y, z, yaw, pitch);
@@ -555,12 +578,13 @@ public final class TestBench {
             hold = true;
         }
         server.addScheduledTask(() -> {
+            boolean later = look && state == RESET; // снимок после сброса — ещё при полудне и ясной погоде теста
             try {
-                serverRestore(server);
+                serverRestore(server, later);
             } catch (Throwable t) {
                 RenderDebug.always(null, "mrtest bench: the machine was NOT reset: " + t);
             }
-            if (look && state == RESET) {
+            if (later) {
                 goBack = () -> server.addScheduledTask(home);
                 resetTicks = RESET_TICKS;
             } else {
@@ -569,14 +593,49 @@ public final class TestBench {
         });
     }
 
-    private static void serverRestore(MinecraftServer server) {
+    /** skyLater — время суток, погоду и правила мира вернёт serverSky позже (после снимка bench_reset). */
+    private static void serverRestore(MinecraftServer server, boolean skyLater) {
         BlockPos at = beforePos;
         if (at == null) {
+            if (!skyLater) {
+                serverSky(server);
+            }
             return;
         }
         beforePos = null;
         if (!beforeWorld.equals(String.valueOf(server.getFolderName()))) {
+            skyPending = false;
             RenderDebug.always(null, "mrtest bench: the test machine was in another world - nothing is touched here");
+            return;
+        }
+        World w = server.getWorld(beforeDim);
+        if (w == null) {
+            skyPending = false;
+            return;
+        }
+        if (!skyLater) {
+            serverSky(server);
+        }
+        TileEntity t = w.getTileEntity(at);
+        if (!(t instanceof TileReplicator)) {
+            RenderDebug.always(null, "mrtest bench: the machine at " + at + " is gone, nothing to reset");
+            return;
+        }
+        TileReplicator te = (TileReplicator) t;
+        te.debugReset(beforeUu, beforeEu);
+        boolean crystal = te.debugFillReserve() >= 0;
+        RenderDebug.always(null, String.format(Locale.ROOT, "mrtest bench: the machine at %d %d %d is reset to the base state (empty chamber, growth not started, "
+                + "tank %d mB and storage %.0f EU as before the test, %s)", at.getX(), at.getY(), at.getZ(), beforeUu, beforeEu,
+                crystal ? "the reserve crystal full" : "no reserve crystal in the machine"));
+    }
+
+    /** Время суток, правило смены дня и ночи, погода и появление мобов — как до теста (поток сервера, один раз). */
+    private static void serverSky(MinecraftServer server) {
+        if (!skyPending) {
+            return;
+        }
+        skyPending = false;
+        if (!beforeWorld.equals(String.valueOf(server.getFolderName()))) {
             return;
         }
         World w = server.getWorld(beforeDim);
@@ -585,19 +644,13 @@ public final class TestBench {
         }
         WorldInfo wi = w.getWorldInfo();
         w.getGameRules().setOrCreateGameRule("doDaylightCycle", beforeCycle ? "true" : "false");
+        w.getGameRules().setOrCreateGameRule("doMobSpawning", beforeMobs ? "true" : "false");
         w.setWorldTime(beforeTime);
         wi.setCleanWeatherTime(beforeClean);
         wi.setRainTime(beforeRainTime);
         wi.setThunderTime(beforeThunderTime);
         wi.setRaining(beforeRain);
         wi.setThundering(beforeThunder);
-        TileEntity t = w.getTileEntity(at);
-        if (!(t instanceof TileReplicator)) {
-            RenderDebug.always(null, "mrtest bench: time and weather are back; the machine at " + at + " is gone, nothing to reset");
-            return;
-        }
-        ((TileReplicator) t).debugReset(beforeUu, beforeEu);
-        RenderDebug.always(null, String.format(Locale.ROOT, "mrtest bench: the machine at %d %d %d is reset to the base state (empty chamber, growth not started, "
-                + "tank %d mB and storage %.0f EU as before the test, the reserve crystal full); time of day, daylight cycle and weather are back", at.getX(), at.getY(), at.getZ(), beforeUu, beforeEu));
+        RenderDebug.always(null, "mrtest bench: time of day, daylight cycle, weather and mob spawning are back as before the test");
     }
 }
