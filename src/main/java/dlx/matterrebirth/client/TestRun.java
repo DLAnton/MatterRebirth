@@ -17,7 +17,6 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.ScreenShotHelper;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.RayTraceResult;
 import net.minecraft.util.text.TextComponentString;
 import net.minecraft.world.World;
 import net.minecraftforge.client.ClientCommandHandler;
@@ -78,6 +77,17 @@ public final class TestRun {
             return this;
         }
 
+        /**
+         * После конечного снимка шага (может быть null): вернуть взгляд или игрока. В end это делать нельзя — конечный
+         * снимок снимается кадром позже и выходил смазанным или мимо машины (прогон 32: снимки 15, 21, 60).
+         */
+        Runnable after;
+
+        Step after(Runnable r) {
+            after = r;
+            return this;
+        }
+
         /** Снимок экрана в конце шага (после проверок): имя файла без номера и расширения. */
         String shot;
         /** Ещё снимки по ходу шага: на этих долях выдержки (имя — с буквой a, b, c…). */
@@ -121,6 +131,8 @@ public final class TestRun {
     /** /mrtest dissolve: сколько ждать пересборки вокселей после F3+T (сама перезагрузка — несколько секунд). */
     private static final long RELOAD_WAIT_MS = 30 * 1000;
     private static boolean holding, midDone;
+    /** Возврат взгляда прошлого шага ждёт, пока снимется его конечный снимок. */
+    private static Runnable afterShot;
     /** /mrtest dissolve: режим, причина провала из проверки шага, замеры. */
     private static boolean dissolve, wasDissolve, lensOnly, wasLens;
     /** /mrtest dissolve (5н-1+): сколько сеток было готово к началу прогона; предел худшего кадра распада, нс. */
@@ -158,6 +170,7 @@ public final class TestRun {
         registered = true;
         ClientCommandHandler.instance.registerCommand(new Command());
         MinecraftForge.EVENT_BUS.register(TestRun.class);
+        TestBench.register();
     }
 
     private static final class Command extends CommandBase {
@@ -184,6 +197,11 @@ public final class TestRun {
         @Override
         public void execute(MinecraftServer server, ICommandSender sender, String[] args) {
             if (args.length > 0 && "stop".equals(args[0])) {
+                if (steps == null && TestBench.busy()) {
+                    TestBench.restore(); // остановили ещё на подготовке
+                    say("stopped while preparing");
+                    return;
+                }
                 finish("stopped by command");
                 return;
             }
@@ -216,9 +234,13 @@ public final class TestRun {
         }
     }
 
+    /**
+     * Пуск любого прогона: сначала общая подготовка (TestBench — машина находится или собирается, получает шаблон, игрок
+     * встаёт на обычный ракурс), потом сам прогон. От игрока не нужно ничего (правило Антона 15.12).
+     */
     private static void start(int speed) {
         Minecraft mc = Minecraft.getMinecraft();
-        if (steps != null) {
+        if (steps != null || TestBench.busy()) {
             say("already running, /mrtest stop to stop");
             return;
         }
@@ -226,23 +248,31 @@ public final class TestRun {
             say("single player only");
             return;
         }
-        TileReplicator te = findMachine();
-        if (te == null) {
-            say("no clone replicator in sight or within 16 blocks");
-            return;
-        }
-        if (te.getPattern().isEmpty()) {
-            say("the replicator has no pattern: put a blood sample in first");
-            return;
-        }
         if (scenePlaced) {
             scene(false); // прошлый прогон оборвался посреди проверки F (вышли из мира): убрать своё стекло или забыть его
         }
-        pos = te.getPos();
-        dim = mc.player.dimension;
-        homeX = mc.player.posX;
-        homeY = mc.player.posY;
-        homeZ = mc.player.posZ;
+        say("preparing the machine and the view...");
+        TestBench.prepare(() -> begin(speed), why -> {
+            RenderDebug.always(null, "mrtest NOT started: " + why);
+            say("NOT started: " + why);
+        });
+    }
+
+    private static void begin(int speed) {
+        Minecraft mc = Minecraft.getMinecraft();
+        pos = TestBench.pos();
+        dim = TestBench.dim();
+        TileReplicator te = machine();
+        if (te == null || mc.player == null) {
+            TestBench.restore();
+            say("NOT started: the machine is gone");
+            return;
+        }
+        // «дом» прогона — обычный ракурс у машины; на своё место игрока возвращает TestBench в конце
+        homeX = TestBench.standX();
+        homeY = TestBench.standY();
+        homeZ = TestBench.standZ();
+        viewMoved = false;
         wasLog = MRConfig.DEBUG.debugLog;
         wasSpeed = MRConfig.DEBUG.debugReplicatorSpeed;
         wasLed = MRConfig.PERFORMANCE.ledPrint;
@@ -281,47 +311,12 @@ public final class TestRun {
         pausedAt = 0;
         shown = 0;
         lastPlace = -1;
-        RenderDebug.always(te, "mrtest" + (lensOnly ? " lens" : dissolve ? " dissolve" : "") + " started: speed x" + speed + ", " + steps.size() + " steps, player at "
-                + String.format("%.1f %.1f %.1f", homeX, homeY, homeZ) + ", config before: debugLog " + wasLog
+        RenderDebug.always(te, "mrtest" + (lensOnly ? " lens" : dissolve ? " dissolve" : "") + " started: speed x" + speed + ", " + steps.size() + " steps, machine "
+                + TestBench.note() + ", player at " + String.format(Locale.ROOT, "%.1f %.1f %.1f", homeX, homeY, homeZ) + ", config before: debugLog " + wasLog
                 + ", ledPrint " + wasLed + ", laserProjectors " + wasLasers + ", cloneShadows " + wasShadows
                 + ", detailDistance " + MRConfig.PERFORMANCE.detailDistance);
         say("started on " + pos.getX() + " " + pos.getY() + " " + pos.getZ() + ", speed x" + speed
-                + ". Do not touch the machine; the run takes several minutes.");
-    }
-
-    /** Машина под взглядом (нижняя часть) или ближайшая в 16 блоках. */
-    private static TileReplicator findMachine() {
-        Minecraft mc = Minecraft.getMinecraft();
-        World w = mc.world;
-        RayTraceResult hit = mc.objectMouseOver;
-        if (hit != null && hit.typeOfHit == RayTraceResult.Type.BLOCK) {
-            TileReplicator te = lower(w, hit.getBlockPos());
-            if (te != null) {
-                return te;
-            }
-        }
-        TileReplicator best = null;
-        double bestD = 16 * 16;
-        for (TileEntity t : w.loadedTileEntityList) {
-            if (t instanceof TileReplicator && lower(w, t.getPos()) == t) {
-                double d = t.getPos().distanceSqToCenter(mc.player.posX, mc.player.posY, mc.player.posZ);
-                if (d < bestD) {
-                    bestD = d;
-                    best = (TileReplicator) t;
-                }
-            }
-        }
-        return best;
-    }
-
-    private static TileReplicator lower(World w, BlockPos p) {
-        IBlockState s = w.getBlockState(p);
-        if (s.getBlock() != MRContent.replicator) {
-            return null;
-        }
-        BlockPos q = s.getValue(BlockReplicator.PART) == BlockReplicator.Part.LOWER ? p : p.down();
-        TileEntity t = w.getTileEntity(q);
-        return t instanceof TileReplicator ? (TileReplicator) t : null;
+                + ". The test holds the view itself; the run takes several minutes.");
     }
 
     private static TileReplicator machine() {
@@ -347,20 +342,9 @@ public final class TestRun {
         });
     }
 
-    /** Переставить игрока (на сервере): отход дальше подробной отрисовки и обратно. */
+    /** Переставить игрока (на сервере): отход дальше подробной отрисовки и обратно. Взгляд остаётся на машине. */
     private static void teleport(double x, double y, double z) {
-        Minecraft mc = Minecraft.getMinecraft();
-        MinecraftServer server = mc.getIntegratedServer();
-        java.util.UUID id = mc.player.getUniqueID();
-        float yaw = mc.player.rotationYaw, pitch = mc.player.rotationPitch;
-        if (server != null) {
-            server.addScheduledTask(() -> {
-                EntityPlayerMP p = server.getPlayerList().getPlayerByUUID(id);
-                if (p != null) {
-                    p.connection.setPlayerLocation(x, y, z, yaw, pitch);
-                }
-            });
-        }
+        TestBench.teleport(x, y, z);
     }
 
     private static boolean at(int stage, float f) {
@@ -488,9 +472,6 @@ public final class TestRun {
     /** Кадр без интерфейса нарисован — снять его и вернуть интерфейс. */
     @SubscribeEvent
     public static void onFrame(TickEvent.RenderTickEvent event) {
-        if (event.phase == TickEvent.Phase.START && handTurned && steps != null) {
-            aimHand(); // проверка руки: взгляд держится каждый кадр
-        }
         if (event.phase != TickEvent.Phase.END || shotWait == null) {
             return;
         }
@@ -973,8 +954,6 @@ public final class TestRun {
      * «на столько-то градусов от текущего взгляда» поле под руку не привёл (взгляд не был на машине, мышь двигалась).
      */
     private static final double HAND_X = 0.5, HAND_Y = 0.35;
-    /** Куда сейчас держится взгляд: доли половины кадра, на которые середина клона уходит вправо и вниз от центра. */
-    private static double aimX = HAND_X, aimY = HAND_Y;
     /** 5н-7, порядок слоёв: тест переставил игрока к стеклу машины; с какой стороны (1 или −1); блоки сцены, поставленные тестом. */
     private static boolean viewMoved;
     private static int viewSide = 1;
@@ -990,35 +969,19 @@ public final class TestRun {
      * false — встать негде (оба места заняты блоками).
      */
     private static boolean viewTo(double fwd, double side) {
-        Minecraft mc = Minecraft.getMinecraft();
-        TileReplicator te = machine();
-        if (te == null || mc.player == null) {
+        if (!TestBench.view(fwd, side)) {
             return false;
         }
-        IBlockState st = mc.world.getBlockState(te.getPos());
-        if (st.getBlock() != MRContent.replicator) {
-            return false;
-        }
-        net.minecraft.util.EnumFacing f = st.getValue(BlockReplicator.FACING), r = f.rotateY();
-        for (int sgn = 1; sgn >= -1; sgn -= 2) {
-            double x = te.getPos().getX() + 0.5 + f.getDirectionVec().getX() * fwd + r.getDirectionVec().getX() * side * sgn;
-            double z = te.getPos().getZ() + 0.5 + f.getDirectionVec().getZ() * fwd + r.getDirectionVec().getZ() * side * sgn;
-            BlockPos feet = new BlockPos(x, te.getPos().getY(), z);
-            if (mc.world.isAirBlock(feet) && mc.world.isAirBlock(feet.up())) {
-                viewSide = sgn;
-                viewMoved = true;
-                teleport(x, te.getPos().getY(), z);
-                return true;
-            }
-        }
-        return false;
+        viewSide = TestBench.side();
+        viewMoved = true;
+        return true;
     }
 
-    /** Вернуть игрока на место начала прогона, если тест его переставлял. */
+    /** Вернуть игрока на обычный ракурс, если шаг его переставлял. */
     private static void viewBack() {
         if (viewMoved) {
             viewMoved = false;
-            teleport(homeX, homeY, homeZ);
+            TestBench.viewHome();
         }
     }
 
@@ -1069,36 +1032,16 @@ public final class TestRun {
         });
     }
 
-    private static void aimHand() {
-        Minecraft mc = Minecraft.getMinecraft();
-        TileReplicator te = machine();
-        net.minecraft.client.entity.EntityPlayerSP p = mc.player;
-        if (te == null || p == null) {
-            return;
-        }
-        double dx = te.getPos().getX() + 0.5 - p.posX, dz = te.getPos().getZ() + 0.5 - p.posZ;
-        double dy = te.getPos().getY() + 1.2 - (p.posY + p.getEyeHeight());
-        double t = Math.tan(Math.toRadians(mc.gameSettings.fovSetting) / 2);
-        double yaw = Math.toDegrees(Math.atan2(-dx, dz) - Math.atan(aimX * t * mc.displayWidth / Math.max(1, mc.displayHeight)));
-        double pitch = Math.toDegrees(-Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)) - Math.atan(aimY * t));
-        p.rotationYaw = p.prevRotationYaw = (float) yaw;
-        p.rotationPitch = p.prevRotationPitch = (float) Math.max(-89, Math.min(89, pitch));
-    }
-
-    /** Вернуть взгляд, каким он был до проверки руки. */
+    /** Проверка руки кончилась: машина снова по центру кадра, в руке прежний слот. */
     private static void aimBack() {
         net.minecraft.client.entity.EntityPlayerSP p = Minecraft.getMinecraft().player;
         if (handTurned && p != null) {
-            p.rotationYaw = p.prevRotationYaw = handYaw;
-            p.rotationPitch = p.prevRotationPitch = handPitch;
             p.inventory.currentItem = handSlot;
         }
         handTurned = false;
-        aimX = HAND_X;
-        aimY = HAND_Y;
+        TestBench.aim(0, 0);
     }
 
-    private static float handYaw, handPitch;
     private static int handSlot;
     private static boolean handTurned;
     /** Провал, который прогон не обрывает (преломление): причина для последней строки. */
@@ -1153,8 +1096,6 @@ public final class TestRun {
         // закрасить её, ни затянуть в преломление. Взгляд тест поворачивает сам: поле уходит вправо вниз, под руку
         s.add(new Step("lens (" + mode + "): check D - the test holds the view for 2.5 s so that the hand is in front of the field at full strength", () -> true, () -> {
             Minecraft mc = Minecraft.getMinecraft();
-            handYaw = mc.player.rotationYaw;
-            handPitch = mc.player.rotationPitch;
             // в руке должен быть предмет: голую руку в прогоне 29 не было видно. Берётся первый непустой слот панели
             handSlot = mc.player.inventory.currentItem;
             for (int i = 0; i < 9; i++) {
@@ -1165,27 +1106,20 @@ public final class TestRun {
             }
             RenderDebug.always(machine(), "mrtest lens check D: in the hand " + mc.player.getHeldItemMainhand());
             handTurned = true;
-            aimHand();
+            TestBench.aim(HAND_X, HAND_Y);
             FieldLens.debugMode = 3;
             lensMark();
         }, 2500, () -> {
             lensLine("check D, the hand in front of the field", mode);
             FieldLens.debugMode = 0;
-            aimBack();
-        }).shots("lens_hand" + tag, 0.5F, 0.9F).look("\u0442\u0435\u0441\u0442 \u0441\u0430\u043C \u043F\u043E\u0432\u0435\u0440\u043D\u0443\u043B \u0432\u0437\u0433\u043B\u044F\u0434: \u0440\u0443\u043A\u0430 \u043F\u0435\u0440\u0435\u0434 \u043F\u043E\u043B\u0435\u043C \u043D\u0435 \u0434\u043E\u043B\u0436\u043D\u0430 \u0438\u0441\u043A\u0430\u0436\u0430\u0442\u044C\u0441\u044F"));
+        }).after(TestRun::aimBack).shots("lens_hand" + tag, 0.5F, 0.9F).look("\u0442\u0435\u0441\u0442 \u0441\u0430\u043C \u043F\u043E\u0432\u0435\u0440\u043D\u0443\u043B \u0432\u0437\u0433\u043B\u044F\u0434: \u0440\u0443\u043A\u0430 \u043F\u0435\u0440\u0435\u0434 \u043F\u043E\u043B\u0435\u043C \u043D\u0435 \u0434\u043E\u043B\u0436\u043D\u0430 \u0438\u0441\u043A\u0430\u0436\u0430\u0442\u044C\u0441\u044F"));
         // 5н-7, порядок слоёв: стекло камеры перед полем. Тест сам встаёт наискось к машине — светлые полосы бокового
         // стекла ложатся на тело; при полной силе преломления полосы должны стоять прямо (до 14.12 гнулись с картинкой)
         s.add(new Step("lens (" + mode + "): check E - the test moves the player to look through the side glass, full strength, 3 s", () -> true, () -> {
-            Minecraft mc = Minecraft.getMinecraft();
-            handYaw = mc.player.rotationYaw;
-            handPitch = mc.player.rotationPitch;
-            handSlot = mc.player.inventory.currentItem;
-            aimX = 0;
-            aimY = 0;
+            TestBench.aim(0, 0);
             boolean moved = viewTo(1.9, 1.6);
             RenderDebug.always(machine(), "mrtest lens check E: the player " + (moved ? "is moved 1.9 blocks to the front and 1.6 to the side of the machine (side " + viewSide + ")"
                     : "could NOT be moved (no free place), the view stays where it was"));
-            handTurned = true;
             FieldLens.debugMode = 3;
             lensMark();
         }, 3000, () -> lensLine("check E, the chamber glass in front of the field", mode)).shots("lens_glass_hand" + tag, 0.5F, 0.9F)
@@ -1202,9 +1136,9 @@ public final class TestRun {
         }, 3000, () -> {
             lensLine("check F, stained glass in front of the field and behind it", mode);
             FieldLens.debugMode = 0;
+        }).after(() -> {
             scene(false);
             viewBack();
-            aimBack();
         }).shots("lens_scene_hand" + tag, 0.6F, 0.9F)
                 .look("\u0446\u0432\u0435\u0442\u043D\u043E\u0435 \u0441\u0442\u0435\u043A\u043B\u043E \u043F\u0435\u0440\u0435\u0434 \u043F\u043E\u043B\u0435\u043C \u0438 \u0437\u0430 \u043D\u0438\u043C \u043D\u0435 \u0434\u043E\u043B\u0436\u043D\u043E \u0433\u043D\u0443\u0442\u044C\u0441\u044F"));
         s.add(new Step("lens (" + mode + "): ripples refract, 3 s", () -> true, () -> {
@@ -1448,6 +1382,13 @@ public final class TestRun {
             finish(later != null ? "FAILED, though the run went to the end: " + later : "done");
             return;
         }
+        if (afterShot != null) {
+            if (shotWait != null) {
+                return; // конечный снимок прошлого шага ещё не снят (снимается в конце кадра)
+            }
+            afterShot.run();
+            afterShot = null;
+        }
         Step st = steps.get(index);
         if (dissolve) {
             measure();
@@ -1486,6 +1427,7 @@ public final class TestRun {
             if (st.shot != null) {
                 shot(st.shot);
             }
+            afterShot = st.after;
             RenderDebug.always(machine(), "mrtest step " + (index + 1) + "/" + steps.size() + " end: " + st.name);
             holding = false;
             index++;
@@ -1526,6 +1468,13 @@ public final class TestRun {
         }
         if (holding && index < steps.size()) {
             steps.get(index).end.run(); // недоделанный шаг: вернуть, что он поменял
+            if (steps.get(index).after != null) {
+                steps.get(index).after.run();
+            }
+        }
+        if (afterShot != null) {
+            afterShot.run();
+            afterShot = null;
         }
         steps = null;
         server("end");
@@ -1536,10 +1485,10 @@ public final class TestRun {
         MRConfig.PERFORMANCE.fieldVolume = wasFieldVolume;
         MRConfig.PERFORMANCE.fieldRipple = wasRipple;
         MRConfig.PERFORMANCE.fieldLens = wasLens;
-        aimBack(); // прогон оборвался на проверке руки — взгляд вернуть
-        viewBack(); // …или на взгляде сбоку: игрока и блоки сцены вернуть
+        aimBack(); // прогон оборвался на проверке руки — слот в руке вернуть
+        viewMoved = false;
         if (scenePlaced) {
-            scene(false);
+            scene(false); // …или на взгляде сбоку: блоки сцены убрать
         }
         FieldLens.debugMode = 0;
         FieldLens.dbgOn = false;
@@ -1573,6 +1522,8 @@ public final class TestRun {
             RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest dissolve worst frame in 3 s after F3+T (not in the limit): %.2f ms", CloneDissolve.dbgReloadWorstNs / 1e6));
         }
         RenderDebug.always(machine(), "mrtest finished: " + why + "; config restored");
+        // машина — к базовому виду, время суток и погода — как были, игрок — на своё место (после задач сервера выше)
+        TestBench.restore();
         MRConfig.DEBUG.debugLog = wasLog;
         say("finished: " + why);
     }

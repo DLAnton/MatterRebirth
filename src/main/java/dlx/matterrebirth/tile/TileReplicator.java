@@ -1157,6 +1157,48 @@ public class TileReplicator extends TileEntity implements ITickable {
      * diapause — сеть и кристалл отключены, запас чуть выше половины («Диапауза»); poweron — питание снова; end — всё
      * отладочное снято. Каждый шаг — строка «mrtest …» в журнале с состоянием машины.
      */
+    /**
+     * TODO(релиз): отладка тестов (client.TestBench) — конец теста, машина в базовом виде: камера пустая, рост не начат
+     * (шаблон ждёт на паузе, как после выбора стрелкой), всё отладочное снято, в баке и запасе — сколько было до теста.
+     */
+    public void debugReset(int uuBefore, double euBefore) {
+        stage = 0;
+        progress = 0;
+        paid = 0;
+        refundAcc = 0;
+        decay = 0;
+        decayUu = 0;
+        destroy = destroyOn = dropPattern = regrow = false;
+        bodyStage = 0;
+        dead = false;
+        health = 0;
+        lifeUu = 0;
+        System.arraycopy(stageUu, 0, costs, 0, STAGES);
+        System.arraycopy(stageTicks, 0, times, 0, STAGES);
+        charging = false;
+        debugNoInput = false;
+        debugNoUu = false;
+        debugSupply = false;
+        debugSample = ItemStack.EMPTY;
+        paused = !pattern.isEmpty();
+        status = Status.IDLE;
+        tank.drain(tank.getFluidAmount(), true);
+        Fluid uu = FluidRegistry.getFluid(ReplicatorInventory.UU_FLUID);
+        if (uu != null && uuBefore > 0) {
+            tank.fill(new FluidStack(uu, Math.min(uuBefore, TANK_CAPACITY)), true);
+        }
+        sink.setEnergyStored(Math.max(0, Math.min(euBefore, sink.getCapacity())));
+        markSaveDirty();
+        sync();
+        boolean was = MRConfig.DEBUG.debugLog;
+        MRConfig.DEBUG.debugLog = true;
+        debug("mrtest bench: reset to the base state after the test: status " + status + (paused ? ", paused" : "") + " | " + debugDetails());
+        MRConfig.DEBUG.debugLog = was;
+    }
+
+    /** Тест: шаблон, который стоял перед корзиной теста, — вернуть его, если хранилища шаблонов рядом нет. */
+    private ItemStack debugSample = ItemStack.EMPTY;
+
     /** TODO(релиз): отладка HudTest — шаблон из образца крови без хранилища шаблонов (сцена настоящей машины). */
     public void debugPattern(ItemStack sample) {
         pattern = ItemBloodSample.cleanCopy(sample);
@@ -1261,10 +1303,20 @@ public class TileReplicator extends TileEntity implements ITickable {
                 }
                 break;
             case "trash": // /mrtest dissolve (5н-8): корзина, как кнопкой в окне
+                if (!pattern.isEmpty()) {
+                    debugSample = pattern.copy();
+                }
                 onButton(BUTTON_TRASH);
                 break;
             case "pattern": // после корзины теста: снова взять шаблон из хранилища (стрелка «следующий»)
                 onButton(BUTTON_NEXT);
+                if (pattern.isEmpty() && !debugSample.isEmpty()) {
+                    // хранилища рядом нет (машину собрал тест, шаблон — из крови игрока): вернуть тот же шаблон,
+                    // иначе шаги после корзины ждали бы его до таймаута
+                    pattern = ItemBloodSample.cleanCopy(debugSample);
+                    dead = false;
+                    paused = true; // как после стрелки: ждёт «Начать рост»
+                }
                 break;
             case "decayfast": // /mrtest dissolve (5н-8): идущий распад — на быструю разборку
                 if (decay > 0) {
