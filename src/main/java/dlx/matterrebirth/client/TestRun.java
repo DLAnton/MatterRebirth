@@ -1184,7 +1184,8 @@ public final class TestRun {
             server("poweron");
         }).shots("lens_close_collapse" + tag, 0.15F, 0.5F, 0.9F)
                 .look("\u0432\u043F\u043B\u043E\u0442\u043D\u0443\u044E \u043A \u043F\u043E\u043B\u044E: \u0441\u0440\u044B\u0432, \u043A\u0440\u0430\u0439 \u043F\u043E\u043B\u044F \u0434\u0440\u043E\u0436\u0438\u0442 \u0432\u043C\u0435\u0441\u0442\u0435 \u0441\u043E \u0441\u0432\u0435\u0447\u0435\u043D\u0438\u0435\u043C, \u043F\u0440\u044F\u043C\u043E\u0439 \u043B\u0438\u043D\u0438\u0438 \u043F\u043E \u043A\u043E\u043D\u0442\u0443\u0440\u0443 \u043D\u0435\u0442"));
-        s.add(new Step("lens (" + mode + "): power is back, holes heal, 3.5 s", () -> true, none, 3500, none));
+        s.add(new Step("lens (" + mode + "): power is back, holes heal, 3.5 s", () -> true, none, 3500,
+                () -> expect("holding".equals(HoldField.debugState(machine())), "holding field did not heal 3.5 s after power returned (" + mode + "): " + HoldField.debugState(machine()))));
         s.add(new Step("lens (" + mode + "): ripples refract, 3 s", () -> true, () -> {
             FieldLens.debugMode = 0;
             MRConfig.PERFORMANCE.fieldRipple = true;
