@@ -607,26 +607,23 @@ final class FieldShell {
         return at;
     }
 
-    /**
-     * Раскладывает цвета вершин по граням (qcol) и строит кромку: грани ближе 1,9·√w к кромке режутся по самой
-     * кромке (sd = 0, снаружи резко) и по уровням LEVELS, в вершинах разреза свечение exp(−d²/w) из раскадровки — так
-     * профиль полосы получается почти как посчитанный для каждого пикселя, без текстуры и своего шейдера (с
-     * шейдерпаком текстурная кромка гасла: прогон 14). Возвращает число вершин в ePos/eCol.
-     */
-    int bands(float[] sd, int[] vcol, int[] vglow, int[] qcol, float[] ePos, int[] eCol, float w) {
-        return bands(pos, sd, vcol, vglow, qcol, ePos, eCol, w, 0, 0, 0, 1);
-    }
-
     /** Волновое число и скорость фазы бегущих полос деструктора (раскадровка: sin(d2·16 − time·14), time в секундах). */
     private static final float STRIPE_K = 16, STRIPE_W = 14, STRIPE_FAR = 2.2F;
     private final float[] lv = new float[40];
 
+    /** Сколько номеров вершин bands положил в keep (грани вне полосы кромки, по 4 на грань). */
+    int kept;
+
     /**
-     * То же с бегущими полосами деструктора (stripe > 0): полосы уже грани оболочки, поэтому грани перед фронтом
-     * режутся по уровням, которые едут вместе с полосами — через четверть периода (гребень, склон, впадина, склон).
-     * at — места вершин в этом кадре: сдвинутая возмущением модель (Look.disp) или pos.
+     * Строит кромку: грани ближе полосы к кромке режутся по самой кромке (sd = 0, снаружи резко) и по уровням LEVELS,
+     * в вершинах разреза свечение exp(−d²/w) из раскадровки — так профиль полосы получается почти как посчитанный для
+     * каждого пикселя, без текстуры и своего шейдера (с шейдерпаком текстурная кромка гасла: прогон 14). Остальные грани
+     * идут в keep номерами своих вершин (kept штук) — они рисуются по номерам с цветами вершин, разрезанные в keep не
+     * попадают. Бегущие полосы деструктора (stripe > 0) уже грани оболочки, поэтому грани перед фронтом режутся по
+     * уровням, которые едут вместе с полосами — через четверть периода (гребень, склон, впадина, склон).
+     * at3 — места вершин в этом кадре: сдвинутая возмущением модель (Look.disp) или pos. Возвращает число вершин в ePos/eCol.
      */
-    int bands(float[] at3, float[] sd, int[] vcol, int[] vglow, int[] qcol, float[] ePos, int[] eCol, float w, float stripe, float time, float band, int passes) {
+    int bands(float[] at3, float[] sd, int[] vcol, int[] vglow, int[] keep, float[] ePos, int[] eCol, float w, float stripe, float time, float band, int passes) {
         float sw = (float) Math.sqrt(w), ph = 0;
         int nl = 0;
         if (stripe > 0) {
@@ -649,7 +646,7 @@ final class FieldShell {
         }
         // граница полосы постоянна: раньше она ехала с фазой полос (2,10–2,20), и грани у края переключались туда-обратно
         float far = stripe > 0 ? STRIPE_FAR : lv[nl - 1];
-        int at = 0, cap = eCol.length - 4 * 6 * (nl + 1);
+        int at = 0, nk = 0, cap = eCol.length - 4 * 6 * (nl + 1);
         for (int q = 0; q < quads.length; q += 4) {
             float lo = 1e9F, hi = -1e9F;
             for (int j = 0; j < 4; j++) {
@@ -658,12 +655,13 @@ final class FieldShell {
                 hi = Math.max(hi, d);
             }
             if (lo >= far) {
-                for (int j = 0; j < 4; j++) {
-                    qcol[q + j] = vcol[quads[q + j]];
-                }
+                keep[nk] = quads[q];
+                keep[nk + 1] = quads[q + 1];
+                keep[nk + 2] = quads[q + 2];
+                keep[nk + 3] = quads[q + 3];
+                nk += 4;
                 continue;
             }
-            qcol[q] = qcol[q + 1] = qcol[q + 2] = qcol[q + 3] = 0;
             if (hi < 0 || at > cap) {
                 continue;
             }
@@ -701,6 +699,7 @@ final class FieldShell {
             }
             at = emit(cur, n, ePos, eCol, at, w, stripe, ph, band, passes, far);
         }
+        kept = nk;
         return at;
     }
 
