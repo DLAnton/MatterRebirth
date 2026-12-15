@@ -766,7 +766,7 @@ public final class TestRun {
             TileReplicator te = machine();
             int fn = Math.max(1, HoldField.dbgFrames);
             RenderDebug.always(te, String.format(Locale.ROOT, "mrtest destructor field: %.3f ms per frame (vertex colours, front and running stripes %.3f ms), worst %.2f ms "
-                            + "over %d frames, GPU %.3f ms per frame (%d samples), edge vertices per frame %d", HoldField.dbgSumNs / 1e6 / fn, HoldField.dbgShadeNs / 1e6 / fn,
+                            + "over %d frames, GPU %.3f ms per frame (%d samples, " + HoldField.dbgGpuSpread() + "), edge vertices per frame %d", HoldField.dbgSumNs / 1e6 / fn, HoldField.dbgShadeNs / 1e6 / fn,
                     HoldField.dbgWorstNs / 1e6, HoldField.dbgFrames, HoldField.dbgGpuNs / 1e6 / Math.max(1, HoldField.dbgGpuN), HoldField.dbgGpuN,
                     HoldField.dbgEdgeSum / Math.max(1, HoldField.dbgEdgeFrames)));
             HoldField.dbgGpuOn = false;
@@ -1241,7 +1241,7 @@ public final class TestRun {
             int n = Math.max(1, HoldField.dbgFrames);
             long dn = Math.max(1, CloneDissolve.dbgFrames - spanFrames);
             RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest field holding (%s): %.3f ms per frame (vertex colours %.3f ms), worst %.2f ms over %d frames, "
-                            + "%d vertices lit per frame, GPU %.3f ms per frame (%d samples); ripples %.3f ms per frame (%d hits, %d vertices in rings per frame); "
+                            + "%d vertices lit per frame, GPU %.3f ms per frame (%d samples, " + HoldField.dbgGpuSpread() + "); ripples %.3f ms per frame (%d hits, %d vertices in rings per frame); "
                             + "growth particles and voxels in the same frames %.3f ms per frame", mode,
                     HoldField.dbgSumNs / 1e6 / n, HoldField.dbgShadeNs / 1e6 / n, HoldField.dbgWorstNs / 1e6, HoldField.dbgFrames, HoldField.dbgSeenSum / n,
                     HoldField.dbgGpuNs / 1e6 / Math.max(1, HoldField.dbgGpuN), HoldField.dbgGpuN, HoldField.dbgRippleNs / 1e6 / n, HoldField.dbgHitSum / n,
@@ -1280,7 +1280,7 @@ public final class TestRun {
                     lensLine("collapsing", mode);
                     int n = Math.max(1, HoldField.dbgFrames);
                     RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest field collapsing (%s): %.3f ms per frame (vertex colours and edge %.3f ms), worst %.2f ms over %d frames, "
-                                    + "GPU %.3f ms per frame (%d samples), frames with the edge %d, edge vertices per such frame %d", mode, HoldField.dbgSumNs / 1e6 / n, HoldField.dbgShadeNs / 1e6 / n,
+                                    + "GPU %.3f ms per frame (%d samples, " + HoldField.dbgGpuSpread() + "), frames with the edge %d, edge vertices per such frame %d", mode, HoldField.dbgSumNs / 1e6 / n, HoldField.dbgShadeNs / 1e6 / n,
                             HoldField.dbgWorstNs / 1e6, HoldField.dbgFrames, HoldField.dbgGpuNs / 1e6 / Math.max(1, HoldField.dbgGpuN), HoldField.dbgGpuN, HoldField.dbgEdgeFrames, HoldField.dbgEdgeSum / Math.max(1, HoldField.dbgEdgeFrames)));
                     HoldField.dbgGpuOn = false;
                     expect(HoldField.debugState(machine()).startsWith("collaps"), "holding field is not collapsing 1.6 s after power off (" + mode + "): " + HoldField.debugState(machine()));

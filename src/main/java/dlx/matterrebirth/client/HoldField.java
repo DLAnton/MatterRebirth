@@ -544,6 +544,22 @@ final class HoldField {
      * отдельные медленные кадры, пока Java собирает новые пути кода (прогоны 36–37: шаги с шейдерпаком идут первыми,
      * худший кадр в них 5–10 мс при срединном 0,4–0,9); срединное от них не зависит.
      */
+    private static final int[] DBG_GPU = new int[4096];
+
+    /**
+     * Срединное и худшее время видеокарты на свечение поля с прошлого dbgReset: среднее один выпавший замер сдвигает
+     * вдвое (прогон 38: срыв с шейдерпаком 0,203 мс против 0,085 по 74 замерам).
+     */
+    static String dbgGpuSpread() {
+        int n = Math.min(dbgGpuN, DBG_GPU.length);
+        if (n == 0) {
+            return "no samples";
+        }
+        int[] a = java.util.Arrays.copyOf(DBG_GPU, n);
+        java.util.Arrays.sort(a);
+        return String.format(java.util.Locale.ROOT, "median %.3f, worst %.3f ms", a[n / 2] / 1e6, a[n - 1] / 1e6);
+    }
+
     static double dbgMedianMs(boolean shade) {
         int n = Math.min(dbgFrames, DBG_DT.length);
         if (n == 0) {
@@ -581,7 +597,11 @@ final class HoldField {
                 }
             }
             while (gpuTail < gpuHead && org.lwjgl.opengl.GL15.glGetQueryObjecti(gpuQ[gpuTail % gpuQ.length], org.lwjgl.opengl.GL15.GL_QUERY_RESULT_AVAILABLE) != 0) {
-                dbgGpuNs += org.lwjgl.opengl.GL33.glGetQueryObjectui64(gpuQ[gpuTail % gpuQ.length], org.lwjgl.opengl.GL15.GL_QUERY_RESULT);
+                long ns = org.lwjgl.opengl.GL33.glGetQueryObjectui64(gpuQ[gpuTail % gpuQ.length], org.lwjgl.opengl.GL15.GL_QUERY_RESULT);
+                if (dbgGpuN < DBG_GPU.length) {
+                    DBG_GPU[dbgGpuN] = (int) Math.min(ns, Integer.MAX_VALUE);
+                }
+                dbgGpuNs += ns;
                 dbgGpuN++;
                 gpuTail++;
             }
