@@ -134,7 +134,7 @@ public final class TestRun {
     /** Возврат взгляда прошлого шага ждёт, пока снимется его конечный снимок. */
     private static Runnable afterShot;
     /** /mrtest dissolve: режим, причина провала из проверки шага, замеры. */
-    private static boolean dissolve, wasDissolve, lensOnly, wasLens;
+    private static boolean dissolve, wasDissolve, lensOnly, wasLens, holoOnly;
     /** /mrtest dissolve (5н-1+): сколько сеток было готово к началу прогона; предел худшего кадра распада, нс. */
     private static int builtStart, stageMark;
     private static final long WORST_FRAME_NS = 8_000_000;
@@ -181,7 +181,7 @@ public final class TestRun {
 
         @Override
         public String getUsage(ICommandSender sender) {
-            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest lens | /mrtest stop";
+            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest lens | /mrtest holo | /mrtest stop";
         }
 
         @Override
@@ -209,7 +209,8 @@ public final class TestRun {
             int speed = 4;
             int a0 = 0;
             lensOnly = args.length > 0 && "lens".equals(args[0]);
-            dissolve = lensOnly || args.length > 0 && "dissolve".equals(args[0]);
+            holoOnly = args.length > 0 && "holo".equals(args[0]);
+            dissolve = lensOnly || holoOnly || args.length > 0 && "dissolve".equals(args[0]);
             if (dissolve) {
                 a0 = 1;
             }
@@ -305,14 +306,14 @@ public final class TestRun {
         MRConfig.DEBUG.debugReplicatorSpeed = runSpeed = speed;
         shotNo = 0;
         shotRun = new java.text.SimpleDateFormat("yyyy-MM-dd_HH.mm.ss").format(new java.util.Date());
-        steps = lensOnly ? planLens() : dissolve ? planDissolve() : plan();
+        steps = lensOnly ? planLens() : holoOnly ? planHolo() : dissolve ? planDissolve() : plan();
         index = 0;
         holding = false;
         waitStart = runStart = lastMove = System.currentTimeMillis();
         pausedAt = 0;
         shown = 0;
         lastPlace = -1;
-        RenderDebug.always(te, "mrtest" + (lensOnly ? " lens" : dissolve ? " dissolve" : "") + " started: speed x" + speed + ", " + steps.size() + " steps, machine "
+        RenderDebug.always(te, "mrtest" + (lensOnly ? " lens" : holoOnly ? " holo" : dissolve ? " dissolve" : "") + " started: speed x" + speed + ", " + steps.size() + " steps, machine "
                 + TestBench.note() + ", player at " + String.format(Locale.ROOT, "%.1f %.1f %.1f", homeX, homeY, homeZ) + ", config before: debugLog " + wasLog
                 + ", ledPrint " + wasLed + ", laserProjectors " + wasLasers + ", cloneShadows " + wasShadows
                 + ", detailDistance " + MRConfig.PERFORMANCE.detailDistance);
@@ -918,6 +919,93 @@ public final class TestRun {
                     RenderDebug.always(machine(), "mrtest field: shaders on after " + (System.currentTimeMillis() - waitStart) + " ms");
                     CloneDissolve.quiet(3000);
                 }, 2000, () -> expect(RenderReplicator.shaderPackInUse(), "shader pack is not in use after turning the shaders back on")));
+    }
+
+    /**
+     * 5н-10: вид поля «Голограмма» (контур и сетка) с тем же поведением, что у объёмного поля. Тот же ход состояний,
+     * что в lensSteps: формирование, удержание (замер), срыв, затягивание, отпускание, рост заново, корзина — деструктор.
+     */
+    private static List<Step> planHolo() {
+        List<Step> s = new ArrayList<>();
+        boolean pack = RenderReplicator.shaderPackInUse();
+        holoSteps(s, pack ? "shaders on" : "no shader pack", "");
+        if (pack) {
+            shaderSteps(s, false);
+            holoSteps(s, "shaders off", "_noshaders");
+            shaderSteps(s, true);
+        } else {
+            RenderDebug.always(machine(), "mrtest holo: no shader pack in use, one pass only");
+        }
+        return s;
+    }
+
+    private static void holoLine(String what, String mode) {
+        int n = Math.max(1, BirthEffects.dbgFrames);
+        RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest hologram %s (%s): %.3f ms per frame over %d frames, grid segments per frame %d, field state %s",
+                what, mode, BirthEffects.dbgNs / 1e6 / n, BirthEffects.dbgFrames, BirthEffects.dbgGridSegs / n, HoldField.debugState(machine())));
+        if (BirthEffects.dbgFrames == 0) {
+            expect(false, "the hologram was not drawn while " + what + " (" + mode + ")");
+        }
+    }
+
+    private static void holoMark() {
+        BirthEffects.dbgNs = 0;
+        BirthEffects.dbgFrames = BirthEffects.dbgGridSegs = 0;
+    }
+
+    private static void holoSteps(List<Step> s, String mode, String tag) {
+        Runnable none = () -> {
+        };
+        BooleanSupplier idle = () -> machine() != null && !machine().isDecaying() && !machine().getPattern().isEmpty();
+        s.add(new Step("hologram (" + mode + "): power on, muscles from 40%, the field forms, 4.5 s", idle, () -> {
+            MRConfig.PERFORMANCE.hologram = true;
+            MRConfig.PERFORMANCE.fieldVolume = false;
+            MRConfig.PERFORMANCE.fieldRipple = false;
+            server("poweron");
+            server("grow4");
+            HoldField.debugForm(machine());
+            holoMark();
+        }, 4500, () -> {
+            holoLine("forming", mode);
+            expect("holding".equals(HoldField.debugState(machine())), "hologram view: the field is not holding 4.5 s after power on (" + mode + "): " + HoldField.debugState(machine()));
+        }).shots("holo_form" + tag, 0.093F, 0.173F, 0.253F, 0.333F, 0.413F).look("\u0432\u0438\u0434 \u00AB\u0413\u043E\u043B\u043E\u0433\u0440\u0430\u043C\u043C\u0430\u00BB: \u043A\u043E\u043D\u0442\u0443\u0440 \u0444\u043E\u0440\u043C\u0438\u0440\u0443\u0435\u0442\u0441\u044F \u043E\u0442 \u0438\u0437\u043B\u0443\u0447\u0430\u0442\u0435\u043B\u0435\u0439 \u043A \u043F\u043E\u044F\u0441\u0443, \u0441\u0435\u0442\u043A\u0430 \u0441\u0432\u0435\u0442\u0438\u0442\u0441\u044F \u0442\u043E\u043B\u044C\u043A\u043E \u043D\u0430 \u043A\u0440\u043E\u043C\u043A\u0435"));
+        s.add(new Step("hologram (" + mode + "): holding while the muscles are printed, measuring 3 s", () -> true, TestRun::holoMark, 3000,
+                () -> holoLine("holding", mode)).shots("holo_hold" + tag, 0.5F).look("\u0433\u043E\u043B\u043E\u0433\u0440\u0430\u043C\u043C\u0430 \u0434\u0435\u0440\u0436\u0438\u0442: \u0441\u0435\u0442\u043A\u0430 \u0442\u043E\u043B\u044C\u043A\u043E \u043F\u043E\u043B\u043E\u0441\u043E\u0439 \u0443 \u0444\u0440\u043E\u043D\u0442\u0430 \u043F\u0435\u0447\u0430\u0442\u0438, \u0444\u043E\u043D\u043E\u043C \u043A\u043E\u043D\u0442\u0443\u0440"));
+        s.add(new Step("hologram (" + mode + "): power off, the field collapses, 1.6 s", () -> true, () -> {
+            holoMark();
+            server("poweroff");
+        }, 1600, () -> {
+            holoLine("collapsing", mode);
+            expect(HoldField.debugState(machine()).startsWith("collaps"), "hologram view: the field is not collapsing 1.6 s after power off (" + mode + "): " + HoldField.debugState(machine()));
+        }).shots("holo_collapse" + tag, 0.15F, 0.35F, 0.55F, 0.75F, 0.95F).look("\u0433\u043E\u043B\u043E\u0433\u0440\u0430\u043C\u043C\u0430: \u0441\u0440\u044B\u0432 \u0440\u0432\u0430\u043D\u044B\u043C \u0444\u0440\u043E\u043D\u0442\u043E\u043C \u043E\u0442 \u043F\u043E\u044F\u0441\u0430, \u043C\u0435\u0440\u0446\u0430\u043D\u0438\u0435 \u043A\u043E\u043D\u0442\u0443\u0440\u0430"));
+        s.add(new Step("hologram (" + mode + "): power back in the middle of the collapse, holes heal, 5 s", () -> true, () -> {
+            holoMark();
+            server("poweron");
+        }, 5000, () -> {
+            holoLine("healing", mode);
+            expect("holding".equals(HoldField.debugState(machine())), "hologram view: the field did not heal 5 s after power returned (" + mode + "): " + HoldField.debugState(machine()));
+        }).shots("holo_heal" + tag, 0.056F, 0.14F, 0.245F));
+        s.add(new Step("hologram (" + mode + "): clone ready, the field lets it go, 1.8 s", () -> true, () -> {
+            holoMark();
+            server("ready");
+        }, 1800, () -> {
+            holoLine("releasing", mode);
+            expect("releasing".equals(HoldField.debugState(machine())), "hologram view: the field is not releasing the ready clone (" + mode + "): " + HoldField.debugState(machine()));
+        }).shots("holo_release" + tag, 0.3F, 0.55F, 0.8F).look("\u0433\u043E\u043B\u043E\u0433\u0440\u0430\u043C\u043C\u0430 \u043E\u0442\u043F\u0443\u0441\u043A\u0430\u0435\u0442 \u0433\u043E\u0442\u043E\u0432\u043E\u0433\u043E \u043A\u043B\u043E\u043D\u0430"));
+        s.add(new Step("hologram (" + mode + "): released, 1.5 s", () -> true, none, 1500,
+                () -> expect("off".equals(HoldField.debugState(machine())), "hologram view: the field is still there 3.3 s after the clone became ready (" + mode + "): " + HoldField.debugState(machine()))));
+        s.add(new Step("hologram (" + mode + "): muscles from 40% again, growing 2.5 s", idle, () -> {
+            server("poweron");
+            server("grow4");
+        }, 2500, none));
+        s.add(new Step("hologram (" + mode + "): trash in the middle of growth, the destructor waves, 4 s", () -> true, () -> {
+            holoMark();
+            server("trash");
+        }, 4000, () -> holoLine("destructor", mode)).shots("holo_destructor" + tag, 0.15F, 0.3F, 0.57F, 0.85F).look("\u0433\u043E\u043B\u043E\u0433\u0440\u0430\u043C\u043C\u0430: \u0432\u043E\u043B\u043D\u044B \u0434\u0435\u0441\u0442\u0440\u0443\u043A\u0442\u043E\u0440\u0430 \u0438\u0434\u0443\u0442 \u043E\u0442 \u0438\u0437\u043B\u0443\u0447\u0430\u0442\u0435\u043B\u0435\u0439, \u043F\u0435\u0440\u0435\u0434 \u0444\u0440\u043E\u043D\u0442\u043E\u043C \u0431\u0435\u0433\u0443\u0442 \u043F\u043E\u043B\u043E\u0441\u044B \u0441\u0435\u0442\u043A\u0438"));
+        s.add(new Step("hologram (" + mode + "): the body is gone", () -> machine() != null && !machine().isDecaying(), none, 1000, () -> {
+            MRConfig.PERFORMANCE.fieldVolume = true;
+            server("pattern");
+        }));
     }
 
     /**

@@ -114,22 +114,26 @@ final class HoldField {
     }
 
     static final float FORM_T = 1.6F, COLLAPSE_T = 2.2F, RELEASE_T = 2.4F, CQ_T = COLLAPSE_T - 0.15F;
-    private static final int OFF = 0, FORM = 1, ON = 2, COLLAPSE = 3, HEAL = 4, RELEASE = 5, UNREL = 6;
+    static final int OFF = 0, FORM = 1, ON = 2, COLLAPSE = 3, HEAL = 4, RELEASE = 5, UNREL = 6;
     private static final String[] NAMES = {"off", "forming", "holding", "collapsing", "healing", "releasing", "gathering back"};
     /** На паузе (кольца белые) поле бледнее, как была голограмма. */
     private static final float IDLE_DIM = 0.6F;
     private static final int GROW_RGB = 0x5FD8DC;
 
     /** Поле одной машины: состояние, начало (секунды мира), покрытие на момент перехода. */
-    private static final class Field {
+    static final class Field {
         int st = OFF;
         double t0;
         float fq = 1, cq0, rq0;
         boolean fresh = true, seen;
         /** 5н-9: поле-деструктор идёт волнами от излучателей; band — поля удержания не было, видна только полоса перед фронтом. */
         boolean destroy, band, alt;
-        /** Срыв деструктора без питания: докуда дошли волны (путь волны) и шли ли они полосой; lastDiss — фронт прошлого кадра. */
-        float cut = -1, lastDiss;
+        /**
+         * Деструктор: lastPr — докуда дошли волны в этом кадре (доля пути от излучателей к поясу, 0..1). Срыв деструктора
+         * без питания: cut — докуда они дошли (та же доля; −1 — не деструктор) и шли ли они полосой (cutBand). Доли, а не
+         * пиксели оболочки: состояние одно на оба вида поля («Объёмное» и «Голограмма»).
+         */
+        float cut = -1, lastPr;
         boolean cutBand;
         /** Рябь: удары лучей и частиц по полю (FieldShell.HIT чисел на удар), время прошлого удара лучей. */
         final float[] hits = new float[MAX_HITS * FieldShell.HIT];
@@ -236,6 +240,12 @@ final class HoldField {
 
     private static float cqOf(float a) {
         return sat((a - 0.15F) / CQ_T);
+    }
+
+    /** Покрытие поля f через a секунд после начала его состояния: {формирование, срыв, отпускание} — общий массив, читать сразу. */
+    static float[] snapOf(Field f, float a) {
+        snap(f, a);
+        return Z;
     }
 
     private static void snap(Field f, float a) {
@@ -653,13 +663,11 @@ final class HoldField {
     private static final FieldShell.Look LOOK = new FieldShell.Look();
 
     /**
-     * Поле машины в этом кадре. Вызывает отрисовщик машины после клона и пыли, в координатах модели (1/16 блока), без
-     * текстуры и освещения, свет 240, отбор граней выключен; в проход теней не вызывается. far — дальше «Дальности
-     * подробной отрисовки»: состояние идёт, поле не рисуется.
+     * Состояние поля машины на этот кадр (формирование, удержание, срыв, затягивание, отпускание, деструктор) и цвет
+     * поля по кольцам. Одно на оба вида поля: «Объёмное» (render) и «Голограмма» (BirthEffects.hologram) — вид меняет
+     * только то, чем поле нарисовано. now — секунды мира. Поля не видно — st == OFF.
      */
-    static void render(TileReplicator te, float partialTicks, BlockReplicator.Light light, int ringRgb, boolean far) {
-        long t0 = System.nanoTime();
-        double now = (te.getWorld().getTotalWorldTime() + (double) partialTicks) / 20;
+    static Field advance(TileReplicator te, float partialTicks, BlockReplicator.Light light, int ringRgb, boolean far, double now) {
         Field f = FIELDS.get(te);
         int want = want(te, light);
         if (f == null) {
@@ -684,6 +692,8 @@ final class HoldField {
                 f.t0 = now;
                 f.hitN = 0;
             }
+            // волны от излучателей к поясу: доля разобранного тела
+            f.lastPr = 1 - Math.max(0, Math.min(1, te.getDecayLeft(partialTicks) / Math.max(1e-6F, te.getDecayFrom())));
         } else {
             if (f.destroy) { // деструктор погас (нет энергии) или тело разобрано
                 f.destroy = false;
@@ -692,7 +702,7 @@ final class HoldField {
                     f.st = COLLAPSE;
                     f.fq = 1;
                     f.fresh = true;
-                    f.cut = f.lastDiss;
+                    f.cut = f.lastPr;
                     f.cutBand = f.band;
                 } else {
                     f.st = OFF;
@@ -714,6 +724,19 @@ final class HoldField {
             RenderDebug.state(te, "holding field", (f.destroy ? f.band ? "destructor waves (band)" : "destructor waves" : NAMES[f.st]) + (shown && far ? " (not drawn beyond detail distance)" : "")
                     + (shown && light != BlockReplicator.Light.OFF ? ", color " + light.getName() : ""));
         }
+        return f;
+    }
+
+    /**
+     * Поле машины в этом кадре. Вызывает отрисовщик машины после клона и пыли, в координатах модели (1/16 блока), без
+     * текстуры и освещения, свет 240, отбор граней выключен; в проход теней не вызывается. far — дальше «Дальности
+     * подробной отрисовки»: состояние идёт, поле не рисуется.
+     */
+    static void render(TileReplicator te, float partialTicks, BlockReplicator.Light light, int ringRgb, boolean far) {
+        long t0 = System.nanoTime();
+        double now = (te.getWorld().getTotalWorldTime() + (double) partialTicks) / 20;
+        Field f = advance(te, partialTicks, light, ringRgb, far, now);
+        boolean shown = f.st != OFF;
         if (!shown || far) {
             return;
         }
@@ -744,8 +767,8 @@ final class HoldField {
         float op = 1, trem = 0;
         if (f.destroy) {
             // волны от излучателей к поясу (раскадровка: d2 = pr · EMAX · 1,04; вспышка, когда сошлись на поясе)
-            float pr = 1 - Math.max(0, Math.min(1, te.getDecayLeft(partialTicks) / Math.max(1e-6F, te.getDecayFrom())));
-            k.diss = f.lastDiss = pr * s.emMax * 1.04F;
+            float pr = f.lastPr;
+            k.diss = pr * s.emMax * 1.04F;
             k.waveMode = true;
             k.soft = 0.36F;
             k.band = f.band ? 2.5F : 0;
@@ -758,7 +781,7 @@ final class HoldField {
             op = 1 + 0.8F * (float) Math.exp(-Math.pow((q - 0.15F) / 0.2F, 2));
         } else if (f.st == COLLAPSE || f.st == HEAL) {
             if (f.cut >= 0) {
-                k.cut = f.cut;
+                k.cut = f.cut * s.emMax * 1.04F;
                 k.fglow = 1 - cq;
                 k.band = f.cutBand ? 2.5F : 0;
             } else if (fq < 1) {

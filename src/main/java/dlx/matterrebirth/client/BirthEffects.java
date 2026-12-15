@@ -53,37 +53,288 @@ final class BirthEffects {
      */
     private static final float HOLO_W = 0.07F;
 
+    // --- вид «Голограмма» с поведением поля (5н-10) ---
+
     /**
-     * Контур тела — рёбра шести коробок скина (голова, туловище, руки, ноги; у тонкого скина руки 3 пикселя) там же,
-     * где клон: центр площадки, ступни с покачиванием, лицом к лицу машины. Цвет — цвет колец (5л, идея Антона 30.11:
-     * голограмма показывает состояние репликации), сменяется плавно за ~0,5 с; без питания (OFF) цвет не меняется, пока
-     * голограмма тает.
+     * Сетка у кромки поля ярче контура во столько раз (раскадровка drawHoloThrough: контур ×0,32, сетка у кромки ×0,42);
+     * сетка у фронта печати — прежняя (GRID_GAIN).
+     */
+    private static final float GRID_EDGE = 0.42F / 0.32F;
+    /** Шаг точек контура вдоль ребра, пиксели клона: кромки формирования и срыва идут по контуру, а не по углам. */
+    private static final float CONTOUR_STEP = 0.5F;
+
+    /**
+     * Контур одной модели (обычной, тонкой): точки вдоль рёбер шести коробок через CONTOUR_STEP (p — x, y, z), на каждый
+     * кусок ребра две скрещённые полоски (pos — их вершины, ref — номер точки каждой вершины); col — цвета этого кадра.
+     */
+    private static final class Contour {
+        float[] p;
+        int[] ref, ci;
+        java.nio.ByteBuffer pos, col;
+        java.nio.IntBuffer colI;
+        int verts;
+    }
+
+    private static final Contour[] CONTOUR = new Contour[4];
+    /** [slim] концы отрезков сетки в позе погибшего (по 6 чисел на отрезок). */
+    private static final float[][] GRID_DEAD = new float[2][];
+
+    /**
+     * Точка части part в позе погибшего (он обмяк): матрица части CloneDissolve.slumpMatrix по столбцам, фигура сдвинута
+     * назад на DEAD_SHIFT — как у оболочки объёмного поля (FieldShell.build). dir — повернуть направление, без сдвига.
+     */
+    private static void posed(int part, float x, float y, float z, boolean dir, float[] out, int o) {
+        float[] a = CloneDissolve.slumpMatrix(part);
+        out[o] = a[0] * x + a[4] * y + a[8] * z + (dir ? 0 : a[12]);
+        out[o + 1] = a[1] * x + a[5] * y + a[9] * z + (dir ? 0 : a[13]);
+        out[o + 2] = a[2] * x + a[6] * y + a[10] * z + (dir ? 0 : a[14] - CloneRenderer.DEAD_SHIFT);
+    }
+
+    private static float[] gridDead(boolean slim) {
+        float[] d = GRID_DEAD[slim ? 1 : 0];
+        if (d == null) {
+            float[] g = CloneRenderer.holoGrid(slim);
+            d = new float[g.length / 7 * 6];
+            for (int i = 0, o = 0; i < g.length; i += 7, o += 6) {
+                int part = (int) g[i + 6] >> 2;
+                posed(part, g[i], g[i + 1], g[i + 2], false, d, o);
+                posed(part, g[i + 3], g[i + 4], g[i + 5], false, d, o + 3);
+            }
+            GRID_DEAD[slim ? 1 : 0] = d;
+        }
+        return d;
+    }
+
+    /** Контур модели: обычной или тонкой, стоящей или в позе погибшего (dead). Только в потоке отрисовки. */
+    private static Contour contour(boolean slim, boolean dead) {
+        int variant = (slim ? 1 : 0) + (dead ? 2 : 0);
+        Contour m = CONTOUR[variant];
+        if (m != null) {
+            return m;
+        }
+        java.util.ArrayList<float[]> pts = new java.util.ArrayList<>();
+        java.util.ArrayList<float[]> quads = new java.util.ArrayList<>(); // x, y, z, номер точки
+        float h = HOLO_W / 2;
+        float[][] boxes = slim ? CloneRenderer.MUSCLE_BOXES_SLIM : CloneRenderer.MUSCLE_BOXES;
+        for (int part = 0; part < boxes.length; part++) {
+            float[] b = boxes[part];
+            float[] lo = {b[0] - HOLO_PAD, b[1] - HOLO_PAD, b[2] - HOLO_PAD}, hi = {b[3] + HOLO_PAD, b[4] + HOLO_PAD, b[5] + HOLO_PAD};
+            for (int axis = 0; axis < 3; axis++) {
+                int pa = axis == 0 ? 1 : 0, qa = axis == 2 ? 1 : 2; // две другие оси по порядку x, y, z
+                for (int c = 0; c < 4; c++) {
+                    float pv = (c & 1) == 0 ? lo[pa] : hi[pa], qv = (c & 2) == 0 ? lo[qa] : hi[qa];
+                    int n = Math.max(1, (int) Math.ceil((hi[axis] - lo[axis]) / CONTOUR_STEP)), first = pts.size();
+                    for (int j = 0; j <= n; j++) {
+                        float[] pt = new float[4];
+                        pt[3] = part;
+                        pt[axis] = lo[axis] + (hi[axis] - lo[axis]) * j / n;
+                        pt[pa] = pv;
+                        pt[qa] = qv;
+                        pts.add(pt);
+                    }
+                    for (int j = 0; j < n; j++) {
+                        for (int k = 0; k < 2; k++) { // две скрещённые полоски вдоль ребра (линии GL с шейдерами ненадёжны)
+                            float dp = k == 0 ? h : 0, dq = k == 0 ? 0 : h;
+                            for (int e = 0; e < 4; e++) { // начало −, конец −, конец +, начало +
+                                int at = first + j + (e == 1 || e == 2 ? 1 : 0);
+                                float sg = e < 2 ? -1 : 1;
+                                float[] v = pts.get(at).clone(), o = new float[4];
+                                v[pa] += sg * dp;
+                                v[qa] += sg * dq;
+                                if (dead) {
+                                    posed(part, v[0], v[1], v[2], false, o, 0);
+                                } else {
+                                    System.arraycopy(v, 0, o, 0, 3);
+                                }
+                                o[3] = at;
+                                quads.add(o);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        m = new Contour();
+        m.p = new float[pts.size() * 3];
+        for (int i = 0; i < pts.size(); i++) {
+            float[] pt = pts.get(i);
+            if (dead) {
+                posed((int) pt[3], pt[0], pt[1], pt[2], false, m.p, i * 3);
+            } else {
+                System.arraycopy(pt, 0, m.p, i * 3, 3);
+            }
+        }
+        m.verts = quads.size();
+        m.ref = new int[m.verts];
+        m.ci = new int[m.verts];
+        m.pos = org.lwjgl.BufferUtils.createByteBuffer(m.verts * 12);
+        java.nio.FloatBuffer pf = m.pos.asFloatBuffer();
+        for (int i = 0; i < m.verts; i++) {
+            float[] o = quads.get(i);
+            pf.put(o, 0, 3);
+            m.ref[i] = (int) o[3];
+        }
+        m.col = org.lwjgl.BufferUtils.createByteBuffer(m.verts * 4);
+        m.colI = m.col.asIntBuffer();
+        return CONTOUR[variant] = m;
+    }
+
+    /** Яркость точек контура этого кадра (поток отрисовки). */
+    private static float[] contourW = new float[0];
+    /**
+     * Поле этого кадра для vis (раскадровка drawHoloThrough): hMode — 0 держит, 1 формирование, 3 отпускание, 4 срыв и
+     * затягивание, 5 волны деструктора; hQ — докуда дошла кромка; hBand — яркость кромки; hBase — мерцание срыва; hFqm —
+     * докуда поле успело сформироваться; hOm — пройденное волнами деструктора (остаётся открытым); hBo — поля вокруг тела
+     * нет, видна только волна; hT — секунды; hPhase — фаза переливов контура.
+     */
+    private static int hMode;
+    private static float hQ, hBand, hBase, hFqm, hOm, hT, hPhase;
+    private static boolean hBo;
+    static long dbgNs;
+    static int dbgFrames, dbgGridSegs;
+
+    private static float sat(float v) {
+        return v < 0 ? 0 : v > 1 ? 1 : v;
+    }
+
+    private static float smooth(float v) {
+        v = sat(v);
+        return v * v * (3 - 2 * v);
+    }
+
+    /** exp(−v²); дальше трёх ширин — ноль. */
+    private static float bell(float v) {
+        return v > 3 || v < -3 ? 0 : (float) Math.exp(-v * v);
+    }
+
+    /**
+     * Яркость поля в точке (x, yl, z — пиксели клона, yl от ступней): доля от излучателей к поясу ue (0 у макушки и
+     * ступней, 1 на поясе) против кромки состояния. Контур (grid = false): поле ×мерцание ×перелив по номеру точки v +
+     * свечение кромки. Сетка (grid = true): только свечение кромки и бегущие полосы перед фронтом деструктора.
+     */
+    private static float vis(float x, float yl, float z, boolean grid, int v) {
+        float ue = Math.min(sat(yl / 16), sat((32 - yl) / 16)), k = 1, e = 0;
+        if (hMode == 1) { // формирование: от излучателей к поясу
+            k = smooth((hQ - ue) / 0.06F + 0.5F);
+            e = bell((ue - hQ) / 0.07F);
+        } else if (hMode == 3) { // отпускание: от излучателей
+            k = smooth((ue - hQ) / 0.08F + 0.5F);
+        } else if (hMode == 4 && hQ > 0) { // срыв рваным фронтом: от пояса, у излучателей позже
+            float lo = 0.7F * (1 - ue) - hQ; // порог рваного фронта минус кромка лежит в [lo, lo + 0,3]
+            if (lo + 0.3F < -0.2F) {
+                k = 0;
+            } else if (lo <= 0.2F) {
+                float d = lo + 0.25F * FieldShell.noise(x * 0.3F + 3, yl * 0.3F, z * 0.3F + 7) + 0.05F * FieldShell.noise(x * 1.5F, yl * 1.5F, z * 1.5F);
+                k = smooth(d / 0.05F + 0.5F);
+                e = bell(d / 0.06F);
+            }
+        } else if (hMode == 5) { // волны деструктора: от излучателей к поясу, перед фронтом бегут полосы
+            float d = ue - hQ;
+            k = smooth(d / 0.06F + 0.5F);
+            e = bell(d / 0.07F);
+            if (d > 0 && !grid) {
+                float ex = (float) Math.exp(-d / 0.25F), sw = 0.5F + 0.5F * MathHelper.sin(d * 60 - hT * 14);
+                k *= 0.55F + 0.45F * sw * sw * ex + 0.45F * (1 - ex);
+            }
+        }
+        float ff = hFqm < 1 ? smooth((hFqm - ue) / 0.06F + 0.5F) : 1, fo = hOm > 0 ? smooth((ue - hOm) / 0.06F + 0.5F) : 1;
+        if (grid) {
+            float g = e * hBand * ff * fo;
+            if (hMode == 5 && ue > hQ) {
+                float sw = 0.5F + 0.5F * MathHelper.sin((ue - hQ) * 60 - hT * 14);
+                g += 1.2F * sw * sw * (float) Math.exp(-(ue - hQ) / 0.12F);
+            }
+            return g;
+        }
+        k *= ff * fo;
+        if (hBo) {
+            float r = ue - (hMode == 5 ? hQ : hOm);
+            if (r > 0) {
+                k *= (float) Math.exp(-r / 0.12F);
+            }
+        }
+        return k * hBase * (1 + 0.25F * MathHelper.sin(v * 0.37F + hPhase)) + e * hBand;
+    }
+
+    /**
+     * Вид поля «Голограмма»: контур тела — рёбра шести коробок скина (голова, туловище, руки, ноги; у тонкого скина
+     * руки 3 пикселя) там же, где клон, и сетка на их гранях. Поле ведёт себя так же, как объёмное (состояние одно —
+     * HoldField.advance): контур формируется от излучателей к поясу, срывается рваным фронтом от пояса, затягивается,
+     * отпускает готового клона, волны деструктора идут от излучателей. Сетка НЕ горит фоном по телу (Антон 08.12): она
+     * видна полосой у фронта печати (5м) и на кромке формирования, срыва и волн деструктора. Цвет — цвет колец (5л).
+     * far — дальше «Дальности подробной отрисовки»: контур без сетки.
      */
     static void hologram(TileReplicator te, float partialTicks, BlockReplicator.Light light, int ringRgb, boolean far) {
-        float vis = te.getHologram(partialTicks);
-        boolean shown = vis > 0.004F;
-        if (light != BlockReplicator.Light.OFF) {
-            // пока голограммы не видно, цвет сразу нужный: появляется уже в цвете колец
-            te.holoColor(ringRgb, light == BlockReplicator.Light.IDLE ? IDLE_DIM : 1, !shown);
-        } else if (!te.holoColorSet()) {
-            te.holoColor(GROW_RGB, 1, true);
-        }
+        long t0 = System.nanoTime();
+        double now = (te.getWorld().getTotalWorldTime() + (double) partialTicks) / 20;
+        HoldField.Field f = HoldField.advance(te, partialTicks, light, ringRgb, false, now);
+        boolean shown = f.st != HoldField.OFF;
         if (RenderDebug.on()) {
-            RenderDebug.state(te, "hologram", shown ? "visible at stage " + te.getStage() : "hidden");
-            if (shown && light != BlockReplicator.Light.OFF) {
-                RenderDebug.state(te, "hologram color", light.getName());
-            }
             RenderDebug.state(te, "hologram grid", !shown ? "off" : far ? "off (beyond detail distance)"
-                    : CloneRenderer.holoKeys(te) == null ? "waits for print tree" : "on, stage " + te.getStage());
+                    : CloneRenderer.holoKeys(te) == null ? "at the field edge only (no print tree for this stage)" : "on, stage " + te.getStage());
         }
         if (!shown) {
             return;
+        }
+        float age = (float) (now - f.t0);
+        float[] z = HoldField.snapOf(f, age);
+        float fq = z[0], cq = z[1], rq = z[2];
+        hMode = 0;
+        hQ = 1;
+        hBand = 0;
+        hBase = 1;
+        hFqm = 1;
+        hOm = 0;
+        hBo = false;
+        hT = (float) (now % 3600);
+        hPhase = (float) (now * 8 % (Math.PI * 2)); // раскадровка: wt·0,4 при 20 тиках в секунду
+        if (f.destroy) {
+            hMode = 5;
+            hQ = f.lastPr;
+            hBand = 2.4F;
+            hBo = f.band;
+        } else if (f.st == HoldField.FORM) {
+            hMode = 1;
+            hQ = fq;
+            hBand = 1.6F;
+        } else if (f.st == HoldField.COLLAPSE || f.st == HoldField.HEAL) {
+            hMode = 4;
+            hQ = cq;
+            hFqm = fq;
+            hBand = 2.2F;
+            if (f.st == HoldField.COLLAPSE && f.fresh && age < 0.6F) {
+                hBase = 0.55F + 0.45F * MathHelper.sin(hT * 47) * MathHelper.sin(hT * 13.3F + 1);
+            }
+            if (f.cut >= 0) { // срыв деструктора без питания: пройденное волнами остаётся открытым
+                hOm = f.cut;
+                hBo = f.cutBand;
+            }
+        } else if (f.st == HoldField.RELEASE || f.st == HoldField.UNREL) {
+            hMode = 3;
+            hQ = rq;
+            hBand = 0.6F;
         }
         float[] c = te.getHoloColor();
         cr = c[0];
         cg = c[1];
         cb = c[2];
-        float a = HOLO_ALPHA * vis * c[3];
+        float a = HOLO_ALPHA * c[3];
+        boolean slim = CloneRenderer.slim(te), dead = te.isDecaying() && te.isDead(); // погибший обмяк: контур по его позе, как оболочка объёмного поля
+        Contour m = contour(slim, dead);
+        int np = m.p.length / 3, rgb = (int) (sat(cb) * 255) << 16 | (int) (sat(cg) * 255) << 8 | (int) (sat(cr) * 255);
+        if (contourW.length < np) {
+            contourW = new float[np];
+        }
+        float[] p = m.p, w = contourW;
+        for (int i = 0; i < np; i++) {
+            w[i] = sat(vis(p[i * 3], p[i * 3 + 1], p[i * 3 + 2], false, i) * a);
+        }
+        int[] ci = m.ci, ref = m.ref;
+        for (int i = 0; i < ci.length; i++) {
+            ci[i] = (int) (w[ref[i]] * 255) << 24 | rgb;
+        }
+        m.colI.clear();
+        m.colI.put(ci);
         GlStateManager.pushMatrix();
         GlStateManager.translate(CloneRenderer.CENTER_X, CloneRenderer.feetPx(te, partialTicks), CloneRenderer.CENTER_Z);
         GlStateManager.rotate(180, 0, 1, 0);
@@ -92,104 +343,113 @@ final class BirthEffects {
         GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
         GlStateManager.depthMask(false);
         GlStateManager.disableAlpha();
-        Tessellator tess = Tessellator.getInstance();
-        BufferBuilder buf = tess.getBuffer();
-        buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
-        for (float[] b : CloneRenderer.slim(te) ? CloneRenderer.MUSCLE_BOXES_SLIM : CloneRenderer.MUSCLE_BOXES) {
-            float x0 = b[0] - HOLO_PAD, y0 = b[1] - HOLO_PAD, z0 = b[2] - HOLO_PAD;
-            float x1 = b[3] + HOLO_PAD, y1 = b[4] + HOLO_PAD, z1 = b[5] + HOLO_PAD;
-            for (float y : new float[]{y0, y1}) {
-                for (float z : new float[]{z0, z1}) {
-                    edge(buf, 0, x0, x1, y, z, a);
-                }
-            }
-            for (float x : new float[]{x0, x1}) {
-                for (float z : new float[]{z0, z1}) {
-                    edge(buf, 1, y0, y1, x, z, a);
-                }
-                for (float y : new float[]{y0, y1}) {
-                    edge(buf, 2, z0, z1, x, y, a);
-                }
-            }
-        }
+        // контур — массивами вершин из памяти, как свечение объёмного поля (HoldField): места постоянные, цвета этого кадра
+        net.minecraft.client.renderer.OpenGlHelper.glBindBuffer(net.minecraft.client.renderer.OpenGlHelper.GL_ARRAY_BUFFER, 0);
+        m.pos.position(0);
+        m.col.position(0);
+        GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 12, m.pos);
+        GlStateManager.glEnableClientState(GL11.GL_VERTEX_ARRAY);
+        GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 4, m.col);
+        GlStateManager.glEnableClientState(GL11.GL_COLOR_ARRAY);
+        GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.verts);
+        GlStateManager.glDisableClientState(GL11.GL_COLOR_ARRAY);
+        GlStateManager.glDisableClientState(GL11.GL_VERTEX_ARRAY);
+        GlStateManager.resetColor();
         if (!far) {
-            grid(buf, te, partialTicks, a);
+            grid(te, partialTicks, a, slim, dead);
         }
-        tess.draw();
+        GlStateManager.color(1, 1, 1, 1);
         GlStateManager.enableAlpha();
         GlStateManager.depthMask(true);
         GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
         GlStateManager.disableBlend();
         GlStateManager.popMatrix();
+        dbgNs += System.nanoTime() - t0;
+        dbgFrames++;
     }
 
     /**
-     * Сетчатая волна: отрезки сетки, у которых хоть один конец в полосе фронта (ключи концов — по дереву печати, как у
-     * вокселей), яркость концов своя — полоса плавно идёт вдоль отрезка. a — яркость контура.
+     * Сетка: отрезки, у которых хоть один конец светится, яркость концов своя — полоса плавно идёт вдоль отрезка.
+     * Светится (1) полоса за фронтом печати — ключи концов по дереву печати, как у вокселей (5м), и (2) кромка поля —
+     * формирование, срыв, волны деструктора (vis). a — яркость контура.
      */
-    private static void grid(BufferBuilder buf, TileReplicator te, float partialTicks, float a) {
+    private static void grid(TileReplicator te, float partialTicks, float a, boolean slim, boolean dead) {
         byte[] keys = CloneRenderer.holoKeys(te);
         int top = CloneRenderer.holoTop(te, partialTicks);
-        if (keys == null || top < 0) {
+        boolean print = keys != null && top >= 0 && !te.isDestroying() && !dead, edge = hMode == 1 || hMode == 4 && hQ > 0 || hMode == 5;
+        if (!print && !edge) {
             return;
         }
-        float[] g = CloneRenderer.holoGrid(CloneRenderer.slim(te));
-        if (gridAlpha.length < keys.length) {
-            gridAlpha = new float[keys.length];
+        float[] g = CloneRenderer.holoGrid(slim), gd = dead ? gridDead(slim) : null;
+        int nv = g.length / 7 * 2;
+        if (gridAlpha.length < nv) {
+            gridAlpha = new float[nv];
         }
-        float phase = (te.getWorld().getTotalWorldTime() % 960 + partialTicks) / GRID_RIPPLE_TICKS, peak = a * GRID_GAIN;
-        for (int v = 0; v < keys.length; v++) {
-            int k = keys[v] & 255;
-            float d = top - k, env;
-            if (k >= 255 || d < -GRID_LEAD || d >= GRID_BAND) {
-                env = 0;
-            } else if (d < 0) {
-                env = 1 + d / GRID_LEAD;
-            } else {
-                env = 1 - d / GRID_BAND;
-                env *= env;
+        if (print && keys.length < nv) {
+            print = false;
+        }
+        float phase = (te.getWorld().getTotalWorldTime() % 960 + partialTicks) / GRID_RIPPLE_TICKS, peak = a * GRID_GAIN, ea = a * GRID_EDGE;
+        for (int v = 0; v < nv; v++) {
+            float al = 0;
+            if (print) {
+                int k = keys[v] & 255;
+                float d = top - k;
+                if (k < 255 && d >= -GRID_LEAD && d < GRID_BAND) {
+                    float env = d < 0 ? 1 + d / GRID_LEAD : (1 - d / GRID_BAND) * (1 - d / GRID_BAND);
+                    al = peak * env * (0.55F + 0.45F * MathHelper.cos((d / GRID_RIPPLE + phase) * 6.2831855F));
+                }
             }
-            gridAlpha[v] = env <= 0 ? 0 : peak * env * (0.55F + 0.45F * MathHelper.cos((d / GRID_RIPPLE + phase) * 6.2831855F));
+            if (edge) {
+                if (gd != null) {
+                    int o = v * 3;
+                    al += ea * vis(gd[o], gd[o + 1], gd[o + 2], true, v);
+                } else {
+                    int o = v / 2 * 7 + (v & 1) * 3;
+                    al += ea * vis(g[o], g[o + 1], g[o + 2], true, v);
+                }
+            }
+            gridAlpha[v] = al > 1 ? 1 : al;
         }
+        Tessellator tess = Tessellator.getInstance();
+        BufferBuilder buf = tess.getBuffer();
+        buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
         for (int i = 0, v = 0; i < g.length; i += 7, v += 2) {
             float a0 = gridAlpha[v], a1 = gridAlpha[v + 1];
             if (a0 > 0.003F || a1 > 0.003F) {
-                segment(buf, g, i, a0, a1, (int) g[i + 6]);
+                segment(buf, g, i, gd, a0, a1);
+                dbgGridSegs++;
             }
         }
+        tess.draw();
     }
+
+    private static final float[] SEG = new float[3];
 
     /**
      * Отрезок сетки g[i..i+6] (вдоль одной оси): одна полоска GRID_W в плоскости грани (сетка лежит на грани, ребром к
-     * глазу не встаёт, как рёбра контура), яркость a0 у начала и a1 у конца. face — ось нормали грани.
+     * глазу не встаёт, как рёбра контура), яркость a0 у начала и a1 у конца. gd — концы отрезков в позе погибшего
+     * (null — тело стоит): полоска поворачивается вместе со своей частью.
      */
-    private static void segment(BufferBuilder buf, float[] g, int i, float a0, float a1, int face) {
-        int axis = g[i] != g[i + 3] ? 0 : g[i + 1] != g[i + 4] ? 1 : 2;
+    private static void segment(BufferBuilder buf, float[] g, int i, float[] gd, float a0, float a1) {
+        int code = (int) g[i + 6], face = code & 3, axis = g[i] != g[i + 3] ? 0 : g[i + 1] != g[i + 4] ? 1 : 2;
         float h = GRID_W / 2;
         int o = 3 - axis - face; // поперёк отрезка в плоскости грани
-        for (int e = 0; e < 4; e++) { // начало −, конец −, конец +, начало +
-            int end = e == 1 || e == 2 ? 3 : 0;
-            float sgn = e < 2 ? -h : h;
-            float x = g[i + end] + (o == 0 ? sgn : 0), y = g[i + end + 1] + (o == 1 ? sgn : 0), z = g[i + end + 2] + (o == 2 ? sgn : 0);
-            buf.pos(x, y, z).color(cr, cg, cb, end == 0 ? a0 : a1).endVertex();
+        float ox = o == 0 ? h : 0, oy = o == 1 ? h : 0, oz = o == 2 ? h : 0;
+        float[] e = g;
+        int at = i;
+        if (gd != null) {
+            posed(code >> 2, ox, oy, oz, true, SEG, 0);
+            ox = SEG[0];
+            oy = SEG[1];
+            oz = SEG[2];
+            e = gd;
+            at = i / 7 * 6;
         }
-    }
-
-    /** Ребро вдоль оси axis (0 x, 1 y, 2 z) от s0 до s1; p, q — две другие координаты по порядку x, y, z. */
-    private static void edge(BufferBuilder buf, int axis, float s0, float s1, float p, float q, float a) {
-        float h = HOLO_W / 2;
-        for (int k = 0; k < 2; k++) {
-            float dp = k == 0 ? h : 0, dq = k == 0 ? 0 : h;
-            vertex(buf, axis, s0, p - dp, q - dq, a);
-            vertex(buf, axis, s1, p - dp, q - dq, a);
-            vertex(buf, axis, s1, p + dp, q + dq, a);
-            vertex(buf, axis, s0, p + dp, q + dq, a);
+        for (int c = 0; c < 4; c++) { // начало −, конец −, конец +, начало +
+            int end = c == 1 || c == 2 ? 3 : 0;
+            float sgn = c < 2 ? -1 : 1;
+            buf.pos(e[at + end] + sgn * ox, e[at + end + 1] + sgn * oy, e[at + end + 2] + sgn * oz).color(cr, cg, cb, end == 0 ? a0 : a1).endVertex();
         }
-    }
-
-    private static void vertex(BufferBuilder buf, int axis, float s, float p, float q, float a) {
-        float x = axis == 0 ? s : p, y = axis == 1 ? s : axis == 0 ? p : q, z = axis == 2 ? s : q;
-        buf.pos(x, y, z).color(cr, cg, cb, a).endVertex();
     }
 
     // --- вспышка рождения ---

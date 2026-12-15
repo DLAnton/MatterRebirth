@@ -2877,7 +2877,7 @@ final class CloneRenderer {
      */
     private static final int[] HOLO_HIDDEN = {4, 15, 2, 1, 10, 9};
     /**
-     * [slim] отрезки сетки по 7 чисел (x0 y0 z0 x1 y1 z1, ось нормали грани), пиксели клона: линии по границам пикселей
+     * [slim] отрезки сетки по 7 чисел (x0 y0 z0 x1 y1 z1, ось нормали грани + 4 × номер части), пиксели клона: линии по границам пикселей
      * скина (шаг 1, Антон 30.11: шаг 2 — крупно), узлы — на каждом пикселе и на краях контура.
      */
     private static final float[][] HOLO_GRID = {holoGrid(MUSCLE_BOXES), holoGrid(MUSCLE_BOXES_SLIM)};
@@ -2912,7 +2912,7 @@ final class CloneRenderer {
                                 q[b] = node == 0 ? lo[b] : node == nb ? hi[b] : boxes[p][b] + node;
                                 System.arraycopy(q, 0, out, n + e * 3, 3);
                             }
-                            out[n + 6] = w;
+                            out[n + 6] = w + p * 4;
                             n += 7;
                         }
                     }
@@ -2922,7 +2922,7 @@ final class CloneRenderer {
         return java.util.Arrays.copyOf(out, n);
     }
 
-    /** Отрезки сетки голограммы (пиксели клона, по 7 чисел: два конца и ось нормали грани). */
+    /** Отрезки сетки голограммы (пиксели клона, по 7 чисел: два конца и код — ось нормали грани + 4 × номер части). */
     static float[] holoGrid(boolean slim) {
         return HOLO_GRID[slim ? 1 : 0];
     }
