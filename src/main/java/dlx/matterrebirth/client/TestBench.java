@@ -206,6 +206,11 @@ public final class TestBench {
                 Math.floorMod(beforeTime, 24000L), beforeCycle ? "on" : "off", beforeThunder ? "thunder" : beforeRain ? "rain" : "clear");
         String did = made ? "built by the test at " : "found at ";
         did += te.getPos().getX() + " " + te.getPos().getY() + " " + te.getPos().getZ();
+        if (te.isDecaying() || te.isTrashing()) {
+            // мёртвый или разбираемый клон: /mrtest lens ждёт машину без распада до таймаута шага (20 мин)
+            te.debugReset(beforeUu, beforeEu);
+            did += ", it was decaying: reset to the base state first";
+        }
         if (te.getPattern().isEmpty()) {
             te.debugPattern(((ItemBloodSample) MRContent.bloodSample).create(p));
             did += ", it had no pattern: the pattern is set from the player's blood";
@@ -347,7 +352,11 @@ public final class TestBench {
             TileReplicator te = t instanceof TileReplicator ? (TileReplicator) t : null;
             double dx = mc.player.posX - standX, dy = mc.player.posY - standY, dz = mc.player.posZ - standZ;
             boolean there = !placed || dx * dx + dy * dy + dz * dz < 1;
-            if (te != null && there && !te.getPattern().isEmpty() && te.getDeployTime(0) < 0) {
+            // дождь сервер гасит постепенно (сила −0,01 за тик, до 5 с), время клиент узнаёт раз в секунду: тест
+            // начинается, когда у клиента уже ясно и полдень — иначе первые шаги снимали бы дождь и другой свет
+            boolean sky = mc.world.getRainStrength(1) < 0.01F && mc.world.getThunderStrength(1) < 0.01F
+                    && Math.abs(Math.floorMod(mc.world.getWorldTime(), 24000L) - NOON) < 100;
+            if (te != null && there && sky && !te.getPattern().isEmpty() && te.getDeployTime(0) < 0) {
                 state = READY;
                 hold = true;
                 RenderDebug.always(te, "mrtest bench: the machine is " + note + "; the view is held on the machine until the end of the test");
@@ -359,7 +368,7 @@ public final class TestBench {
             }
             if (now - since > CLIENT_WAIT_MS) {
                 f = "the machine is not ready on the client in " + CLIENT_WAIT_MS / 1000 + " s: " + (te == null ? "no machine at " + pos
-                        : (there ? "" : "the player is not at the usual view, ") + (te.getPattern().isEmpty() ? "no pattern, " : "")
+                        : (there ? "" : "the player is not at the usual view, ") + (sky ? "" : "not clear noon yet, ") + (te.getPattern().isEmpty() ? "no pattern, " : "")
                         + "unfolding time " + te.getDeployTime(0));
             }
         }
