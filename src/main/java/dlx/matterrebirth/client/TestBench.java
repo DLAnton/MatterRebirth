@@ -41,7 +41,9 @@ import java.util.function.Consumer;
  * <li>В конце (и при остановке или сбое) машина сбрасывается к базовому виду (Антон 15.12; тесты идут только в тестовом
  * плоском мире): камера пустая, рост не начат, отладочное снято, в баке и запасе — сколько было до теста. Собранная
  * тестом машина остаётся — следующий прогон возьмёт её. Игрок возвращается на место и к прежнему взгляду. Прогон
- * оборвался выходом из мира — сброс делает следующая подготовка в том же мире.</li>
+ * оборвался выходом из мира — сброс делается при закрытии мира, до его сохранения (worldClosing). Игра вылетела посреди
+ * теста — что было до теста, записано в самом мире (правило мира SKY_RULE), и время суток, погода и правила возвращаются
+ * при следующем входе в этот мир (worldOpened); машину сбросит следующая подготовка.</li>
  * </ul>
  * TODO(релиз): убрать вместе с тестами (PLAN «Убрать отладку»).
  */
@@ -192,6 +194,7 @@ public final class TestBench {
             return;
         }
         serverRestore(server, false); // остаток оборванного прогона: сбросить (тот же мир) или забыть (другой)
+        skyFromRule(server); // остаток прогона, оборванного вылетом игры: «до теста» — то, что было до него, а не его полдень
         World w = p.world;
         TileReplicator te = nearest(w, p);
         boolean made = te == null;
@@ -232,6 +235,9 @@ public final class TestBench {
             mobs++;
         }
         skyPending = true;
+        // то же — в сам мир: переживёт вылет игры (правила мира сохраняются вместе с миром)
+        w.getGameRules().setOrCreateGameRule(SKY_RULE, beforeDim + ";" + beforeTime + ";" + beforeCycle + ";" + beforeMobs + ";" + beforeRain + ";" + beforeThunder
+                + ";" + beforeClean + ";" + beforeRainTime + ";" + beforeThunderTime);
         String sky = String.format(Locale.ROOT, "; noon, the daylight cycle is stopped, clear weather for the test (before: time of day %d, cycle %s, %s); "
                         + "mob spawning is off for the test (before: %s), hostile mobs removed within %d blocks of the machine: %d",
                 Math.floorMod(beforeTime, 24000L), beforeCycle ? "on" : "off", beforeThunder ? "thunder" : beforeRain ? "rain" : "clear", beforeMobs ? "on" : "off", MOBS_AWAY, mobs);
@@ -651,6 +657,81 @@ public final class TestBench {
         wi.setThunderTime(beforeThunderTime);
         wi.setRaining(beforeRain);
         wi.setThundering(beforeThunder);
+        w.getGameRules().setOrCreateGameRule(SKY_RULE, "");
         RenderDebug.always(null, "mrtest bench: time of day, daylight cycle, weather and mob spawning are back as before the test");
+    }
+
+    /**
+     * Запись «до теста» в самом мире: правило мира с числами через «;» (измерение, время, смена дня, мобы, дождь, гроза и три
+     * счётчика погоды). Пустое — следа теста в мире нет. Удалить правило мира нельзя, поэтому после возврата оно пустое.
+     */
+    private static final String SKY_RULE = "mrtestSkyBefore";
+
+    /** В мире осталась запись «до теста» (прошлый прогон оборвался вылетом игры): вернуть по ней. Поток сервера. */
+    private static void skyFromRule(MinecraftServer server) {
+        World w0 = server.getWorld(0);
+        if (w0 == null || !w0.getGameRules().hasRule(SKY_RULE)) {
+            return;
+        }
+        String v = w0.getGameRules().getString(SKY_RULE);
+        if (v.isEmpty()) {
+            return;
+        }
+        w0.getGameRules().setOrCreateGameRule(SKY_RULE, "");
+        try {
+            String[] a = v.split(";");
+            World w = server.getWorld(Integer.parseInt(a[0]));
+            if (w == null) {
+                w = w0;
+            }
+            WorldInfo wi = w.getWorldInfo();
+            w.getGameRules().setOrCreateGameRule("doDaylightCycle", a[2]);
+            w.getGameRules().setOrCreateGameRule("doMobSpawning", a[3]);
+            w.setWorldTime(Long.parseLong(a[1]));
+            wi.setCleanWeatherTime(Integer.parseInt(a[6]));
+            wi.setRainTime(Integer.parseInt(a[7]));
+            wi.setThunderTime(Integer.parseInt(a[8]));
+            wi.setRaining(Boolean.parseBoolean(a[4]));
+            wi.setThundering(Boolean.parseBoolean(a[5]));
+            RenderDebug.always(null, "mrtest bench: the previous test in this world was cut short - time of day, daylight cycle, weather and mob spawning are back as before it ("
+                    + v + ")");
+        } catch (RuntimeException e) {
+            RenderDebug.always(null, "mrtest bench: the record of the world before the test is unreadable (" + v + "): " + e);
+        }
+    }
+
+    /**
+     * Мир одиночной игры запущен (поток сервера): след оборванного теста убирается сразу, без нового теста — и тот, что
+     * помнит этот запуск игры (сброс при закрытии мира не прошёл), и тот, что записан в самом мире (игра вылетела).
+     */
+    public static void worldOpened() {
+        MinecraftServer server = net.minecraftforge.fml.common.FMLCommonHandler.instance().getMinecraftServerInstance();
+        if (server == null) {
+            return;
+        }
+        try {
+            serverRestore(server, false); // другой мир — забыть (его запись осталась в нём самом)
+            skyFromRule(server);
+        } catch (Throwable t) {
+            RenderDebug.always(null, "mrtest bench: the leftovers of a test cut short were NOT put back when the world opened: " + t);
+        }
+    }
+
+    /**
+     * Мир одиночной игры закрывается, ещё не сохранён (поток сервера): тест, который шёл или ждал снимка после сброса,
+     * сбрасывает машину и возвращает время суток, погоду и правила — в сохранённом мире следа теста нет (прогон 35: выход
+     * из мира за 2,5 с ожидания оставил в мире полдень без смены дня и без мобов).
+     */
+    public static void worldClosing() {
+        MinecraftServer server = net.minecraftforge.fml.common.FMLCommonHandler.instance().getMinecraftServerInstance();
+        if (server == null || beforePos == null && !skyPending) {
+            return;
+        }
+        try {
+            serverRestore(server, false);
+            RenderDebug.always(null, "mrtest bench: the world is closing during a test - the machine, time of day, weather and world rules are put back before it is saved");
+        } catch (Throwable t) {
+            RenderDebug.always(null, "mrtest bench: the world is closing during a test, and it was NOT put back: " + t);
+        }
     }
 }

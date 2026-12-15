@@ -90,6 +90,16 @@ public class ProxyClient extends Proxy {
     }
 
     @Override
+    public void testWorldOpened() {
+        dlx.matterrebirth.client.TestBench.worldOpened();
+    }
+
+    @Override
+    public void testWorldClosing() {
+        dlx.matterrebirth.client.TestBench.worldClosing();
+    }
+
+    @Override
     @javax.annotation.Nullable
     public String onlineName(java.util.UUID id) {
         net.minecraft.client.network.NetHandlerPlayClient conn = Minecraft.getMinecraft().getConnection();

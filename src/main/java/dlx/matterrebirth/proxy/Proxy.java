@@ -57,6 +57,14 @@ public class Proxy {
     public void playMachineAlarm(dlx.matterrebirth.tile.TileReplicator te) {
     }
 
+    /** Тесты /mrtest (только клиент): мир одиночной игры запущен. TODO(релиз): убрать вместе с тестами. */
+    public void testWorldOpened() {
+    }
+
+    /** Тесты /mrtest (только клиент): мир одиночной игры закрывается, ещё не сохранён. TODO(релиз): убрать вместе с тестами. */
+    public void testWorldClosing() {
+    }
+
     /** Ник игрока из списка игроков клиента (Tab), если он в сети; на сервере null. */
     @javax.annotation.Nullable
     public String onlineName(java.util.UUID id) {

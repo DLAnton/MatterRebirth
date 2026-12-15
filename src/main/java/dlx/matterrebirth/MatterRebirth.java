@@ -10,6 +10,8 @@ import net.minecraftforge.fml.common.event.FMLInitializationEvent;
 import net.minecraftforge.fml.common.event.FMLPostInitializationEvent;
 import net.minecraftforge.fml.common.event.FMLPreInitializationEvent;
 import net.minecraftforge.fml.common.event.FMLServerAboutToStartEvent;
+import net.minecraftforge.fml.common.event.FMLServerStartedEvent;
+import net.minecraftforge.fml.common.event.FMLServerStoppingEvent;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -60,5 +62,17 @@ public class MatterRebirth {
     public void serverAboutToStart(FMLServerAboutToStartEvent event) {
         TileReplicator.loadBalance();
         CloneWatch.reset(); // уведомления о беде клонов: в новом мире игроки ничего не знают
+    }
+
+    /** Мир запущен: если прошлый тест в нём оборвался (вылет игры), время суток, погода и правила мира возвращаются (TestBench). */
+    @Mod.EventHandler
+    public void serverStarted(FMLServerStartedEvent event) {
+        proxy.testWorldOpened();
+    }
+
+    /** Мир закрывается (до его сохранения): идущий тест сбрасывает машину и возвращает время суток, погоду и правила мира. */
+    @Mod.EventHandler
+    public void serverStopping(FMLServerStoppingEvent event) {
+        proxy.testWorldClosing();
     }
 }
