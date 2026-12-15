@@ -372,11 +372,32 @@ final class FieldShell {
         /** Срыв поля-деструктора (питание пропало): пройденное волнами остаётся открытым — скрыта часть с путём волны меньше cut; минус — нет. */
         float cut = -1;
         /**
-         * Преломление (5н-7): сюда shade кладёт по три числа на вершину — до кромки срыва/волны, до кромки формирования
-         * (NO_EDGE — такой кромки нет; минус — за кромкой, скрыто) и силу ряби; null — не нужно.
+         * Преломление (5н-7): сюда shade кладёт по четыре числа на вершину — до кромки срыва/волны, до кромки формирования
+         * (NO_EDGE — такой кромки нет; минус — за кромкой, скрыто), силу ряби и смещение вершины по нормали (см. disp);
+         * null — не нужно.
          */
         float[] lens;
+        /**
+         * ВОЗМУЩЕНИЕ ПОЛЯ (правило 15.12, слова Антона: «сама геометрия модели поля должна реагировать на изменения»).
+         * Сила возмущения в вершине — те же слагаемые, что у сдвига линзы (FieldLens): дрожь срыва trem, рябь от лучей и
+         * частиц, кромка срыва/отпускания/волны sDiss (обратная ширина² sWInv), кромка формирования sForm, бегущие волны
+         * деструктора wav; band гасит всё перед фронтом (bandCut — счёт от кромки формирования). Числа ставит HoldField,
+         * их же берёт линза — источник один. По этой силе shade кладёт в disp смещение вершины по нормали (px модели):
+         * свечение, полоса кромки и линза рисуются по одной сдвинутой модели, поэтому видимая граница поля — настоящая.
+         * disp = null — поле спокойно, модель на месте.
+         */
+        float sDiss, sWInv = 1 / 0.3F, sForm, trem, wav;
+        boolean bandCut;
+        float[] disp;
     }
+
+    /**
+     * Смещение вершины: DISP_MAX · (1 − exp(−сила · DISP_A / DISP_MAX)) px модели наружу — 0,6 px на единицу силы, мягкий
+     * потолок 1,2 px (одобрено Антоном по ролику раскадровки 15.12, field-model-waves.mp4). Волны модели длиннее волн сдвига
+     * картинки: шаг сетки оболочки 0,25 px, и волны короче ~3 px на ней выходят угловатыми зубцами — дрожь sin(y·2 + t·40)
+     * вместо y·4, волны деструктора sin(d·4 − t·14) вместо d·16.
+     */
+    static final float DISP_A = 0.6F, DISP_MAX = 1.2F;
 
     /** «Кромки нет» в числах для преломления (Look.lens): так далеко её свет и сдвиг равны нулю. */
     static final float NO_EDGE = 1000F;
@@ -410,6 +431,9 @@ final class FieldShell {
         float form = k.form, diss = k.diss, t = k.time, cut = k.cut;
         boolean fe = form >= 0 || cut >= 0;
         float edge = 0.12F + k.soft * 0.5F, dissGain = k.gain >= 0 ? k.gain : 1 - k.soft * 0.6F;
+        float[] disp = k.disp, lens = k.lens;
+        float trem = k.trem, sDiss = diss >= 0 ? k.sDiss : 0, sForm = fe ? k.sForm : 0, wav = diss >= 0 ? k.wav : 0;
+        float tremPh = t * 40 * 0.15915494F - 0.25F, wavPh = -t * 14 * 0.15915494F - 0.25F; // sin(x) = cosTurns(x/2π − ¼)
         for (int i = 0; i < nv; i++) {
             float dd = 0, fd = 0, d = 1e9F;
             if (diss >= 0) {
@@ -429,10 +453,43 @@ final class FieldShell {
             if (sd != null) {
                 sd[i] = d;
             }
-            if (k.lens != null) {
-                k.lens[i * 3] = diss >= 0 ? dd : NO_EDGE;
-                k.lens[i * 3 + 1] = fe ? fd : NO_EDGE;
-                k.lens[i * 3 + 2] = k.rip != null ? k.rip[i] : 0;
+            float h = 0;
+            if (disp != null) {
+                if (d > -1.5F) { // глубже за кромкой вершина не рисуется вовсе
+                    float sv = 0;
+                    if (trem > 0) {
+                        sv = trem * (0.6F + 0.4F * cosTurns(pos[i * 3 + 1] * (2 * 0.15915494F) + tremPh));
+                    }
+                    if (k.rip != null && k.rip[i] > 0) {
+                        sv += (1 - expNeg(k.rip[i] * 0.9F)) * 0.7F;
+                    }
+                    float q = dd * dd;
+                    if (q < 4.4F) { // дальше от кромки оба слагаемых — нули (таблица exp кончается на 4)
+                        if (sDiss > 0) {
+                            sv += sDiss * expNeg(q * k.sWInv);
+                        }
+                        if (wav > 0) {
+                            float wv = 0.5F + 0.5F * cosTurns(dd * (4 * 0.15915494F) + wavPh);
+                            sv += wav * expNeg(q / 1.1F) * wv * wv;
+                        }
+                    }
+                    if (sForm > 0 && fd * fd < 1.2F) {
+                        sv += sForm * expNeg(fd * fd / 0.3F);
+                    }
+                    if (sv > 0) {
+                        if (k.band > 0) {
+                            sv *= expNeg(Math.max(k.bandCut ? fd : dd, 0) / k.band);
+                        }
+                        h = DISP_MAX * (1 - expNeg(sv * (DISP_A / DISP_MAX)));
+                    }
+                }
+                disp[i] = h;
+            }
+            if (lens != null) {
+                lens[i * 4] = diss >= 0 ? dd : NO_EDGE;
+                lens[i * 4 + 1] = fe ? fd : NO_EDGE;
+                lens[i * 4 + 2] = k.rip != null ? k.rip[i] : 0;
+                lens[i * 4 + 3] = h;
             }
             if (d < 0 && (sd == null || d < -1.5F)) {
                 out[i] = 0;
@@ -557,7 +614,7 @@ final class FieldShell {
      * шейдерпаком текстурная кромка гасла: прогон 14). Возвращает число вершин в ePos/eCol.
      */
     int bands(float[] sd, int[] vcol, int[] vglow, int[] qcol, float[] ePos, int[] eCol, float w) {
-        return bands(sd, vcol, vglow, qcol, ePos, eCol, w, 0, 0, 0, 1);
+        return bands(pos, sd, vcol, vglow, qcol, ePos, eCol, w, 0, 0, 0, 1);
     }
 
     /** Волновое число и скорость фазы бегущих полос деструктора (раскадровка: sin(d2·16 − time·14), time в секундах). */
@@ -567,8 +624,9 @@ final class FieldShell {
     /**
      * То же с бегущими полосами деструктора (stripe > 0): полосы уже грани оболочки, поэтому грани перед фронтом
      * режутся по уровням, которые едут вместе с полосами — через четверть периода (гребень, склон, впадина, склон).
+     * at — места вершин в этом кадре: сдвинутая возмущением модель (Look.disp) или pos.
      */
-    int bands(float[] sd, int[] vcol, int[] vglow, int[] qcol, float[] ePos, int[] eCol, float w, float stripe, float time, float band, int passes) {
+    int bands(float[] at3, float[] sd, int[] vcol, int[] vglow, int[] qcol, float[] ePos, int[] eCol, float w, float stripe, float time, float band, int passes) {
         float sw = (float) Math.sqrt(w), ph = 0;
         int nl = 0;
         if (stripe > 0) {
@@ -611,9 +669,9 @@ final class FieldShell {
             }
             for (int j = 0; j < 4; j++) {
                 int v = quads[q + j], o = j * A, c = vcol[v], g = vglow[v];
-                pa[o] = pos[v * 3];
-                pa[o + 1] = pos[v * 3 + 1];
-                pa[o + 2] = pos[v * 3 + 2];
+                pa[o] = at3[v * 3];
+                pa[o + 1] = at3[v * 3 + 1];
+                pa[o + 2] = at3[v * 3 + 2];
                 pa[o + 3] = sd[v];
                 pa[o + 4] = c & 255;
                 pa[o + 5] = c >> 8 & 255;

@@ -1057,9 +1057,11 @@ public final class TestRun {
         int n = Math.max(1, FieldLens.dbgFrames), g = Math.max(1, FieldLens.dbgGpuN);
         RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest lens %s (%s): %s; drawn in %d frames of %d frames with the field; CPU %.3f ms per frame "
                         + "(of it handing the edge distances over %.3f ms); GPU: copy of the frame %.3f ms, drawing %.3f ms per frame (%d samples); "
-                        + "pixels refracted per frame %d; copied rectangle %d px per frame; " + FieldOrder.dbgLine(),
+                        + "pixels refracted per frame %d; copied rectangle %d px per frame; field model: %d vertices moved per frame, CPU %.3f ms per frame; the field itself %.3f ms per frame (of it vertex colours and the model %.3f ms); " + FieldOrder.dbgLine(),
                 what, mode, FieldLens.status(), FieldLens.dbgFrames, HoldField.dbgFrames, (FieldLens.dbgCpuNs + FieldLens.dbgQueueNs) / 1e6 / n, FieldLens.dbgQueueNs / 1e6 / n,
-                FieldLens.dbgCopyNs / 1e6 / g, FieldLens.dbgDrawNs / 1e6 / g, FieldLens.dbgGpuN, FieldLens.dbgSamples / g, FieldLens.dbgRectPx / n));
+                FieldLens.dbgCopyNs / 1e6 / g, FieldLens.dbgDrawNs / 1e6 / g, FieldLens.dbgGpuN, FieldLens.dbgSamples / g, FieldLens.dbgRectPx / n,
+                HoldField.dbgMoved / Math.max(1, HoldField.dbgFrames), HoldField.dbgMoveNs / 1e6 / Math.max(1, HoldField.dbgFrames),
+                HoldField.dbgSumNs / 1e6 / Math.max(1, HoldField.dbgFrames), HoldField.dbgShadeNs / 1e6 / Math.max(1, HoldField.dbgFrames)));
         // прогон 35: оболочка не рисовалась (вершины разлетались), а строка говорила «ok». В проверках с включённой целиком
         // оболочкой (режимы пробника 1–3) она обязана закрашивать пиксели, и не больше двух своих прямоугольников (две стороны)
         long px = FieldLens.dbgSamples / g, rect = FieldLens.dbgRectPx / n;

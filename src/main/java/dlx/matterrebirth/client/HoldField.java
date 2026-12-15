@@ -374,9 +374,54 @@ final class HoldField {
         /** Чьи цвета лежат в буферах (одна оболочка на все машины) и сколько вершин было видно. */
         Object owner;
         int seen;
-        /** Преломление (5н-7): расстояния до кромок и рябь в вершинах для FieldLens; lensOk — посчитаны для owner. */
+        /** Преломление (5н-7): расстояния до кромок, рябь и смещение в вершинах для FieldLens; lensOk — посчитаны для owner. */
         float[] lens;
         boolean lensOk;
+        /**
+         * Возмущение двигает модель (FieldShell.Look.disp): смещение вершин этого кадра disp и то, что уже лежит в буфере
+         * (had), места сдвинутых вершин at (по ним же режется полоса кромки) и места вершин по граням st — копия буфера pos.
+         * slot0/slots — где вершина лежит в st (она входит в несколько граней). moved — в буфере есть сдвинутые вершины.
+         */
+        float[] disp, had, at, st;
+        int[] slot0, slots;
+        FloatBuffer posF;
+        boolean moved;
+
+        /**
+         * Буфер мест вершин приводится к смещениям этого кадра (wave) или к спокойной модели. Пишутся только вершины,
+         * у которых смещение изменилось; возвращает их число (0 — буфер не трогали).
+         */
+        int move(boolean wave) {
+            if (!wave && !moved) {
+                return 0;
+            }
+            float[] p = shell.pos, nr = shell.nor;
+            int n = 0;
+            boolean any = false;
+            for (int i = 0, nv = shell.nv; i < nv; i++) {
+                float h = wave ? disp[i] : 0;
+                any |= h != 0;
+                if (h == had[i]) {
+                    continue;
+                }
+                had[i] = h;
+                int o = i * 3;
+                float x = at[o] = p[o] + nr[o] * h, y = at[o + 1] = p[o + 1] + nr[o + 1] * h, z = at[o + 2] = p[o + 2] + nr[o + 2] * h;
+                for (int j = slot0[i], e = slot0[i + 1]; j < e; j++) {
+                    int q = slots[j] * 3;
+                    st[q] = x;
+                    st[q + 1] = y;
+                    st[q + 2] = z;
+                }
+                n++;
+            }
+            moved = any;
+            if (n > 0) {
+                posF.clear();
+                posF.put(st);
+            }
+            return n;
+        }
     }
 
     /** Запас вершин на грани у кромки, разрезанные ступенями свечения (FieldShell.bands). */
@@ -448,10 +493,28 @@ final class HoldField {
         m.shell = s;
         m.quads = s.quads.length / 4;
         m.pos = BufferUtils.createByteBuffer(m.quads * 4 * 12);
-        FloatBuffer fb = m.pos.asFloatBuffer();
+        m.posF = m.pos.asFloatBuffer();
+        m.st = new float[m.quads * 12];
+        m.slot0 = new int[s.nv + 1];
         for (int q : s.quads) {
-            fb.put(s.pos[q * 3]).put(s.pos[q * 3 + 1]).put(s.pos[q * 3 + 2]);
+            m.slot0[q + 1]++;
         }
+        for (int i = 0; i < s.nv; i++) {
+            m.slot0[i + 1] += m.slot0[i];
+        }
+        m.slots = new int[m.quads * 4];
+        int[] fill = m.slot0.clone();
+        for (int i = 0; i < s.quads.length; i++) {
+            int q = s.quads[i];
+            m.slots[fill[q]++] = i;
+            m.st[i * 3] = s.pos[q * 3];
+            m.st[i * 3 + 1] = s.pos[q * 3 + 1];
+            m.st[i * 3 + 2] = s.pos[q * 3 + 2];
+        }
+        m.posF.put(m.st);
+        m.at = s.pos.clone();
+        m.disp = new float[s.nv];
+        m.had = new float[s.nv];
         m.col = BufferUtils.createByteBuffer(m.quads * 4 * 4);
         m.colInts = m.col.asIntBuffer();
         m.vcol = new int[s.nv];
@@ -472,7 +535,7 @@ final class HoldField {
 
     // --- замеры для /mrtest (по правилу Антона 12.12: мс процессора и видеокарты на свой код, не FPS) ---
 
-    static long dbgSumNs, dbgWorstNs, dbgShadeNs, dbgGpuNs;
+    static long dbgSumNs, dbgWorstNs, dbgShadeNs, dbgGpuNs, dbgMoveNs, dbgMoved;
     static int dbgFrames, dbgGpuN, dbgSeenSum;
     static boolean dbgGpuOn;
     private static int[] gpuQ;
@@ -482,7 +545,7 @@ final class HoldField {
     static void dbgReset() {
         dbgSumNs = dbgWorstNs = dbgShadeNs = dbgGpuNs = 0;
         dbgFrames = dbgGpuN = dbgSeenSum = dbgEdgeFrames = dbgEdgeSum = dbgHitSum = dbgRipVerts = 0;
-        dbgRippleNs = 0;
+        dbgRippleNs = dbgMoveNs = dbgMoved = 0;
     }
 
     private static void gpuBegin() {
@@ -677,6 +740,18 @@ final class HoldField {
         }
         k.op = Math.min(3, op) * c[3];
         k.rip = MRConfig.PERFORMANCE.fieldRipple && !f.destroy ? ripples(te, f, s, now, CloneRenderer.feetPx(te, partialTicks)) : null;
+        // возмущение поля: одни числа и для смещения вершин модели (FieldShell.shade), и для сдвига линзы (FieldLens.queue).
+        // Раскадровка: amp = (деструктор ? 1,8 : 1,3) · (1 − soft · 0,4); soft = 1 только у отпускания готового клона
+        float lsoft = f.st == RELEASE || f.st == UNREL ? 1 : 0, amp = (f.destroy ? 1.8F : 1.3F) * (1 - lsoft * 0.4F);
+        k.sDiss = k.diss < 0 ? 0 : f.destroy ? amp * 0.5F : amp * (1 - lsoft * 0.5F);
+        k.sWInv = 1 / (0.3F + lsoft * 0.6F);
+        k.sForm = k.form >= 0 || k.cut >= 0 ? amp * k.fglow : 0;
+        k.trem = trem;
+        k.wav = f.destroy ? 1.4F : 0;
+        k.bandCut = k.cut >= 0;
+        // поле возмущено — его модель движется (и без преломления в настройках: это свойство самого поля)
+        boolean wave = k.diss >= 0 || k.form >= 0 || k.cut >= 0 || trem > 0.01F || k.rip != null;
+        k.disp = wave ? m.disp : null;
 
         GlStateManager.pushMatrix();
         GlStateManager.translate(CloneRenderer.CENTER_X, CloneRenderer.feetPx(te, partialTicks), CloneRenderer.CENTER_Z);
@@ -693,23 +768,27 @@ final class HoldField {
         int[] quads = s.quads, vc = m.vcol, qc = m.qcol;
         // деструктор: цвета и полосы пересчитываются через кадр (полосы бегут 2,2 в секунду — на глаз то же, цена вдвое меньше)
         f.alt = !f.alt;
-        boolean lens = FieldLens.wanted() && (k.diss >= 0 || k.form >= 0 || k.cut >= 0 || trem > 0.01F || k.rip != null || FieldLens.debugMode != 0);
+        boolean lens = FieldLens.wanted() && (wave || FieldLens.debugMode != 0);
         boolean reuse = f.destroy && f.alt && m.owner == f && (!lens || m.lensOk);
         m.owner = f;
         if (lens && !reuse) { // преломление: shade заодно отдаёт расстояния до кромок и рябь по вершинам
             if (m.lens == null) {
-                m.lens = new float[s.nv * 3];
+                m.lens = new float[s.nv * 4];
             }
             k.lens = m.lens;
         }
         if (!reuse) {
             m.lensOk = lens;
         }
+        long moveNs = 0;
         if (reuse) {
             seen = m.seen;
         } else if (k.diss >= 0 || k.form >= 0 || k.cut >= 0) {
             seen = s.shade(k, camX, camY, camZ, vc, m.sd, m.vglow);
-            m.edgeN = s.bands(m.sd, vc, m.vglow, qc, m.ep, m.ec, 0.12F + k.soft * 0.5F, k.stripe, k.time, k.band, edgePasses(k));
+            moveNs = System.nanoTime();
+            dbgMoved += m.move(wave); // до полосы кромки: она режется по сдвинутой модели
+            moveNs = System.nanoTime() - moveNs;
+            m.edgeN = s.bands(m.at, m.sd, vc, m.vglow, qc, m.ep, m.ec, 0.12F + k.soft * 0.5F, k.stripe, k.time, k.band, edgePasses(k));
             m.eposF.clear();
             m.eposF.put(m.ep, 0, m.edgeN * 3);
             m.ecolI.clear();
@@ -718,11 +797,15 @@ final class HoldField {
             dbgEdgeSum += m.edgeN;
         } else {
             seen = s.shade(k, camX, camY, camZ, vc);
+            moveNs = System.nanoTime();
+            dbgMoved += m.move(wave);
+            moveNs = System.nanoTime() - moveNs;
             for (int i = 0; i < qc.length; i++) {
                 qc[i] = vc[quads[i]];
             }
             m.edgeN = 0;
         }
+        dbgMoveNs += moveNs;
         m.seen = seen;
         if (!reuse) {
             m.colInts.clear();
@@ -730,7 +813,7 @@ final class HoldField {
         }
         long shadeNs = System.nanoTime() - ts;
         if (lens && m.lensOk) {
-            FieldLens.queue(s, m.lens, VIEW_M, k, f.destroy, f.st == RELEASE || f.st == UNREL, trem, now);
+            FieldLens.queue(s, m.lens, VIEW_M, k, now);
             f.lensFrame = FieldOrder.frame();
             f.lensShell = s;
             f.lcx = camX;

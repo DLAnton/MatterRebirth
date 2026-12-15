@@ -64,11 +64,17 @@ public final class FieldLens {
     private static final float S_MAX = 3.2F, DIR_MAX = 1.31F;
     private static final int MAX = 4;
     /**
-     * Линза закрывает ВСЁ свечение оболочки с запасом: свечение ярче всего как раз по контуру, и пиксель контура, не попавший
-     * под линзу, остаётся несдвинутой «леской» по настоящей границе модели. Расхождение растеризации свечения и линзы: в своей
-     * точке кадра — дрожание кадра шейдерпака (до половины пикселя) и округление, в конце кадра с паком — ещё и его сглаживание.
+     * ПРАВИЛО ГРАНИЦЫ (15.12, слова Антона: «видимая граница поля должна совпадать с реальной»; кайма наружу и неподвижный
+     * край отклонены). Линза — сдвиг готовой картинки внутри контура модели, и на самом контуре он обязан быть нулевым:
+     * иначе картинка рвётся по контуру (прямая «рамка», запись Антона 15.12), а свечение поля, сдвинутое вместе с картинкой,
+     * расходится с настоящей границей. Поэтому: (1) край двигает сама МОДЕЛЬ — возмущение смещает её вершины
+     * (FieldShell.Look.disp; свечение и линза рисуются по одной и той же сдвинутой модели); (2) у каждого слоя линзы
+     * (дальняя сторона оболочки, потом ближняя) сдвиг и непрозрачность умножаются на fe = smoothstep(0, FADE, |n·v|): где
+     * луч идёт по касательной к слою, слой ничего не сдвигает и прозрачен — у внешнего контура остаётся нетронутая
+     * картинка, у внутреннего (рука перед телом) — то, что дал слой под ним. Непрерывно на всех контурах по построению.
+     * Одобрено Антоном по ролику раскадровки (field-model-waves.mp4): FADE 0,5.
      */
-    private static final float RIM_PX = 2.5F, RIM_MID_PX = 1.0F;
+    private static final float FADE = 0.5F;
 
     /** Для /mrtest lens: 0 — как в игре; 1 — оболочка зелёным без сдвига, с тестом глубины; 2 — то же без теста глубины; 3 — сдвиг в полную силу по всей оболочке. */
     static int debugMode;
@@ -150,10 +156,11 @@ public final class FieldLens {
 
     /**
      * Поле машины в этом кадре преломляет. Вызывает HoldField.render в прозрачном проходе, когда матрицы стоят на
-     * оболочке (mv — вид модели в этот момент). lens — по три числа на вершину: до кромки срыва/волны, до кромки
-     * формирования (FieldShell.NO_EDGE — кромки нет), сила ряби. stamp — время мира в секундах (кадр, к которому запись).
+     * оболочке (mv — вид модели в этот момент). lens — по четыре числа на вершину: до кромки срыва/волны, до кромки
+     * формирования (FieldShell.NO_EDGE — кромки нет), сила ряби, смещение вершины по нормали. Силы возмущения — из k
+     * (те же, по которым смещена модель). stamp — время мира в секундах (кадр, к которому запись).
      */
-    static void queue(FieldShell s, float[] lens, float[] mv, FieldShell.Look k, boolean destroy, boolean release, float trem, double stamp) {
+    static void queue(FieldShell s, float[] lens, float[] mv, FieldShell.Look k, double stamp) {
         if (failed || count >= MAX) {
             return;
         }
@@ -162,7 +169,7 @@ public final class FieldLens {
         if (e == null) {
             Q[count] = e = new Entry();
         }
-        int n = s.nv * 3;
+        int n = s.nv * 4;
         if (e.dyn == null || e.dyn.capacity() < n) {
             e.dyn = BufferUtils.createFloatBuffer(n);
         }
@@ -175,15 +182,13 @@ public final class FieldLens {
         FB16.get(e.pr);
         e.shell = s;
         e.stamp = stamp;
-        // раскадровка: amp = (деструктор ? 1,8 : 1,3) · (1 − soft · 0,4); soft = 1 только у отпускания готового клона
-        float soft = release ? 1 : 0, amp = (destroy ? 1.8F : 1.3F) * (1 - soft * 0.4F);
-        e.aDiss = k.diss < 0 ? 0 : destroy ? amp * 0.5F : amp * (1 - soft * 0.5F);
-        e.wInv = 1 / (0.3F + soft * 0.6F);
-        e.aForm = k.form >= 0 || k.cut >= 0 ? amp * k.fglow : 0;
-        e.trem = trem;
-        e.wav = destroy ? 1.4F : 0;
+        e.aDiss = k.sDiss;
+        e.wInv = k.sWInv;
+        e.aForm = k.sForm;
+        e.trem = k.trem;
+        e.wav = k.wav;
         e.band = k.band;
-        e.bandSel = k.cut >= 0 ? 1 : 0;
+        e.bandSel = k.bandCut ? 1 : 0;
         e.time = k.time;
         count++;
         dbgQueueNs += System.nanoTime() - t0;
@@ -269,6 +274,13 @@ public final class FieldLens {
                 g.z0 = Math.min(g.z0, z);
                 g.z1 = Math.max(g.z1, z);
             }
+            // возмущённая модель вспухает наружу не больше чем на DISP_MAX
+            g.x0 -= FieldShell.DISP_MAX;
+            g.y0 -= FieldShell.DISP_MAX;
+            g.z0 -= FieldShell.DISP_MAX;
+            g.x1 += FieldShell.DISP_MAX;
+            g.y1 += FieldShell.DISP_MAX;
+            g.z1 += FieldShell.DISP_MAX;
             GPU.put(s, g);
         }
         return g;
@@ -328,6 +340,8 @@ public final class FieldLens {
         int wasElem = vaoOk ? 0 : GL11.glGetInteger(GL15.GL_ELEMENT_ARRAY_BUFFER_BINDING);
         boolean wasBlend = GL11.glIsEnabled(GL11.GL_BLEND), wasDepth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST), wasCull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
         boolean wasMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
+        int wasSrc = GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB), wasDst = GL11.glGetInteger(GL14.GL_BLEND_DST_RGB);
+        int wasSrcA = GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA), wasDstA = GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA);
         int wasFunc = GL11.glGetInteger(GL11.GL_DEPTH_FUNC);
         boolean pack = RenderReplicator.shaderPackInUse();
         // буфер кадра, в который сейчас рисуют: один выход (свой кадр Minecraft) — линза рисует прямо в него; несколько
@@ -408,9 +422,12 @@ public final class FieldLens {
                 qTime = false;
             }
 
-            // смешивание гасится ДО своего буфера кадра: Actinium по нему заново выбирает проход шейдерпака и мог бы
-            // вернуть его буфер с несколькими выходами. Дальше до отрисовки BLEND и TEXTURE_2D не переключать
-            GL11.glDisable(GL11.GL_BLEND);
+            // смешивание ставится ДО своего буфера кадра: Actinium по нему заново выбирает проход шейдерпака и мог бы
+            // вернуть его буфер с несколькими выходами. Дальше до отрисовки BLEND и TEXTURE_2D не переключать.
+            // Смешивание ВКЛЮЧЕНО на всю линзу: слой прозрачен там, где его сдвиг сходит к нулю (см. FADE). В игре эта
+            // последовательность уже работала с шейдерпаком и без (сборка a814935, прогон 35)
+            GL14.glBlendFuncSeparate(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA);
+            GL11.glEnable(GL11.GL_BLEND);
             if (many) {
                 if (!target(col, dep, depType, w, h)) {
                     GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, wasDraw);
@@ -463,9 +480,7 @@ public final class FieldLens {
                 GL20.glUniform2f(uK, K * 0.5F * e.pr[0], K * 0.5F * e.pr[5]);
                 GL20.glUniform4f(uA, e.aDiss, e.wInv, e.aForm, e.trem);
                 GL20.glUniform4f(uB, e.wav, e.band, e.time, e.bandSel);
-                // оболочка линзы шире свечения поля (см. RIM_PX): в конце кадра с шейдерпаком — на RIM_PX пикселя (сглаживание
-                // пака размывает светящийся край за геометрию, прогон 27), иначе — на RIM_MID_PX
-                GL20.glUniform2f(uG, (pack && !mid ? RIM_PX : RIM_MID_PX) * 2 / (Math.abs(e.pr[5]) * h), depthOk ? 1 : 0);
+                GL20.glUniform2f(uG, FADE, depthOk ? 1 : 0);
                 // сначала дальняя сторона оболочки, потом ближняя — ближняя ложится поверх (в раскадровке их разводит запись глубины)
                 for (int side = tint ? 1 : 0; side < 2; side++) {
                     GL20.glUniform2f(uM, debugMode, side);
@@ -517,6 +532,7 @@ public final class FieldLens {
             GL11.glDepthMask(wasMask);
             set(GL11.GL_DEPTH_TEST, wasDepth);
             set(GL11.GL_CULL_FACE, wasCull);
+            GL14.glBlendFuncSeparate(wasSrc, wasDst, wasSrcA, wasDstA);
             set(GL11.GL_BLEND, wasBlend);
         }
         return true;
@@ -736,13 +752,17 @@ public final class FieldLens {
         }
     }
 
-    /** Откуда программа берёт вершины: 0 — место, 1 — нормаль (постоянный буфер), 2 — расстояния до кромок и рябь (буфер кадра). */
+    /**
+     * Откуда программа берёт вершины: 0 — место, 1 — нормаль (постоянный буфер), 2 — расстояния до кромок, рябь и смещение
+     * вершины (буфер кадра, четыре числа). Все числа вершины — из буферов: «текущее значение» числа вершины в этой среде
+     * приходило мусором (прогон 35).
+     */
     private static void pointers(Gpu g) {
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, g.vboStatic);
         GL20.glVertexAttribPointer(0, 3, GL11.GL_FLOAT, false, 24, 0L);
         GL20.glVertexAttribPointer(1, 3, GL11.GL_FLOAT, false, 24, 12L);
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, g.vboDyn);
-        GL20.glVertexAttribPointer(2, 3, GL11.GL_FLOAT, false, 12, 0L);
+        GL20.glVertexAttribPointer(2, 4, GL11.GL_FLOAT, false, 16, 0L);
         for (int a = 0; a < 3; a++) {
             GL20.glEnableVertexAttribArray(a);
         }
@@ -752,18 +772,19 @@ public final class FieldLens {
     // --- программа ---
 
     private static final String VS = "#version 120\n"
-            + "attribute vec3 aPos;\nattribute vec3 aNor;\nattribute vec3 aDyn;\n"
-            + "uniform mat4 uProj;\nuniform mat4 uMv;\nuniform vec2 uG;\n"
+            + "attribute vec3 aPos;\nattribute vec3 aNor;\nattribute vec4 aDyn;\n"
+            + "uniform mat4 uProj;\nuniform mat4 uMv;\n"
             + "varying vec3 vN;\nvarying vec3 vE;\nvarying vec3 vW;\nvarying vec3 vD;\n"
             + "void main(){\n"
-            + " vec4 e=uMv*vec4(aPos,1.);\n vN=mat3(uMv)*aNor;\n"
-            + " e.xyz+=normalize(vN)*(uG.x*-e.z);\n" // шире на uG.x долей высоты кадра (на расстоянии вершины)
-            + " vE=e.xyz;\n vW=aPos;\n vD=aDyn;\n"
+            // вершина — на сдвинутой возмущением модели (aDyn.w — смещение по нормали, то же, что у свечения поля);
+            // узоры сдвига считаются от места спокойной модели vW, нормаль — спокойной модели
+            + " vec4 e=uMv*vec4(aPos+aNor*aDyn.w,1.);\n vN=mat3(uMv)*aNor;\n"
+            + " vE=e.xyz;\n vW=aPos;\n vD=aDyn.xyz;\n"
             + " gl_Position=uProj*e;\n}\n";
 
     // формула — shellLensMat раскадровки: uA = (сила кромки срыва/волны, 1/ширина², сила кромки формирования, дрожь срыва),
     // uB = (бегущие волны деструктора, полоса перед фронтом, время в секундах, полоса считается от кромки формирования),
-    // uM = (режим пробника, сторона оболочки: 0 — дальняя, 1 — ближняя), uG = (расширение оболочки, защита по глубине: 1 — есть)
+    // uM = (режим пробника, сторона оболочки: 0 — дальняя, 1 — ближняя), uG = (ширина гашения у контура FADE, защита по глубине: 1 — есть)
     // at(): откуда брать цвет — со сдвигом, но если там предмет ближе самой линзы (глубина кадра меньше), то без сдвига
     // ПРАВИЛО (14.12): сдвиг задаёт НАРУЖНАЯ нормаль оболочки, одинаково для ближней и дальней стороны. На контуре стороны сходятся,
     // и сдвиг обязан совпасть: с переворотом нормали у дальней стороны он был там наибольшим и противоположным, и полоска дальней
@@ -790,9 +811,11 @@ public final class FieldLens {
             + " if(s<.01)discard;\n"
             + " float rim=1.-abs(n.z);\n"
             + " vec2 dir=n.xy*(.35+.65*rim)+.22*vec2(sin(vW.y*3.1+uB.z*9.),cos(vW.x*2.7-uB.z*7.));\n"
-            + " vec2 off=dir*s*uK*gl_FragCoord.w;\n"
+            // гашение у контура слоя (см. FADE): луч по касательной к слою — сдвига нет, слой прозрачен
+            + " float fe=smoothstep(0.,uG.x,abs(away)/length(vE));\n"
+            + " vec2 off=dir*s*fe*uK*gl_FragCoord.w;\n"
             + " vec3 c=vec3(texture2D(uScene,at(uv,off*1.5)).r,texture2D(uScene,at(uv,off)).g,texture2D(uScene,at(uv,off*.5)).b);\n"
-            + " gl_FragColor=vec4(c,1.);\n}\n";
+            + " gl_FragColor=vec4(c,fe);\n}\n";
 
     /** Тот же текст для контекста без старого GLSL (core profile): версия 330. */
     static String core(String src, boolean vertex) {
