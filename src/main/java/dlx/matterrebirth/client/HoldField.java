@@ -6,7 +6,6 @@ import dlx.matterrebirth.tile.TileReplicator;
 import net.minecraft.client.renderer.GlStateManager;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
-import org.lwjgl.opengl.GL15;
 
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
@@ -360,15 +359,9 @@ final class HoldField {
 
     private static final class Mesh {
         FieldShell shell;
-        /**
-         * Свечение рисуется по номерам вершин: места (pos) и цвета (col) — по одному на вершину оболочки, idx — номера
-         * вершин граней этого кадра (все грани или, у кромки, только не разрезанные полосой: keep из FieldShell.bands).
-         * idxAll — в idx лежат все грани.
-         */
-        ByteBuffer pos, col, idxB;
-        IntBuffer colInts, idx;
-        int[] vcol, keep;
-        boolean idxAll;
+        ByteBuffer pos, col;
+        IntBuffer colInts;
+        int[] vcol, qcol;
         int quads;
         /** Расстояние вершины до кромки формирования/срыва, цвет её свечения и грани у кромки, разрезанные ступенями (на кадр). */
         float[] sd, ep;
@@ -386,10 +379,11 @@ final class HoldField {
         boolean lensOk;
         /**
          * Возмущение двигает модель (FieldShell.Look.disp): смещение вершин этого кадра disp и то, что уже лежит в буфере
-         * (had), места сдвинутых вершин at (по ним же режется полоса кромки; копия буфера pos). moved — в буфере есть
-         * сдвинутые вершины.
+         * (had), места сдвинутых вершин at (по ним же режется полоса кромки) и места вершин по граням st — копия буфера pos.
+         * slot0/slots — где вершина лежит в st (она входит в несколько граней). moved — в буфере есть сдвинутые вершины.
          */
-        float[] disp, had, at;
+        float[] disp, had, at, st;
+        int[] slot0, slots;
         FloatBuffer posF;
         boolean moved;
 
@@ -412,15 +406,19 @@ final class HoldField {
                 }
                 had[i] = h;
                 int o = i * 3;
-                at[o] = p[o] + nr[o] * h;
-                at[o + 1] = p[o + 1] + nr[o + 1] * h;
-                at[o + 2] = p[o + 2] + nr[o + 2] * h;
+                float x = at[o] = p[o] + nr[o] * h, y = at[o + 1] = p[o + 1] + nr[o + 1] * h, z = at[o + 2] = p[o + 2] + nr[o + 2] * h;
+                for (int j = slot0[i], e = slot0[i + 1]; j < e; j++) {
+                    int q = slots[j] * 3;
+                    st[q] = x;
+                    st[q + 1] = y;
+                    st[q + 2] = z;
+                }
                 n++;
             }
             moved = any;
             if (n > 0) {
                 posF.clear();
-                posF.put(at, 0, shell.nv * 3);
+                posF.put(st);
             }
             return n;
         }
@@ -494,21 +492,33 @@ final class HoldField {
         Mesh m = new Mesh();
         m.shell = s;
         m.quads = s.quads.length / 4;
-        m.pos = BufferUtils.createByteBuffer(s.nv * 12);
+        m.pos = BufferUtils.createByteBuffer(m.quads * 4 * 12);
         m.posF = m.pos.asFloatBuffer();
-        m.posF.put(s.pos, 0, s.nv * 3);
+        m.st = new float[m.quads * 12];
+        m.slot0 = new int[s.nv + 1];
+        for (int q : s.quads) {
+            m.slot0[q + 1]++;
+        }
+        for (int i = 0; i < s.nv; i++) {
+            m.slot0[i + 1] += m.slot0[i];
+        }
+        m.slots = new int[m.quads * 4];
+        int[] fill = m.slot0.clone();
+        for (int i = 0; i < s.quads.length; i++) {
+            int q = s.quads[i];
+            m.slots[fill[q]++] = i;
+            m.st[i * 3] = s.pos[q * 3];
+            m.st[i * 3 + 1] = s.pos[q * 3 + 1];
+            m.st[i * 3 + 2] = s.pos[q * 3 + 2];
+        }
+        m.posF.put(m.st);
         m.at = s.pos.clone();
         m.disp = new float[s.nv];
         m.had = new float[s.nv];
-        m.col = BufferUtils.createByteBuffer(s.nv * 4);
+        m.col = BufferUtils.createByteBuffer(m.quads * 4 * 4);
         m.colInts = m.col.asIntBuffer();
         m.vcol = new int[s.nv];
-        m.keep = new int[m.quads * 4];
-        m.idxB = BufferUtils.createByteBuffer(m.quads * 16);
-        m.idx = m.idxB.asIntBuffer();
-        m.idx.put(s.quads);
-        m.idx.flip();
-        m.idxAll = true;
+        m.qcol = new int[m.quads * 4];
         m.sd = new float[s.nv];
         m.vglow = new int[s.nv];
         m.ec = new int[EDGE_VERTS];
@@ -531,8 +541,8 @@ final class HoldField {
 
     /**
      * Срединное время кадра, мс: поля целиком (shade = false) или его расчёта. Среднее в первых шагах прогона завышают
-     * кадры, в которых Java ещё не собрала новый путь кода (прогон 36: с шейдерпаком шаги шли первыми и вышли вдвое
-     * дороже тех же шагов без него), срединное — нет.
+     * отдельные медленные кадры, пока Java собирает новые пути кода (прогоны 36–37: шаги с шейдерпаком идут первыми,
+     * худший кадр в них 5–10 мс при срединном 0,4–0,9); срединное от них не зависит.
      */
     static double dbgMedianMs(boolean shade) {
         int n = Math.min(dbgFrames, DBG_DT.length);
@@ -772,7 +782,7 @@ final class HoldField {
                 camZ = -(mv[8] * mv[12] + mv[9] * mv[13] + mv[10] * mv[14]) / s2;
         long ts = System.nanoTime();
         int seen;
-        int[] vc = m.vcol;
+        int[] quads = s.quads, vc = m.vcol, qc = m.qcol;
         // деструктор: цвета и полосы пересчитываются через кадр (полосы бегут 2,2 в секунду — на глаз то же, цена вдвое меньше)
         f.alt = !f.alt;
         boolean lens = FieldLens.wanted() && (wave || FieldLens.debugMode != 0);
@@ -795,11 +805,7 @@ final class HoldField {
             moveNs = System.nanoTime();
             dbgMoved += m.move(wave); // до полосы кромки: она режется по сдвинутой модели
             moveNs = System.nanoTime() - moveNs;
-            m.edgeN = s.bands(m.at, m.sd, vc, m.vglow, m.keep, m.ep, m.ec, 0.12F + k.soft * 0.5F, k.stripe, k.time, k.band, edgePasses(k));
-            m.idx.clear();
-            m.idx.put(m.keep, 0, s.kept);
-            m.idx.flip();
-            m.idxAll = false;
+            m.edgeN = s.bands(m.at, m.sd, vc, m.vglow, qc, m.ep, m.ec, 0.12F + k.soft * 0.5F, k.stripe, k.time, k.band, edgePasses(k));
             m.eposF.clear();
             m.eposF.put(m.ep, 0, m.edgeN * 3);
             m.ecolI.clear();
@@ -811,11 +817,8 @@ final class HoldField {
             moveNs = System.nanoTime();
             dbgMoved += m.move(wave);
             moveNs = System.nanoTime() - moveNs;
-            if (!m.idxAll) {
-                m.idx.clear();
-                m.idx.put(s.quads);
-                m.idx.flip();
-                m.idxAll = true;
+            for (int i = 0; i < qc.length; i++) {
+                qc[i] = vc[quads[i]];
             }
             m.edgeN = 0;
         }
@@ -823,7 +826,7 @@ final class HoldField {
         m.seen = seen;
         if (!reuse) {
             m.colInts.clear();
-            m.colInts.put(vc, 0, s.nv);
+            m.colInts.put(qc);
         }
         long shadeNs = System.nanoTime() - ts;
         if (lens && m.lensOk) {
@@ -842,25 +845,18 @@ final class HoldField {
         GlStateManager.disableAlpha();
         GlStateManager.shadeModel(GL11.GL_SMOOTH);
         gpuBegin();
-        int elems = 0;
         try {
-            // как WorldVertexBufferUploader: массивы вершин из памяти — место и цвет этого кадра, по одному на вершину
-            // оболочки; грани — номерами вершин из памяти. Номера из памяти читаются, только если буфер номеров не
-            // привязан: чужой привязанный буфер снимается на время отрисовки и возвращается
+            // как WorldVertexBufferUploader: массивы вершин из памяти, по 4 вершины на грань. Рисование по номерам вершин
+            // (glDrawElements, данных вчетверо меньше) проверено прогоном 37 и отклонено: перенос вершин дешевле на
+            // 0,02–0,04 мс, но сама отрисовка дороже на 0,03–0,06 мс в каждом кадре, в том числе на спокойном поле
             net.minecraft.client.renderer.OpenGlHelper.glBindBuffer(net.minecraft.client.renderer.OpenGlHelper.GL_ARRAY_BUFFER, 0);
-            elems = GL11.glGetInteger(GL15.GL_ELEMENT_ARRAY_BUFFER_BINDING);
-            if (elems != 0) {
-                GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0);
-            }
             m.pos.position(0);
             m.col.position(0);
             GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 12, m.pos);
             GlStateManager.glEnableClientState(GL11.GL_VERTEX_ARRAY);
             GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 4, m.col);
             GlStateManager.glEnableClientState(GL11.GL_COLOR_ARRAY);
-            if (m.idx.hasRemaining()) {
-                GL11.glDrawElements(GL11.GL_QUADS, m.idx);
-            }
+            GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.quads * 4);
             if (m.edgeN > 0) { // полоса свечения у кромки
                 m.epos.position(0);
                 m.ecol.position(0);
@@ -882,9 +878,6 @@ final class HoldField {
         } catch (Throwable e) {
             arraysBad = true;
             RenderDebug.always(te, "holding field: drawing from vertex arrays failed, field is not drawn: " + e);
-        }
-        if (elems != 0) {
-            GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, elems);
         }
         gpuEnd();
         GlStateManager.resetColor();
