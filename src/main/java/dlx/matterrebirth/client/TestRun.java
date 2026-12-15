@@ -1057,10 +1057,17 @@ public final class TestRun {
         int n = Math.max(1, FieldLens.dbgFrames), g = Math.max(1, FieldLens.dbgGpuN);
         RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest lens %s (%s): %s; drawn in %d frames of %d frames with the field; CPU %.3f ms per frame "
                         + "(of it handing the edge distances over %.3f ms); GPU: copy of the frame %.3f ms, drawing %.3f ms per frame (%d samples); "
-                        + "pixels refracted per frame %d; copied rectangle %d px per frame; fringe: %d silhouette edges per frame, CPU %.3f ms per frame (inside the CPU above); " + FieldOrder.dbgLine(),
+                        + "pixels refracted per frame %d; copied rectangle %d px per frame; " + FieldOrder.dbgLine(),
                 what, mode, FieldLens.status(), FieldLens.dbgFrames, HoldField.dbgFrames, (FieldLens.dbgCpuNs + FieldLens.dbgQueueNs) / 1e6 / n, FieldLens.dbgQueueNs / 1e6 / n,
-                FieldLens.dbgCopyNs / 1e6 / g, FieldLens.dbgDrawNs / 1e6 / g, FieldLens.dbgGpuN, FieldLens.dbgSamples / g, FieldLens.dbgRectPx / n,
-                FieldLens.dbgFinEdges / n, FieldLens.dbgFinNs / 1e6 / n));
+                FieldLens.dbgCopyNs / 1e6 / g, FieldLens.dbgDrawNs / 1e6 / g, FieldLens.dbgGpuN, FieldLens.dbgSamples / g, FieldLens.dbgRectPx / n));
+        // прогон 35: оболочка не рисовалась (вершины разлетались), а строка говорила «ok». В проверках с включённой целиком
+        // оболочкой (режимы пробника 1–3) она обязана закрашивать пиксели, и не больше двух своих прямоугольников (две стороны)
+        long px = FieldLens.dbgSamples / g, rect = FieldLens.dbgRectPx / n;
+        if (later == null && FieldLens.dbgFrames > 0 && FieldLens.dbgGpuN > 0 && FieldLens.debugMode != 0 && (px == 0 || px > rect * 2)) {
+            later = "lens " + what + " (" + mode + "): the shell covers " + px + " px per frame with a copied rectangle of " + rect
+                    + " px - the lens is not drawn where the field is";
+            RenderDebug.always(machine(), "mrtest lens FAILED: " + later);
+        }
         // «finished: done» само не значит, что преломление работало. Прогон из-за линзы не обрывается (остальные замеры
         // нужны все), но в конце вместо «done» будет FAILED с первой причиной
         if (FieldLens.dbgFrames == 0 && later == null) {

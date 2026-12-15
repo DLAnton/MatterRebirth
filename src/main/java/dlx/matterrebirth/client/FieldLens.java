@@ -69,19 +69,6 @@ public final class FieldLens {
      * точке кадра — дрожание кадра шейдерпака (до половины пикселя) и округление, в конце кадра с паком — ещё и его сглаживание.
      */
     private static final float RIM_PX = 2.5F, RIM_MID_PX = 1.0F;
-    /**
-     * ПРАВИЛО (15.12, замечание Антона по записи вплотную к полю): у поля нет жёсткой оптической границы. Оболочка сдвигает
-     * картинку в полную силу до самого контура, и без продолжения фон за полем ломался на контуре ступенькой — прямой
-     * неподвижной линией по настоящей границе модели (с трёх блоков 1–3 пикселя, вплотную — около ста). Вокруг контура идёт
-     * КАЙМА шириной FRINGE блока: каждый кадр находятся рёбра силуэта оболочки (у двух соседних граней одна к камере, другая
-     * от неё), по каждому — полоса наружу по нормалям вершин. На полосе та же программа с теми же числами вершин ребра, сдвиг
-     * умножен на h: 1 у контура (совпадает с оболочкой на том же ребре — стык непрерывен по построению) и 0 у внешнего края
-     * (сдвига нет — стык с нетронутой картинкой тоже непрерывен). Кайма рисуется ПЕРЕД оболочкой: каймы внутренних силуэтов
-     * (рука перед телом) оболочка перекрывает; там, где две каймы легли друг на друга, их сводит прозрачность (тоже h).
-     * Внутри контура картинка не меняется. Ширина — выбор по кадрам раскадровки (0,075 / 0,125 / 0,19 блока, лист fringe_widths.jpg):
-     * чем уже, тем меньше искажение выходит за оболочку, но при сдвиге больше ширины (сила > 1,1) фон у края гнётся круче.
-     */
-    private static final float FRINGE = 0.075F;
 
     /** Для /mrtest lens: 0 — как в игре; 1 — оболочка зелёным без сдвига, с тестом глубины; 2 — то же без теста глубины; 3 — сдвиг в полную силу по всей оболочке. */
     static int debugMode;
@@ -99,11 +86,6 @@ public final class FieldLens {
     private static final class Gpu {
         int vao, vboStatic, vboDyn, ibo, indices;
         float x0, y0, z0, x1, y1, z1;
-        /** Кайма: рёбра оболочки (по 4 числа: две вершины и две грани), стороны граней в этом кадре, буфер полос. */
-        int[] edges;
-        boolean[] face;
-        FloatBuffer fin;
-        int finVao, finVbo;
     }
 
     private static final Entry[] Q = new Entry[MAX];
@@ -124,15 +106,13 @@ public final class FieldLens {
     /** Копия глубины кадра берётся (первая копия прошла без ошибки OpenGL); иначе преломление идёт без защиты от затягивания. */
     private static boolean depthOk = true, depthTried;
     private static String variant = "none";
-    private static int uProj, uMv, uInv, uRect, uK, uA, uB, uM, uG, uF;
+    private static int uProj, uMv, uInv, uRect, uK, uA, uB, uM, uG;
     private static boolean vaoOk, capsRead, timerOk;
 
     // --- замеры для /mrtest lens (мс процессора и видеокарты на свой код) ---
 
     static boolean dbgOn;
     static int dbgFrames, dbgEntries, dbgGpuN;
-    /** Кайма: рёбер силуэта за все кадры замера и время процессора на их поиск. */
-    static long dbgFinEdges, dbgFinNs;
     static long dbgCpuNs, dbgQueueNs, dbgCopyNs, dbgDrawNs, dbgSamples, dbgRectPx;
     private static boolean infoPending;
     private static int[] qCopy, qDraw, qSamp;
@@ -142,7 +122,7 @@ public final class FieldLens {
 
     static void dbgReset() {
         dbgFrames = dbgEntries = dbgGpuN = 0;
-        dbgCpuNs = dbgQueueNs = dbgCopyNs = dbgDrawNs = dbgSamples = dbgRectPx = dbgFinEdges = dbgFinNs = 0;
+        dbgCpuNs = dbgQueueNs = dbgCopyNs = dbgDrawNs = dbgSamples = dbgRectPx = 0;
         infoPending = true;
         qTail = qHead; // замеры, начатые до сброса, в новый счёт не идут
     }
@@ -349,8 +329,6 @@ public final class FieldLens {
         boolean wasBlend = GL11.glIsEnabled(GL11.GL_BLEND), wasDepth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST), wasCull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
         boolean wasMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
         int wasFunc = GL11.glGetInteger(GL11.GL_DEPTH_FUNC);
-        int wasSrc = GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB), wasDst = GL11.glGetInteger(GL14.GL_BLEND_DST_RGB);
-        int wasSrcA = GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA), wasDstA = GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA);
         boolean pack = RenderReplicator.shaderPackInUse();
         // буфер кадра, в который сейчас рисуют: один выход (свой кадр Minecraft) — линза рисует прямо в него; несколько
         // (проход шейдерпака) — через свой буфер с его же цветом и глубиной, иначе испортила бы остальные выходы
@@ -432,10 +410,7 @@ public final class FieldLens {
 
             // смешивание гасится ДО своего буфера кадра: Actinium по нему заново выбирает проход шейдерпака и мог бы
             // вернуть его буфер с несколькими выходами. Дальше до отрисовки BLEND и TEXTURE_2D не переключать
-            // Смешивание теперь ВКЛЮЧЕНО на всю линзу (прозрачность каймы); оболочка пишет альфу 1 — для неё это то же, что без
-            // смешивания. Включается здесь же, до своего буфера и программы, и до выхода не трогается
-            GL14.glBlendFuncSeparate(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA);
-            GL11.glEnable(GL11.GL_BLEND);
+            GL11.glDisable(GL11.GL_BLEND);
             if (many) {
                 if (!target(col, dep, depType, w, h)) {
                     GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, wasDraw);
@@ -491,25 +466,6 @@ public final class FieldLens {
                 // оболочка линзы шире свечения поля (см. RIM_PX): в конце кадра с шейдерпаком — на RIM_PX пикселя (сглаживание
                 // пака размывает светящийся край за геометрию, прогон 27), иначе — на RIM_MID_PX
                 GL20.glUniform2f(uG, (pack && !mid ? RIM_PX : RIM_MID_PX) * 2 / (Math.abs(e.pr[5]) * h), depthOk ? 1 : 0);
-                GL20.glUniform1f(uF, FRINGE);
-                if (!tint) { // кайма по силуэту — до оболочки (см. FRINGE)
-                    long f0 = System.nanoTime();
-                    int fv = fins(e.shell, g, e);
-                    dbgFinNs += System.nanoTime() - f0;
-                    dbgFinEdges += fv / 6;
-                    if (fv > 0) {
-                        finPointers(g);
-                        GL20.glUniform2f(uM, debugMode, 2);
-                        GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, fv);
-                        GL20.glDisableVertexAttribArray(3);
-                        if (vaoOk) {
-                            GL30.glBindVertexArray(g.vao);
-                        } else {
-                            pointers(g);
-                        }
-                    }
-                }
-                GL20.glVertexAttrib1f(3, 0F); // у вершин оболочки aFin = 0
                 // сначала дальняя сторона оболочки, потом ближняя — ближняя ложится поверх (в раскадровке их разводит запись глубины)
                 for (int side = tint ? 1 : 0; side < 2; side++) {
                     GL20.glUniform2f(uM, debugMode, side);
@@ -561,7 +517,6 @@ public final class FieldLens {
             GL11.glDepthMask(wasMask);
             set(GL11.GL_DEPTH_TEST, wasDepth);
             set(GL11.GL_CULL_FACE, wasCull);
-            GL14.glBlendFuncSeparate(wasSrc, wasDst, wasSrcA, wasDstA);
             set(GL11.GL_BLEND, wasBlend);
         }
         return true;
@@ -741,7 +696,7 @@ public final class FieldLens {
             RECT[3] = h;
             return true;
         }
-        float margin = (DIR_MAX * S_MAX * 1.5F * K + FRINGE) * 0.5F * Math.max(Math.abs(e.pr[0]) * w, Math.abs(e.pr[5]) * h) / near + 2;
+        float margin = DIR_MAX * S_MAX * 1.5F * K * 0.5F * Math.max(Math.abs(e.pr[0]) * w, Math.abs(e.pr[5]) * h) / near + 2;
         RECT[0] = Math.max(0, (int) Math.floor(minX - margin));
         RECT[1] = Math.max(0, (int) Math.floor(minY - margin));
         RECT[2] = Math.min(w, (int) Math.ceil(maxX + margin));
@@ -781,127 +736,6 @@ public final class FieldLens {
         }
     }
 
-    /** Рёбра оболочки: у каждого две вершины и две грани (вторая −1 — край сетки, силуэтом не бывает). Один раз на оболочку. */
-    private static void edges(FieldShell s, Gpu g) {
-        int nq = s.quads.length / 4;
-        Map<Long, int[]> map = new java.util.HashMap<>(nq * 4);
-        for (int q = 0; q < nq; q++) {
-            for (int k = 0; k < 4; k++) {
-                int a = s.quads[q * 4 + k], b = s.quads[q * 4 + (k + 1) % 4];
-                if (a == b) {
-                    continue;
-                }
-                long key = a < b ? (long) a << 32 | b : (long) b << 32 | a;
-                int[] r = map.get(key);
-                if (r == null) {
-                    map.put(key, new int[]{a, b, q, -1});
-                } else if (r[3] < 0) {
-                    r[3] = q;
-                }
-            }
-        }
-        int[] out = new int[map.size() * 4];
-        int n = 0;
-        for (int[] r : map.values()) {
-            if (r[3] >= 0) {
-                System.arraycopy(r, 0, out, n, 4);
-                n += 4;
-            }
-        }
-        g.edges = java.util.Arrays.copyOf(out, n);
-        g.face = new boolean[nq];
-    }
-
-    /**
-     * Кайма этого кадра: полосы по рёбрам силуэта в буфере g.fin (на вершину 10 чисел: место, нормаль, расстояния до кромок
-     * и рябь — как у вершины оболочки, и aFin: 0 — на контуре, 1 — внешний край). Возвращает число вершин (6 на ребро).
-     */
-    private static int fins(FieldShell s, Gpu g, Entry e) {
-        if (g.edges == null) {
-            edges(s, g);
-        }
-        // камера в координатах оболочки: uMv · p = 0
-        float[] m = e.mv;
-        float a = m[0], b = m[4], c = m[8], d = m[1], f = m[5], h = m[9], i = m[2], j = m[6], k = m[10];
-        float det = a * (f * k - h * j) - b * (d * k - h * i) + c * (d * j - f * i);
-        if (Math.abs(det) < 1e-12F) {
-            return 0;
-        }
-        float tx = -m[12], ty = -m[13], tz = -m[14];
-        float ex = ((f * k - h * j) * tx + (c * j - b * k) * ty + (b * h - c * f) * tz) / det;
-        float ey = ((h * i - d * k) * tx + (a * k - c * i) * ty + (c * d - a * h) * tz) / det;
-        float ez = ((d * j - f * i) * tx + (b * i - a * j) * ty + (a * f - b * d) * tz) / det;
-        float[] p = s.pos;
-        int[] qd = s.quads;
-        boolean[] face = g.face;
-        for (int q = 0, nq = face.length; q < nq; q++) {
-            int v0 = qd[q * 4] * 3, v1 = qd[q * 4 + 1] * 3, v2 = qd[q * 4 + 2] * 3, v3 = qd[q * 4 + 3] * 3;
-            float ux = p[v2] - p[v0], uy = p[v2 + 1] - p[v0 + 1], uz = p[v2 + 2] - p[v0 + 2];
-            float wx = p[v3] - p[v1], wy = p[v3 + 1] - p[v1 + 1], wz = p[v3 + 2] - p[v1 + 2];
-            face[q] = (uy * wz - uz * wy) * (ex - p[v0]) + (uz * wx - ux * wz) * (ey - p[v0 + 1]) + (ux * wy - uy * wx) * (ez - p[v0 + 2]) > 0;
-        }
-        int[] ed = g.edges;
-        int n = 0;
-        for (int t = 0; t < ed.length; t += 4) {
-            if (face[ed[t + 2]] != face[ed[t + 3]]) {
-                n++;
-            }
-        }
-        if (n == 0) {
-            return 0;
-        }
-        if (g.fin == null || g.fin.capacity() < n * 60) {
-            g.fin = BufferUtils.createFloatBuffer(n * 60 + 6000);
-        }
-        FloatBuffer fb = g.fin;
-        fb.clear();
-        for (int t = 0; t < ed.length; t += 4) {
-            if (face[ed[t + 2]] != face[ed[t + 3]]) {
-                int v1 = ed[t], v2 = ed[t + 1];
-                fin(fb, s, e, v1, 0);
-                fin(fb, s, e, v2, 0);
-                fin(fb, s, e, v1, 1);
-                fin(fb, s, e, v2, 0);
-                fin(fb, s, e, v2, 1);
-                fin(fb, s, e, v1, 1);
-            }
-        }
-        fb.flip();
-        return n * 6;
-    }
-
-    private static void fin(FloatBuffer fb, FieldShell s, Entry e, int v, float out) {
-        int o = v * 3;
-        fb.put(s.pos[o]).put(s.pos[o + 1]).put(s.pos[o + 2]).put(s.nor[o]).put(s.nor[o + 1]).put(s.nor[o + 2]);
-        fb.put(e.dyn.get(o)).put(e.dyn.get(o + 1)).put(e.dyn.get(o + 2)).put(out);
-    }
-
-    /** Буфер каймы залит и привязан: 0 — место, 1 — нормаль, 2 — расстояния до кромок и рябь, 3 — aFin. */
-    private static void finPointers(Gpu g) {
-        boolean fresh = g.finVbo == 0;
-        if (fresh) {
-            g.finVbo = GL15.glGenBuffers();
-            if (vaoOk) {
-                g.finVao = GL30.glGenVertexArrays();
-            }
-        }
-        if (vaoOk) {
-            GL30.glBindVertexArray(g.finVao);
-        }
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, g.finVbo);
-        GL15.glBufferData(GL15.GL_ARRAY_BUFFER, g.fin, GL15.GL_STREAM_DRAW);
-        if (fresh || !vaoOk) {
-            GL20.glVertexAttribPointer(0, 3, GL11.GL_FLOAT, false, 40, 0L);
-            GL20.glVertexAttribPointer(1, 3, GL11.GL_FLOAT, false, 40, 12L);
-            GL20.glVertexAttribPointer(2, 3, GL11.GL_FLOAT, false, 40, 24L);
-            GL20.glVertexAttribPointer(3, 1, GL11.GL_FLOAT, false, 40, 36L);
-            for (int a = 0; a < 3; a++) {
-                GL20.glEnableVertexAttribArray(a);
-            }
-        }
-        GL20.glEnableVertexAttribArray(3);
-    }
-
     /** Откуда программа берёт вершины: 0 — место, 1 — нормаль (постоянный буфер), 2 — расстояния до кромок и рябь (буфер кадра). */
     private static void pointers(Gpu g) {
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, g.vboStatic);
@@ -918,14 +752,13 @@ public final class FieldLens {
     // --- программа ---
 
     private static final String VS = "#version 120\n"
-            + "attribute vec3 aPos;\nattribute vec3 aNor;\nattribute vec3 aDyn;\nattribute float aFin;\n"
-            + "uniform mat4 uProj;\nuniform mat4 uMv;\nuniform vec2 uG;\nuniform float uF;\n"
-            + "varying vec3 vN;\nvarying vec3 vE;\nvarying vec3 vW;\nvarying vec3 vD;\nvarying float vH;\n"
+            + "attribute vec3 aPos;\nattribute vec3 aNor;\nattribute vec3 aDyn;\n"
+            + "uniform mat4 uProj;\nuniform mat4 uMv;\nuniform vec2 uG;\n"
+            + "varying vec3 vN;\nvarying vec3 vE;\nvarying vec3 vW;\nvarying vec3 vD;\n"
             + "void main(){\n"
             + " vec4 e=uMv*vec4(aPos,1.);\n vN=mat3(uMv)*aNor;\n"
-            // шире на uG.x долей высоты кадра (на расстоянии вершины); внешний край каймы (aFin = 1) — ещё на uF блока
-            + " e.xyz+=normalize(vN)*(uG.x*-e.z+aFin*uF);\n"
-            + " vE=e.xyz;\n vW=aPos;\n vD=aDyn;\n vH=1.-aFin;\n"
+            + " e.xyz+=normalize(vN)*(uG.x*-e.z);\n" // шире на uG.x долей высоты кадра (на расстоянии вершины)
+            + " vE=e.xyz;\n vW=aPos;\n vD=aDyn;\n"
             + " gl_Position=uProj*e;\n}\n";
 
     // формула — shellLensMat раскадровки: uA = (сила кромки срыва/волны, 1/ширина², сила кромки формирования, дрожь срыва),
@@ -937,15 +770,14 @@ public final class FieldLens {
     // стороны шириной в долю пикселя показывала по настоящему контуру чужой кусок картинки («леска», замечание Антона).
     private static final String FS = "#version 120\n"
             + "uniform sampler2D uScene;\nuniform sampler2D uDepth;\nuniform vec2 uG;\nuniform vec2 uInv;\nuniform vec4 uRect;\nuniform vec2 uK;\nuniform vec4 uA;\nuniform vec4 uB;\nuniform vec2 uM;\n"
-            + "varying vec3 vN;\nvarying vec3 vE;\nvarying vec3 vW;\nvarying vec3 vD;\nvarying float vH;\n"
+            + "varying vec3 vN;\nvarying vec3 vE;\nvarying vec3 vW;\nvarying vec3 vD;\n"
             + "vec2 at(vec2 uv,vec2 o){\n"
             + " vec2 p=clamp(uv+o,uRect.xy,uRect.zw);\n"
             + " return uG.y>.5&&texture2D(uDepth,p).r<gl_FragCoord.z-.00002?uv:p;\n}\n"
             + "void main(){\n"
             + " vec3 n=normalize(vN);\n"
             + " float away=dot(n,vE);\n"
-            // сторона — только для порядка отрисовки; нормаль НЕ переворачивается (см. ниже); uM.y = 2 — кайма, у неё сторон нет
-            + " if(uM.y<1.5&&(uM.y>.5?away>0.:away<=0.))discard;\n"
+            + " if(uM.y>.5?away>0.:away<=0.)discard;\n" // сторона — только для порядка отрисовки; нормаль НЕ переворачивается (см. ниже)
             + " float dd=vD.x,fd=vD.y;\n"
             + " if(dd<0.||fd<0.)discard;\n"
             + " vec2 uv=gl_FragCoord.xy*uInv;\n"
@@ -958,9 +790,9 @@ public final class FieldLens {
             + " if(s<.01)discard;\n"
             + " float rim=1.-abs(n.z);\n"
             + " vec2 dir=n.xy*(.35+.65*rim)+.22*vec2(sin(vW.y*3.1+uB.z*9.),cos(vW.x*2.7-uB.z*7.));\n"
-            + " vec2 off=dir*s*vH*uK*gl_FragCoord.w;\n" // vH: у оболочки 1, по кайме падает до 0 у внешнего края
+            + " vec2 off=dir*s*uK*gl_FragCoord.w;\n"
             + " vec3 c=vec3(texture2D(uScene,at(uv,off*1.5)).r,texture2D(uScene,at(uv,off)).g,texture2D(uScene,at(uv,off*.5)).b);\n"
-            + " gl_FragColor=vec4(c,min(1.,vH*4.));\n}\n";
+            + " gl_FragColor=vec4(c,1.);\n}\n";
 
     /** Тот же текст для контекста без старого GLSL (core profile): версия 330. */
     static String core(String src, boolean vertex) {
@@ -997,7 +829,6 @@ public final class FieldLens {
         GL20.glBindAttribLocation(p, 0, "aPos");
         GL20.glBindAttribLocation(p, 1, "aNor");
         GL20.glBindAttribLocation(p, 2, "aDyn");
-        GL20.glBindAttribLocation(p, 3, "aFin");
         GL20.glLinkProgram(p);
         GL20.glDeleteShader(v);
         GL20.glDeleteShader(f);
@@ -1034,7 +865,6 @@ public final class FieldLens {
         uB = GL20.glGetUniformLocation(program, "uB");
         uM = GL20.glGetUniformLocation(program, "uM");
         uG = GL20.glGetUniformLocation(program, "uG");
-        uF = GL20.glGetUniformLocation(program, "uF");
         GL20.glUseProgram(program);
         GL20.glUniform1i(GL20.glGetUniformLocation(program, "uScene"), 0);
         GL20.glUniform1i(GL20.glGetUniformLocation(program, "uDepth"), 1);
