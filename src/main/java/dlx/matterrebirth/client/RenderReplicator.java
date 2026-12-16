@@ -230,7 +230,9 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
      * проход 1; проход теней шейдерпака целиком; в точке линзы — свечение пыли, поле (или голограмма), лучи.
      */
     static final int P_CLONE = 0, P_DUST = 1, P_PROJ = 2, P_REST = 3, P_PASS1 = 4, P_SHADOW = 5, P_GLOW = 6, P_FIELD = 7, P_BEAMS = 8;
-    static final long[] PART = new long[9];
+    /** Внутри остатка основного прохода: запись для точки линзы, экранчик, ореол колец с зарядом; внутри прохода теней: клон, пыль, проекторы. */
+    static final int P_NOTE = 9, P_SCREEN = 10, P_RING = 11, P_SH_CLONE = 12, P_SH_DUST = 13, P_SH_PROJ = 14;
+    static final long[] PART = new long[15];
     private static boolean timedNow;
 
     @Override
@@ -334,7 +336,11 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             }
         } else {
         if (!shadowPass()) {
+            long n0 = tm ? System.nanoTime() : 0;
             FieldOrder.note(te, partialTicks, far); // 5н-7: матрицы стоят на модели машины — запомнить для точки линзы
+            if (tm) {
+                PART[P_NOTE] += System.nanoTime() - n0;
+            }
         }
         CloneRenderer.lite = far || !MRConfig.PERFORMANCE.ledPrint;
         CloneRenderer.far = far;
@@ -354,6 +360,10 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             PART[P_DUST] += pc - pb;
             PART[P_PROJ] += pd - pc;
             pParts = pd - pa;
+        } else if (tm) {
+            PART[P_SH_CLONE] += pb - pa;
+            PART[P_SH_DUST] += pc - pb;
+            PART[P_SH_PROJ] += System.nanoTime() - pc;
         }
         if (dbg) {
             long t2 = System.nanoTime();
@@ -381,7 +391,9 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         GlStateManager.disableLighting();
         GlStateManager.disableCull();
 
+        long s0 = tm && !tmShadow ? System.nanoTime() : 0;
         drawScreen(te, partialTicks, deploy);
+        long s1 = tm && !tmShadow ? System.nanoTime() : 0;
         float birth = te.getBirthFlash(partialTicks); // вспышка рождения: свет в камере, ореол колец ярче
         int ringRgb = glowColor(light, Shimmer.color(te.getWorld())); // 5л: этим же цветом — голограмма
         if (!potato && MRConfig.PERFORMANCE.ringGlow && light != BlockReplicator.Light.OFF) {
@@ -390,6 +402,10 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         boolean charged = !potato && MRConfig.PERFORMANCE.ringGlow && !closedLook && te.getLookUu();
         if (charged) {
             drawCharge(te, partialTicks);
+        }
+        if (tm && !tmShadow) {
+            PART[P_SCREEN] += s1 - s0;
+            PART[P_RING] += System.nanoTime() - s1;
         }
         // поле удержания, голограмма и вспышка рождения — в прозрачном проходе (см. выше)
 

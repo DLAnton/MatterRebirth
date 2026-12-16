@@ -76,8 +76,29 @@ final class FieldPar {
         }
     }
 
-    /** Пауза в цикле ожидания. Thread.onSpinWait нет в Java 8, под которую собирается мод: просто пустой шаг (чтения volatile в цикле есть). */
+    /**
+     * Пауза в цикле ожидания: Thread.onSpinWait (Java 9+; игра идёт на новой Java) — ядро в цикле не греется и не мешает
+     * соседнему потоку того же ядра. Мод собирается под Java 8, где этого метода нет, поэтому он ищется при загрузке
+     * класса; не нашёлся — пустой шаг (чтения volatile в цикле есть).
+     */
+    private static final java.lang.invoke.MethodHandle SPIN = spinHandle();
+
+    private static java.lang.invoke.MethodHandle spinHandle() {
+        try {
+            return java.lang.invoke.MethodHandles.publicLookup().findStatic(Thread.class, "onSpinWait", java.lang.invoke.MethodType.methodType(void.class));
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     private static void spinWait() {
+        if (SPIN != null) {
+            try {
+                SPIN.invokeExact();
+            } catch (Throwable t) {
+                // пауза необязательна
+            }
+        }
     }
 
     private static Helper[] helpers;
@@ -117,7 +138,12 @@ final class FieldPar {
 
     /** Выполнить работу из n участков; возвращается, когда все участки сделаны. Только из потока отрисовки. */
     static void run(Job j, int n) {
-        if (n < 2 || !on()) {
+        run(j, n, true);
+    }
+
+    /** То же; par = false — участки подряд в потоке отрисовки (прогрев нового пути кода, см. HoldField.warmed). */
+    static void run(Job j, int n, boolean par) {
+        if (n < 2 || !par || !on()) {
             for (int c = 0; c < n; c++) {
                 j.run(c, n);
             }

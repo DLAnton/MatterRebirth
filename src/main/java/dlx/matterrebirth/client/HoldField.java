@@ -495,15 +495,52 @@ final class HoldField {
     private static final Calc CALC = new Calc();
 
     /**
+     * Прогрев. Новый путь кода Java первые вызовы исполняет медленно (до компиляции), а на нескольких потоках сразу — ещё
+     * в 3–5 раз медленнее, чем на одном: прогон 47 — кадры по 200 мс на первом срыве и первом деструкторе после запуска
+     * игры; вне игры повторено (первый кадр 35 машин: 88 мс на одном потоке, 418 мс на четырёх). Поэтому каждый вид работы
+     * (сочетание признаков вида поля) сначала считается одним потоком, как до FieldPar: WARM_CALLS вызовов, из них
+     * вторая половина — не быстрее чем за WARM_NS (компиляция идёт в фоне и требует времени после первых вызовов).
+     */
+    private static final int WARM_CALLS = 64;
+    private static final long WARM_NS = 2000000000L;
+    private static final int[] WARM_N = new int[1 << 13];
+    private static final long[] WARM_T0 = new long[1 << 13];
+    static int dbgWarmCalls;
+
+    private static boolean warmed(FieldShell.Look k, boolean edge) {
+        int key = (edge ? 1 : 0) | (k.diss >= 0 ? 2 : 0) | (k.form >= 0 ? 4 : 0) | (k.cut >= 0 ? 8 : 0) | (k.tearMode ? 16 : 0) | (k.waveMode ? 32 : 0)
+                | (k.band > 0 ? 64 : 0) | (k.stripe > 0 ? 128 : 0) | (k.rip != null ? 256 : 0) | (k.disp != null ? 512 : 0) | (k.lens != null ? 1024 : 0)
+                | (k.trem > 0 ? 2048 : 0) | (edge && edgePasses(k) > 1 ? 4096 : 0);
+        int n = WARM_N[key];
+        if (n < 0) {
+            return true;
+        }
+        if (n >= WARM_CALLS / 2) {
+            long now = System.nanoTime();
+            if (n == WARM_CALLS / 2) {
+                WARM_T0[key] = now;
+            } else if (n >= WARM_CALLS && now - WARM_T0[key] >= WARM_NS) {
+                WARM_N[key] = -1;
+                return true;
+            }
+        }
+        if (n < WARM_CALLS) {
+            WARM_N[key] = n + 1;
+        }
+        dbgWarmCalls++;
+        return false;
+    }
+
+    /**
      * Полоса кромки участками: каждый участок граней пишет вершины кромки в свой отрезок запаса (EDGE_SLICE вершин), потом
      * отрезки сдвигаются вплотную — порядок вершин тот же, что на одном потоке. Если какому-то участку отрезка не хватило
      * (в проверке вне игры занято не больше 55 %), полоса этого кадра считается заново одним потоком во весь запас.
      */
-    private static int bandsPar(Mesh m, FieldShell.Look k) {
+    private static int bandsPar(Mesh m, FieldShell.Look k, boolean par) {
         FieldShell s = m.shell;
         float w = 0.12F + k.soft * 0.5F;
         int passes = edgePasses(k);
-        if (!FieldPar.on()) {
+        if (!par || !FieldPar.on()) {
             return s.bands(m.at, m.sd, m.vcol, m.vglow, m.qcol, m.ep, m.ec, w, k.stripe, k.time, k.band, passes);
         }
         Calc j = CALC;
@@ -643,6 +680,8 @@ final class HoldField {
     // --- замеры для /mrtest (по правилу Антона 12.12: мс процессора и видеокарты на свой код, не FPS) ---
 
     static long dbgSumNs, dbgWorstNs, dbgShadeNs, dbgGpuNs, dbgMoveNs, dbgMoved;
+    /** Время процессора на сами вызовы отрисовки оболочки и полосы кромки (состояние OpenGL, массивы вершин), нс с начала игры. */
+    static long dbgDrawNs;
     /** Время каждого кадра с прошлого dbgReset (нс): поле целиком и его расчёт (цвета вершин, модель, полоса кромки). */
     private static final int[] DBG_DT = new int[4096], DBG_SHADE = new int[4096];
 
@@ -954,7 +993,8 @@ final class HoldField {
             j.wave = wave;
             j.doMove = wave || m.moved;
             j.phase = 0;
-            FieldPar.run(j, CHUNKS);
+            boolean par = warmed(k, edge);
+            FieldPar.run(j, CHUNKS, par);
             seen = 0;
             int mvN = 0, mvAny = 0;
             for (int i = 0; i < CHUNKS; i++) {
@@ -968,7 +1008,7 @@ final class HoldField {
                 moveNs = System.nanoTime() - moveNs;
             }
             if (edge) {
-                m.edgeN = bandsPar(m, k);
+                m.edgeN = bandsPar(m, k, par);
                 m.eposF.clear();
                 m.eposF.put(m.ep, 0, m.edgeN * 3);
                 m.ecolI.clear();
@@ -977,7 +1017,7 @@ final class HoldField {
                 dbgEdgeSum += m.edgeN;
             } else {
                 j.phase = 1;
-                FieldPar.run(j, CHUNKS);
+                FieldPar.run(j, CHUNKS, par);
                 m.edgeN = 0;
             }
             j.m = null;
@@ -999,6 +1039,7 @@ final class HoldField {
             f.lFeet = CloneRenderer.feetPx(te, partialTicks);
         }
 
+        long td = System.nanoTime();
         GlStateManager.enableBlend();
         GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
         GlStateManager.depthMask(false);
@@ -1048,6 +1089,7 @@ final class HoldField {
         GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
         GlStateManager.disableBlend();
         GlStateManager.popMatrix();
+        dbgDrawNs += System.nanoTime() - td;
 
         long dt = System.nanoTime() - t0;
         if (dbgFrames < DBG_DT.length) {
