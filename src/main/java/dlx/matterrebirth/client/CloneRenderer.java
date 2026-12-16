@@ -2558,6 +2558,7 @@ final class CloneRenderer {
             }
         }
         tess.draw();
+        RenderDebug.drew();
     }
 
     /** Клетки (Cells) застывшего тела в группу b: ключ — порядок снятия, свечение — набор 1, клетки — в rec для пыли. */
@@ -4903,6 +4904,7 @@ final class CloneRenderer {
             buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_TEX_COLOR_NORMAL);
             boxes(new Box(buf, yLo, yHi, tint, mode), layer, part, slim);
             tess.draw();
+            RenderDebug.drew();
             GlStateManager.popMatrix();
         }
     }

@@ -356,6 +356,7 @@ final class BirthEffects {
                 GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 4, m.col);
                 GlStateManager.glEnableClientState(GL11.GL_COLOR_ARRAY);
                 GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.verts);
+                RenderDebug.drew();
                 GlStateManager.glDisableClientState(GL11.GL_COLOR_ARRAY);
                 GlStateManager.glDisableClientState(GL11.GL_VERTEX_ARRAY);
             } catch (Throwable e) { // как у объёмного поля (HoldField): отказ массивов вершин — контур не рисуется, кадр цел
@@ -430,6 +431,7 @@ final class BirthEffects {
             }
         }
         tess.draw();
+        RenderDebug.drew();
     }
 
     private static final float[] SEG = new float[3];
@@ -497,6 +499,7 @@ final class BirthEffects {
             fx(buf, FX0, y, FZ1, edge);
         }
         tess.draw();
+        RenderDebug.drew();
         GlStateManager.shadeModel(GL11.GL_FLAT);
         GlStateManager.enableAlpha();
         GlStateManager.depthMask(true);

@@ -1213,6 +1213,7 @@ public final class CloneDissolve {
             drawSeeds(s, buf, dt, feet, now, s.cam);
             qFlush(buf);
             tess.draw();
+            RenderDebug.drew();
         }
         // светящаяся пыль рисуется позже, в прозрачном проходе (renderDustGlow): в основном проходе шейдерпак клал облака
         // поверх пыли там, где за ней небо (видео Антона 13.12)
@@ -1325,6 +1326,7 @@ public final class CloneDissolve {
         qAlpha = 255;
         qFlush(buf);
         tess.draw();
+        RenderDebug.drew();
         GlStateManager.depthMask(true);
         GlStateManager.disableBlend();
         GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);

@@ -294,6 +294,7 @@ final class RevealMesh {
             }
         }
         tess.draw();
+        RenderDebug.drew();
     }
 
     static final class Builder {

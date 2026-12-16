@@ -1250,6 +1250,7 @@ final class HoldField {
                 GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 4, m.col);
                 GlStateManager.glEnableClientState(GL11.GL_COLOR_ARRAY);
                 GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.quads * 4);
+                RenderDebug.drew();
                 if (m.edgeN > 0) { // полоса свечения у кромки
                     m.epos.position(0);
                     m.ecol.position(0);
@@ -1264,6 +1265,7 @@ final class HoldField {
                     // срыв — в два слоя: в три его красный с зелёным насыщались в золото, а хвост полосы расплывался (прогон 16)
                     for (int i = edgePasses(k); i > 0; i--) {
                         GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.edgeN);
+                        RenderDebug.drew();
                     }
                 }
                 GlStateManager.glDisableClientState(GL11.GL_COLOR_ARRAY);

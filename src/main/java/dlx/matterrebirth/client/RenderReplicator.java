@@ -202,8 +202,14 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         // полем линза не трогает (проверка глубины), значит, и свечение на ней; пылинка за полем гнётся вместе со своим
         boolean tm = dbgTiming || RenderDebug.on();
         long q0 = tm ? System.nanoTime() : 0;
+        if (tm) {
+            cnt(-1);
+        }
         CloneDissolve.renderDustGlow(te);
         long q1 = tm ? System.nanoTime() : 0;
+        if (tm) {
+            cnt(P_GLOW);
+        }
         float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240F, 240F);
         GlStateManager.disableTexture2D();
@@ -225,8 +231,12 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         GlStateManager.enableTexture2D();
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
         long q2 = tm ? System.nanoTime() : 0;
+        if (tm) {
+            cnt(P_FIELD);
+        }
         LaserProjectors.renderBeams(te, partialTicks, HoldField.lensSplit(te) ? LaserProjectors.BEAMS_BEHIND : LaserProjectors.BEAMS_ALL);
         if (tm) {
+            cnt(P_BEAMS);
             PART[P_GLOW] += q1 - q0;
             PART[P_FIELD] += q2 - q1;
             PART[P_BEAMS] += System.nanoTime() - q2;
@@ -250,6 +260,20 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
     static final int P_CLONE = 0, P_DUST = 1, P_PROJ = 2, P_REST = 3, P_PASS1 = 4, P_SHADOW = 5, P_GLOW = 6, P_FIELD = 7, P_BEAMS = 8;
     /** Внутри остатка основного прохода: запись для точки линзы, экранчик, ореол колец с зарядом; внутри прохода теней: клон, пыль, проекторы. */
     static final int P_NOTE = 9, P_SCREEN = 10, P_RING = 11, P_SH_CLONE = 12, P_SH_DUST = 13, P_SH_PROJ = 14;
+    /** Вызовы отрисовки по тем же частям (списки отображения и прямые), с начала игры; считаются вместе с замером времени. */
+    static final long[] PART_LISTS = new long[15], PART_DRAWS = new long[15];
+    private static long cntLists, cntDraws;
+
+    /** Вызовы с прошлой отметки — в часть part (−1 — только отметка). */
+    private static void cnt(int part) {
+        long l = RenderDebug.dbgLists, d = RenderDebug.dbgDraws;
+        if (part >= 0) {
+            PART_LISTS[part] += l - cntLists;
+            PART_DRAWS[part] += d - cntDraws;
+        }
+        cntLists = l;
+        cntDraws = d;
+    }
     static final long[] PART = new long[15];
     private static boolean timedNow;
 
@@ -369,12 +393,24 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         CloneDissolve.shadow = shadowPass();
         RenderDebug.beginCalls();
         long pa = tm ? System.nanoTime() : 0;
+        if (tm) {
+            cnt(-1);
+        }
         CloneRenderer.render(this, te, partialTicks); // клон первым: стекло ложится поверх
         long pb = tm ? System.nanoTime() : 0;
+        if (tm) {
+            cnt(tmShadow ? P_SH_CLONE : P_CLONE);
+        }
         CloneDissolve.renderDust(te, partialTicks); // 5н-1: пыль отката и распада — после клона, до стекла
         long t1 = dbg ? System.nanoTime() : 0;
         long pc = tm ? System.nanoTime() : 0;
+        if (tm) {
+            cnt(tmShadow ? P_SH_DUST : P_DUST);
+        }
         LaserProjectors.renderSolid(te, partialTicks); // проекторы и штанги (5з); положения — раз за кадр, здесь
+        if (tm) {
+            cnt(tmShadow ? P_SH_PROJ : P_PROJ);
+        }
         if (tm && !tmShadow) {
             long pd = System.nanoTime();
             PART[P_CLONE] += pb - pa;
@@ -413,8 +449,14 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         GlStateManager.disableCull();
 
         long s0 = tm && !tmShadow ? System.nanoTime() : 0;
+        if (tm) {
+            cnt(-1);
+        }
         drawScreen(te, partialTicks, deploy);
         long s1 = tm && !tmShadow ? System.nanoTime() : 0;
+        if (tm) {
+            cnt(tmShadow ? P_SHADOW : P_SCREEN);
+        }
         float birth = te.getBirthFlash(partialTicks); // вспышка рождения: свет в камере, ореол колец ярче
         int ringRgb = glowColor(light, Shimmer.color(te.getWorld())); // 5л: этим же цветом — голограмма
         boolean ringsLit = !potato && MRConfig.PERFORMANCE.ringGlow && light != BlockReplicator.Light.OFF;
@@ -423,6 +465,9 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             // ореол колец и заряд излучателей — одним вызовом отрисовки: оба складываются со светом при одном состоянии
             // OpenGL, а с шейдерпаком каждый отдельный вызов стоил ~25 мкс на машину (прогон 48: 1,8 мс на 35 машин)
             drawLights(ringsLit, ringRgb, ringsLit ? deploy >= 0 ? ReplicatorDeploy.ringFlash(deploy) : 1 + 2 * birth : 0, charged, te, partialTicks);
+        }
+        if (tm) {
+            cnt(tmShadow ? P_SHADOW : P_RING); // в проходе теней экранчик и ореол — в одну строку «остальное»
         }
         if (tm && !tmShadow) {
             PART[P_SCREEN] += s1 - s0;
@@ -518,6 +563,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         if (deploy >= 0 && deploy < SCREEN_REAL) {
             deployScreen(buf, deploy);
             tess.draw();
+            RenderDebug.drew();
             return;
         }
         float time = te.getWorld().getTotalWorldTime() % 24000 + partialTicks;
@@ -554,6 +600,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             deployScreenTail(buf, te, deploy);
         }
         tess.draw();
+        RenderDebug.drew();
         if (RenderDebug.on()) {
             // как читается экранчик: деления, текущее (цвет и мигание), лампочки (0 нет, 1 ровно, 2 медленно, 3 быстро)
             String cur = !te.getLookCurrent() ? "look not current" : stage >= TileReplicator.STAGES ? "no current (done)"
@@ -698,6 +745,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             charge(buf, te, partialTicks);
         }
         tess.draw();
+        RenderDebug.drew();
 
         GlStateManager.shadeModel(GL11.GL_FLAT);
         GlStateManager.enableAlpha();

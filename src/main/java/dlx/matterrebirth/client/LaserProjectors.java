@@ -769,6 +769,7 @@ final class LaserProjectors {
                 projector(buf, i, p.sy, smooth(p.out), lens, false);
             }
             tess.draw();
+            RenderDebug.drew();
         }
         GlStateManager.enableCull();
         GlStateManager.enableLighting();
@@ -1006,6 +1007,7 @@ final class LaserProjectors {
             }
         }
         tess.draw();
+        RenderDebug.drew();
 
         GlStateManager.shadeModel(GL11.GL_FLAT);
         GlStateManager.depthMask(true);

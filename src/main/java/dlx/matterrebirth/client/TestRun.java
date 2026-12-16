@@ -1168,7 +1168,8 @@ public final class TestRun {
     private static long lLastMod, lLastT;
     private static final long[] L_PART0 = new long[RenderReplicator.PART.length + 11];
     private static int lWarm0, lGpuJobs0;
-    private static long lGpuNs0;
+    private static long lGpuNs0, lLists0, lDraws0, lQuads0;
+    private static final long[] L_LISTS0 = new long[RenderReplicator.PART_LISTS.length], L_DRAWS0 = new long[RenderReplicator.PART_DRAWS.length];
 
     /** Счётчики частей: части отрисовщика, затем воксели и пыль (CloneDissolve), поле (HoldField), голограмма, точка линзы. */
     private static void loadParts(long[] to) {
@@ -1256,6 +1257,11 @@ public final class TestRun {
         lWarm0 = HoldField.dbgWarmCalls;
         lGpuJobs0 = FieldGpu.dbgJobs;
         lGpuNs0 = FieldGpu.dbgNs;
+        lLists0 = RenderDebug.dbgLists;
+        lDraws0 = RenderDebug.dbgDraws;
+        lQuads0 = CloneDissolve.dbgQuads;
+        System.arraycopy(RenderReplicator.PART_LISTS, 0, L_LISTS0, 0, L_LISTS0.length);
+        System.arraycopy(RenderReplicator.PART_DRAWS, 0, L_DRAWS0, 0, L_DRAWS0.length);
         MRConfig.DEBUG.debugLog = false;
         RenderReplicator.dbgTiming = true;
         lSampling = true;
@@ -1311,6 +1317,23 @@ public final class TestRun {
                 p[b], p[b + 1], p[b + 2], p[b + 3], p[b + 4], p[b + 5], p[b + 6], p[b + 7], p[b + 9], p[b + 10], HoldField.dbgWarmCalls - lWarm0,
                 p[RenderReplicator.P_NOTE], p[RenderReplicator.P_SCREEN], p[RenderReplicator.P_RING],
                 p[RenderReplicator.P_SH_CLONE], p[RenderReplicator.P_SH_DUST], p[RenderReplicator.P_SH_PROJ]));
+        // вызовы отрисовки по частям: «списки + прямые» на кадр экрана на все машины; остальное — линза, части лучей перед полем
+        StringBuilder cs = new StringBuilder();
+        String[] names = {"clone", "solid particles", "projectors", null, null, "shadow pass: screen and lights", "dust glow", "field", "beams", null, "screen",
+                "ring lights", "shadow pass: clone", "shadow pass: particles", "shadow pass: projectors"};
+        long partSum = 0;
+        for (int i = 0; i < names.length; i++) {
+            long l = RenderReplicator.PART_LISTS[i] - L_LISTS0[i], d = RenderReplicator.PART_DRAWS[i] - L_DRAWS0[i];
+            partSum += l + d;
+            if (names[i] != null) {
+                cs.append(cs.length() > 0 ? ", " : "").append(names[i]).append(String.format(Locale.ROOT, " %.1f + %.1f", l / (double) fr, d / (double) fr));
+            }
+        }
+        long lists = RenderDebug.dbgLists - lLists0, draws = RenderDebug.dbgDraws - lDraws0;
+        RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load calls %s (%s), drawing calls per screen frame for all machines (display lists + direct): %s, "
+                        + "lens and the rest %.1f; in all %.1f lists and %.1f direct calls (%.1f per machine); faces of matter particles and dust per frame %.0f",
+                what, mode, cs, (lists + draws - partSum) / (double) fr, lists / (double) fr, draws / (double) fr, (lists + draws) / (double) fr / machines,
+                (CloneDissolve.dbgQuads - lQuads0) / (double) fr));
         expect(n > 0, "load: no screen frames were measured in the window (" + what + ", " + mode + ")");
     }
 

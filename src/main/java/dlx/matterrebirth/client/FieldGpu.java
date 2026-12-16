@@ -256,6 +256,7 @@ final class FieldGpu {
         GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 16, 12);
         GlStateManager.glEnableClientState(GL11.GL_COLOR_ARRAY);
         GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, verts);
+        RenderDebug.drew();
         GlStateManager.glDisableClientState(GL11.GL_COLOR_ARRAY);
         GlStateManager.glDisableClientState(GL11.GL_VERTEX_ARRAY);
         OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);

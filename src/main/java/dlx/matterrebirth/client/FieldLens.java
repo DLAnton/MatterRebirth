@@ -490,6 +490,7 @@ public final class FieldLens {
                 for (int side = tint ? 1 : 0; side < 2; side++) {
                     GL20.glUniform2f(uM, debugMode, side);
                     GL11.glDrawElements(GL11.GL_TRIANGLES, g.indices, GL11.GL_UNSIGNED_INT, 0L);
+                    RenderDebug.drew();
                 }
                 if (!vaoOk) {
                     for (int a = 0; a < 3; a++) {
