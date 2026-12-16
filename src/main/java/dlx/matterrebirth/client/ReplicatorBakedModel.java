@@ -2,10 +2,13 @@ package dlx.matterrebirth.client;
 
 import dlx.matterrebirth.MatterRebirth;
 import dlx.matterrebirth.block.BlockReplicator;
+import dlx.matterrebirth.init.MRConfig;
 import dlx.matterrebirth.tile.TileReplicator;
 import net.minecraft.block.state.IBlockState;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.block.model.IBakedModel;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.vertex.VertexFormat;
 import net.minecraft.util.BlockRenderLayer;
 import net.minecraft.util.EnumFacing;
@@ -40,13 +43,19 @@ public class ReplicatorBakedModel extends BakedModelWrapper<IBakedModel> {
         if (state != null && !deploy && state.getPropertyKeys().contains(BlockReplicator.DEPLOY)) {
             TileReplicator.openModelBuilds++; // 5и: чанк с обычной моделью собран (смена фазы развёртывания)
         }
+        // 5н-11, Potato: колба закрыта ламелями — грани стекла идут в непрозрачный слой с текстурой ламелей по цвету колец
+        boolean potato = MRConfig.potato() && state != null && state.getPropertyKeys().contains(BlockReplicator.LIGHT);
         List<BakedQuad> out = new ArrayList<>(all.size());
         for (BakedQuad quad : all) {
             if (deploy && isCoverBand(state, quad)) {
                 continue;
             }
             if (isGlass(quad)) {
-                if (layer == null || translucent) {
+                if (potato) {
+                    if (layer == null || !translucent) {
+                        out.add(shutter(quad, state.getValue(BlockReplicator.LIGHT)));
+                    }
+                } else if (layer == null || translucent) {
                     out.add(unshaded(quad));
                 }
             } else if (layer == null || !translucent) {
@@ -87,6 +96,30 @@ public class ReplicatorBakedModel extends BakedModelWrapper<IBakedModel> {
     }
 
     private static volatile boolean reportedShade;
+
+    /**
+     * 5н-11, Potato: грань стекла с текстурой закрытой колбы replicator_shutter_<цвет колец> (тот же прямоугольник
+     * текстуры 64×64, что у стекла: uv пересчитываются со спрайта стекла на спрайт ламелей). Затеняется по сторонам света,
+     * как корпус (у стекла затенение снято).
+     */
+    private static BakedQuad shutter(BakedQuad quad, BlockReplicator.Light light) {
+        TextureAtlasSprite from = quad.getSprite();
+        TextureAtlasSprite to = Minecraft.getMinecraft().getTextureMapBlocks()
+                .getAtlasSprite("matterrebirth:blocks/replicator_shutter_" + light.getName());
+        VertexFormat format = quad.getFormat();
+        int[] data = quad.getVertexData().clone();
+        int stride = format.getIntegerSize(), uv = format.getUvOffsetById(0) / 4, color = format.hasColor() ? format.getColorOffset() / 4 : -1;
+        for (int v = 0; v < 4 && (v + 1) * stride <= data.length; v++) {
+            int o = v * stride + uv;
+            float u16 = from.getUnInterpolatedU(Float.intBitsToFloat(data[o])), v16 = from.getUnInterpolatedV(Float.intBitsToFloat(data[o + 1]));
+            data[o] = Float.floatToRawIntBits(to.getInterpolatedU(u16));
+            data[o + 1] = Float.floatToRawIntBits(to.getInterpolatedV(v16));
+            if (color >= 0) {
+                data[v * stride + color] = -1;
+            }
+        }
+        return new BakedQuad(data, -1, quad.getFace(), to, true, format);
+    }
 
     /**
      * 5и: грань пояса, по которой ходит крышка паза: у верхней части — лицевая (y 14..16 модели), у нижней — боковые

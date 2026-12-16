@@ -113,11 +113,47 @@ public class ProxyClient extends Proxy {
         if ("textures".equals(event.getMap().getBasePath())) {
             event.getMap().setTextureEntry(new ShimmerSprite(ShimmerSprite.FLOOR));
             event.getMap().setTextureEntry(new ShimmerSprite(ShimmerSprite.CEILING));
+            // 5н-11, Potato: закрытая колба (ламели) по цветам колец; в моделях их нет — ReplicatorBakedModel ставит вместо стекла
+            event.getMap().setTextureEntry(new ShimmerSprite(ShimmerSprite.SHUTTER));
+            for (String light : new String[]{"off", "idle", "grow", "wait", "alert", "ok"}) {
+                event.getMap().registerSprite(new net.minecraft.util.ResourceLocation("matterrebirth", "blocks/replicator_shutter_" + light));
+            }
             // 5з: белая плитка для линз и штанг лазерных проекторов (цвет — вершинами), в моделях её нет
             event.getMap().registerSprite(new net.minecraft.util.ResourceLocation("matterrebirth", "blocks/replicator_white"));
             // корпус проекторов (облик «Скошенная оправа», Антон 22.11), в моделях его тоже нет
             event.getMap().registerSprite(new net.minecraft.util.ResourceLocation("matterrebirth", "blocks/replicator_projector"));
         }
+    }
+
+    /** 5н-11: вид колбы (закрыта ламелями при Potato), с которым собраны чанки машин. */
+    private static boolean potatoShown;
+
+    /**
+     * 5н-11: пресет Potato включили или выключили — модели машин пересобрать (стекло ↔ ламели). В конце тика клиента, не из
+     * отрисовки; только блоки загруженных машин.
+     */
+    @SubscribeEvent
+    public static void onClientTickQuality(net.minecraftforge.fml.common.gameevent.TickEvent.ClientTickEvent event) {
+        if (event.phase != net.minecraftforge.fml.common.gameevent.TickEvent.Phase.END) {
+            return;
+        }
+        boolean potato = dlx.matterrebirth.init.MRConfig.potato();
+        if (potato == potatoShown) {
+            return;
+        }
+        potatoShown = potato;
+        net.minecraft.world.World world = Minecraft.getMinecraft().world;
+        if (world == null) {
+            return;
+        }
+        int n = 0;
+        for (net.minecraft.tileentity.TileEntity t : world.loadedTileEntityList) {
+            if (t instanceof TileReplicator) {
+                world.markBlockRangeForRenderUpdate(t.getPos(), t.getPos().up());
+                n++;
+            }
+        }
+        MatterRebirth.LOG.info("Effects quality: Potato {} - {} machine models rebuilt", potato ? "on" : "off", n);
     }
 
     /** Модели машины: стекло отдельно от корпуса (корпус в непрозрачном слое, стекло в полупрозрачном). */

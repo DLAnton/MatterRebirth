@@ -134,7 +134,7 @@ public final class TestRun {
     /** Возврат взгляда прошлого шага ждёт, пока снимется его конечный снимок. */
     private static Runnable afterShot;
     /** /mrtest dissolve: режим, причина провала из проверки шага, замеры. */
-    private static boolean dissolve, wasDissolve, lensOnly, wasLens, holoOnly;
+    private static boolean dissolve, wasDissolve, lensOnly, wasLens, holoOnly, qualityOnly;
     /** /mrtest dissolve (5н-1+): сколько сеток было готово к началу прогона; предел худшего кадра распада, нс. */
     private static int builtStart, stageMark;
     private static final long WORST_FRAME_NS = 8_000_000;
@@ -181,7 +181,7 @@ public final class TestRun {
 
         @Override
         public String getUsage(ICommandSender sender) {
-            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest lens | /mrtest holo | /mrtest stop";
+            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest lens | /mrtest holo | /mrtest quality | /mrtest stop";
         }
 
         @Override
@@ -210,7 +210,8 @@ public final class TestRun {
             int a0 = 0;
             lensOnly = args.length > 0 && "lens".equals(args[0]);
             holoOnly = args.length > 0 && "holo".equals(args[0]);
-            dissolve = lensOnly || holoOnly || args.length > 0 && "dissolve".equals(args[0]);
+            qualityOnly = args.length > 0 && "quality".equals(args[0]);
+            dissolve = lensOnly || holoOnly || qualityOnly || args.length > 0 && "dissolve".equals(args[0]);
             if (dissolve) {
                 a0 = 1;
             }
@@ -286,6 +287,11 @@ public final class TestRun {
         MRConfig.PERFORMANCE.fieldLens = true;
         FieldLens.debugMode = 0;
         wasDensity = MRConfig.PERFORMANCE.matterParticles;
+        wasQuality = MRConfig.PERFORMANCE.effectsQuality;
+        wasDeploy = MRConfig.PERFORMANCE.deployAnimation;
+        if (MRConfig.potato()) { // прогоны идут с открытой колбой; пресет вернётся в конце (пункты пресета тест выставляет сам)
+            MRConfig.PERFORMANCE.effectsQuality = MRConfig.EffectsQuality.CUSTOM;
+        }
         wasLasers = MRConfig.PERFORMANCE.laserProjectors;
         wasShadows = MRConfig.PERFORMANCE.cloneShadows;
         wasDissolve = MRConfig.PERFORMANCE.cloneDissolve;
@@ -306,14 +312,14 @@ public final class TestRun {
         MRConfig.DEBUG.debugReplicatorSpeed = runSpeed = speed;
         shotNo = 0;
         shotRun = new java.text.SimpleDateFormat("yyyy-MM-dd_HH.mm.ss").format(new java.util.Date());
-        steps = lensOnly ? planLens() : holoOnly ? planHolo() : dissolve ? planDissolve() : plan();
+        steps = lensOnly ? planLens() : holoOnly ? planHolo() : qualityOnly ? planQuality() : dissolve ? planDissolve() : plan();
         index = 0;
         holding = false;
         waitStart = runStart = lastMove = System.currentTimeMillis();
         pausedAt = 0;
         shown = 0;
         lastPlace = -1;
-        RenderDebug.always(te, "mrtest" + (lensOnly ? " lens" : holoOnly ? " holo" : dissolve ? " dissolve" : "") + " started: speed x" + speed + ", " + steps.size() + " steps, machine "
+        RenderDebug.always(te, "mrtest" + (lensOnly ? " lens" : holoOnly ? " holo" : qualityOnly ? " quality" : dissolve ? " dissolve" : "") + " started: speed x" + speed + ", " + steps.size() + " steps, machine "
                 + TestBench.note() + ", player at " + String.format(Locale.ROOT, "%.1f %.1f %.1f", homeX, homeY, homeZ) + ", config before: debugLog " + wasLog
                 + ", ledPrint " + wasLed + ", laserProjectors " + wasLasers + ", cloneShadows " + wasShadows
                 + ", detailDistance " + MRConfig.PERFORMANCE.detailDistance);
@@ -957,12 +963,16 @@ public final class TestRun {
         Runnable none = () -> {
         };
         BooleanSupplier idle = () -> machine() != null && !machine().isDecaying() && !machine().getPattern().isEmpty();
-        s.add(new Step("hologram (" + mode + "): power on, muscles from 40%, the field forms, 4.5 s", idle, () -> {
+        // прогон 40: тело после grow4 появлялось через ~3 с (строятся сетки стадии), и снимки формирования шли с пустой
+        // камерой — сначала тело, потом формирование поля
+        s.add(new Step("hologram (" + mode + "): power on, muscles from 40%, the body appears, 3.5 s", idle, () -> {
             MRConfig.PERFORMANCE.hologram = true;
             MRConfig.PERFORMANCE.fieldVolume = false;
             MRConfig.PERFORMANCE.fieldRipple = false;
             server("poweron");
             server("grow4");
+        }, 3500, none));
+        s.add(new Step("hologram (" + mode + "): the field forms, 4.5 s", () -> true, () -> {
             HoldField.debugForm(machine());
             holoMark();
         }, 4500, () -> {
@@ -1006,6 +1016,208 @@ public final class TestRun {
             MRConfig.PERFORMANCE.fieldVolume = true;
             server("pattern");
         }));
+    }
+
+    // --- 5н-11: пресеты «Качество эффектов» ---
+
+    private static MRConfig.EffectsQuality wasQuality = MRConfig.EffectsQuality.HIGH;
+    private static boolean wasDeploy = true;
+    private static long qNs, qOrderNs;
+    private static int qFrames, qPotato;
+
+    private static void quality(MRConfig.EffectsQuality q) {
+        MRConfig.PERFORMANCE.effectsQuality = q;
+        MRConfig.applyPreset(q);
+    }
+
+    private static void qualityMark() {
+        qNs = RenderReplicator.dbgNs;
+        qOrderNs = FieldOrder.dbgNs;
+        qFrames = RenderReplicator.dbgFrames;
+        qPotato = RenderReplicator.dbgPotatoFrames;
+    }
+
+    private static void qualityLine(String what, String mode) {
+        int n = RenderReplicator.dbgFrames - qFrames;
+        MRConfig.Performance p = MRConfig.PERFORMANCE;
+        RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest quality %s (%s): machine drawing %.3f ms per frame over %d frames (CPU side: the renderer in both passes "
+                        + "plus glows and lens at their point in the frame), frames with the closed chamber %d; cloneDissolve %s, matterParticles %d, fieldVolume %s, fieldRipple %s, "
+                        + "fieldLens %s, deployAnimation %s, field state %s",
+                what, mode, n == 0 ? 0 : (RenderReplicator.dbgNs - qNs + FieldOrder.dbgNs - qOrderNs) / 1e6 / n, n, RenderReplicator.dbgPotatoFrames - qPotato,
+                p.cloneDissolve, p.matterParticles, p.fieldVolume, p.fieldRipple, p.fieldLens, p.deployAnimation, HoldField.debugState(machine())));
+    }
+
+    /** Пресет ↔ пункты без окна: набор совпадает сам с собой, правка пункта включает «Своё», выбор набора расставляет пункты, наборы с голограммой не трогают рябь и преломление. Файл настроек не пишется. */
+    private static void qualityLogic() {
+        MRConfig.Performance p = MRConfig.PERFORMANCE;
+        StringBuilder log = new StringBuilder();
+        for (MRConfig.EffectsQuality q : MRConfig.EffectsQuality.values()) {
+            if (q == MRConfig.EffectsQuality.CUSTOM) {
+                continue;
+            }
+            quality(q);
+            expect(MRConfig.matches(q), "quality: preset " + q + " does not match its own values");
+            log.append(q).append(" [dissolve ").append(p.cloneDissolve).append(", particles ").append(p.matterParticles).append(", volume ").append(p.fieldVolume)
+                    .append(", ripple ").append(p.fieldRipple).append(", lens ").append(p.fieldLens).append(", deploy ").append(p.deployAnimation).append("] ");
+        }
+        MRConfig.settleQuality(); // сейчас HIGH: запомнить
+        p.fieldLens = false; // правка пункта вручную
+        boolean a = MRConfig.settleQuality() && p.effectsQuality == MRConfig.EffectsQuality.CUSTOM;
+        expect(a, "quality: a hand-changed option did not switch the preset to CUSTOM: " + p.effectsQuality);
+        p.effectsQuality = MRConfig.EffectsQuality.MEDIUM; // выбор набора
+        boolean b = MRConfig.settleQuality() && MRConfig.matches(MRConfig.EffectsQuality.MEDIUM) && p.matterParticles == 25 && !p.fieldLens && p.fieldRipple;
+        expect(b, "quality: choosing MEDIUM did not set its options");
+        p.fieldLens = true; // значение игрока; набор с голограммой его не трогает
+        p.effectsQuality = MRConfig.EffectsQuality.LOW;
+        boolean c = MRConfig.settleQuality() && p.effectsQuality == MRConfig.EffectsQuality.LOW && !p.fieldVolume && p.fieldLens && p.fieldRipple && p.matterParticles == 0;
+        expect(c, "quality: choosing LOW must set the hologram look and keep ripple and refraction values");
+        quality(MRConfig.EffectsQuality.HIGH);
+        MRConfig.settleQuality();
+        RenderDebug.always(machine(), "mrtest quality logic: presets " + log + "| hand change -> CUSTOM " + a + ", choose MEDIUM -> options set " + b
+                + ", choose LOW keeps ripple and refraction " + c);
+    }
+
+    private static QualityEntry qEntry(net.minecraftforge.fml.client.config.GuiConfig g, String name) {
+        for (net.minecraftforge.fml.client.config.GuiConfigEntries.IConfigEntry e : g.entryList.listEntries) {
+            if (e instanceof QualityEntry && name.equals(e.getName())) {
+                return (QualityEntry) e;
+            }
+        }
+        return null;
+    }
+
+    private static void qPress(QualityEntry e, String until) {
+        for (int i = 0; i < 8 && !until.equals(e.getCurrentValue()); i++) {
+            e.valueButtonPressed(0);
+        }
+    }
+
+    /** Окно настроек «Производительность»: то же самое щелчками по пунктам; окно закрывается без сохранения. */
+    private static void qualityWindow() {
+        if (!(mc.currentScreen instanceof net.minecraftforge.fml.client.config.GuiConfig)) {
+            expect(false, "quality: the settings window is not open: " + mc.currentScreen);
+            return;
+        }
+        net.minecraftforge.fml.client.config.GuiConfig g = (net.minecraftforge.fml.client.config.GuiConfig) mc.currentScreen;
+        StringBuilder order = new StringBuilder();
+        for (net.minecraftforge.fml.client.config.GuiConfigEntries.IConfigEntry e : g.entryList.listEntries) {
+            order.append(order.length() == 0 ? "" : ",").append(e.getName());
+        }
+        QualityEntry q = qEntry(g, "effectsQuality"), vol = qEntry(g, "fieldVolume"), rip = qEntry(g, "fieldRipple"), lens = qEntry(g, "fieldLens"),
+                dis = qEntry(g, "cloneDissolve"), par = qEntry(g, "matterParticles"), dep = qEntry(g, "deployAnimation");
+        if (q == null || vol == null || rip == null || lens == null || dis == null || par == null || dep == null) {
+            expect(false, "quality: the settings window has no effects quality entries (order " + order + ")");
+            return;
+        }
+        qPress(q, "POTATO");
+        boolean potato = "false".equals(vol.getCurrentValue()) && "false".equals(dis.getCurrentValue()) && "0".equals(par.getCurrentValue())
+                && "false".equals(dep.getCurrentValue()) && !rip.enabled() && !lens.enabled();
+        expect(potato, "quality window: POTATO did not set the options or ripple/refraction are not greyed out");
+        qPress(q, "HIGH");
+        boolean high = "true".equals(vol.getCurrentValue()) && "true".equals(dis.getCurrentValue()) && "100".equals(par.getCurrentValue())
+                && "true".equals(lens.getCurrentValue()) && "true".equals(rip.getCurrentValue()) && rip.enabled() && lens.enabled();
+        expect(high, "quality window: HIGH did not set the options");
+        lens.valueButtonPressed(0);
+        boolean custom = "CUSTOM".equals(q.getCurrentValue()) && "false".equals(lens.getCurrentValue());
+        expect(custom, "quality window: changing an option did not switch the preset to CUSTOM: " + q.getCurrentValue());
+        vol.valueButtonPressed(0);
+        boolean grey = "false".equals(vol.getCurrentValue()) && !rip.enabled() && !lens.enabled() && "true".equals(rip.getCurrentValue());
+        expect(grey, "quality window: with the hologram look ripple and refraction must be greyed out and keep their values");
+        RenderDebug.always(machine(), "mrtest quality window: order " + order + "; POTATO sets options " + potato + ", HIGH sets options " + high
+                + ", option change -> CUSTOM " + custom + ", hologram look greys ripple and refraction " + grey);
+    }
+
+    /**
+     * /mrtest quality (5н-11, ~1,5 минуты): пресеты «Качество эффектов». Логика пресет ↔ пункты (без окна и в окне
+     * настроек, окно закрывается без сохранения), затем рост мышц на каждом пресете с замером отрисовщика машины и
+     * снимками: Высокое, Среднее, Низкое, Potato (колба закрыта ламелями: рост, без питания, возврат стекла). В конце два
+     * шага вида «Голограмма», которых нет в /mrtest holo: погибший под деструктором и срыв деструктора без питания.
+     * С шейдерпаком и без него — пресеты; окно и логика — один раз.
+     */
+    private static List<Step> planQuality() {
+        List<Step> s = new ArrayList<>();
+        Runnable none = () -> {
+        };
+        BooleanSupplier idle = () -> machine() != null && !machine().isDecaying() && !machine().getPattern().isEmpty();
+        s.add(new Step("quality: presets and options without the window", idle, TestRun::qualityLogic, 300, none));
+        s.add(new Step("quality: settings window, game paused 3 s", () -> true, () -> {
+            net.minecraftforge.fml.client.config.IConfigElement perf = null;
+            for (net.minecraftforge.fml.client.config.IConfigElement e : ConfigGuiFactory.elements()) {
+                if ("performance".equals(e.getName())) {
+                    perf = e;
+                }
+            }
+            if (perf == null) {
+                expect(false, "quality: no performance section in the settings");
+                return;
+            }
+            mc.displayGuiScreen(new net.minecraftforge.fml.client.config.GuiConfig(null, perf.getChildElements(), dlx.matterrebirth.MatterRebirth.MOD_ID, false, false,
+                    dlx.matterrebirth.MatterRebirth.MOD_NAME));
+        }, 3000, () -> mc.displayGuiScreen(null)).mid(TestRun::qualityWindow).shots("quality_window", 0.25F, 0.8F)
+                .look("\u043E\u043A\u043D\u043E \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043A: \u043F\u0440\u0435\u0441\u0435\u0442 \u043F\u0435\u0440\u0432\u044B\u043C, \u00AB\u0420\u044F\u0431\u044C \u043F\u043E\u043B\u044F\u00BB \u0438 \u00AB\u041F\u0440\u0435\u043B\u043E\u043C\u043B\u0435\u043D\u0438\u0435 \u043F\u043E\u043B\u044F\u00BB \u0441\u0435\u0440\u044B\u0435 \u043F\u0440\u0438 \u0432\u0438\u0434\u0435 \u00AB\u0413\u043E\u043B\u043E\u0433\u0440\u0430\u043C\u043C\u0430\u00BB"));
+        boolean pack = RenderReplicator.shaderPackInUse();
+        qualitySteps(s, pack ? "shaders on" : "no shader pack", "");
+        if (pack) {
+            shaderSteps(s, false);
+            qualitySteps(s, "shaders off", "_noshaders");
+            shaderSteps(s, true);
+        } else {
+            RenderDebug.always(machine(), "mrtest quality: no shader pack in use, one pass only");
+        }
+        // вид «Голограмма»: погибший (контур и сетка по его позе) и срыв деструктора без питания — /mrtest holo их не снимает
+        s.add(new Step("quality, hologram look: muscles from 40%, 2 s", idle, () -> {
+            quality(MRConfig.EffectsQuality.HIGH);
+            MRConfig.PERFORMANCE.fieldVolume = false;
+            server("poweron");
+            server("grow4");
+        }, 2000, none));
+        s.add(new Step("quality, hologram look: trash, then power off in the middle of the destructor waves, 4 s", () -> true, () -> server("trash"), 4000, () -> {
+            RenderDebug.always(machine(), "mrtest hologram destructor without power: field " + HoldField.debugState(machine()));
+            server("poweron");
+        }).mid(() -> server("poweroff")).shots("holo_destructor_nopower", 0.3F, 0.56F, 0.7F, 0.9F).look("\u0433\u043E\u043B\u043E\u0433\u0440\u0430\u043C\u043C\u0430: \u0434\u0435\u0441\u0442\u0440\u0443\u043A\u0442\u043E\u0440 \u0431\u0435\u0437 \u043F\u0438\u0442\u0430\u043D\u0438\u044F, \u0441\u0440\u044B\u0432"));
+        s.add(new Step("quality, hologram look: the body is gone", () -> machine() != null && !machine().isDecaying(), none, 800, () -> server("pattern")));
+        s.add(new Step("quality, hologram look: muscles from 40% again, 2 s, then the clone dies", idle, () -> {
+            server("poweron");
+            server("grow4");
+        }, 2000, () -> {
+            server("poweroff");
+            server("die");
+        }));
+        s.add(new Step("quality, hologram look: the dead clone, then the destructor takes it apart, 6 s", () -> machine() != null && machine().isDecaying(), none, 6000,
+                () -> RenderDebug.always(machine(), "mrtest hologram on the dead clone: field " + HoldField.debugState(machine())))
+                .mid(() -> {
+                    server("poweron");
+                    server("decayfast");
+                }).shots("holo_dead", 0.2F, 0.4F, 0.6F, 0.8F, 0.95F).look("\u0433\u043E\u043B\u043E\u0433\u0440\u0430\u043C\u043C\u0430 \u0443 \u043F\u043E\u0433\u0438\u0431\u0448\u0435\u0433\u043E: \u043A\u043E\u043D\u0442\u0443\u0440 \u043F\u043E \u043F\u043E\u0437\u0435, \u0432\u043E\u043B\u043D\u044B \u0434\u0435\u0441\u0442\u0440\u0443\u043A\u0442\u043E\u0440\u0430"));
+        s.add(new Step("quality: the body is gone, settings back", () -> machine() != null && !machine().isDecaying(), none, 800, () -> {
+            quality(MRConfig.EffectsQuality.HIGH);
+            server("pattern");
+        }));
+        return s;
+    }
+
+    private static void qualitySteps(List<Step> s, String mode, String tag) {
+        Runnable none = () -> {
+        };
+        BooleanSupplier idle = () -> machine() != null && !machine().isDecaying() && !machine().getPattern().isEmpty();
+        MRConfig.EffectsQuality[] order = {MRConfig.EffectsQuality.HIGH, MRConfig.EffectsQuality.MEDIUM, MRConfig.EffectsQuality.LOW, MRConfig.EffectsQuality.POTATO};
+        for (MRConfig.EffectsQuality q : order) {
+            String low = q.name().toLowerCase(Locale.ROOT);
+            s.add(new Step("quality " + q + " (" + mode + "): muscles from 40%, 4 s", idle, () -> {
+                quality(q);
+                server("poweron");
+                server("grow4");
+                qualityMark();
+            }, 4000, () -> {
+                qualityLine(q.name(), mode);
+                boolean closed = RenderReplicator.dbgPotatoFrames - qPotato > 0;
+                expect(closed == (q == MRConfig.EffectsQuality.POTATO), "quality " + q + " (" + mode + "): frames with the closed chamber " + (RenderReplicator.dbgPotatoFrames - qPotato));
+            }).shots("quality_" + low + tag, 0.5F, 0.9F).look(q == MRConfig.EffectsQuality.POTATO ? "Potato: \u043A\u043E\u043B\u0431\u0430 \u0437\u0430\u043A\u0440\u044B\u0442\u0430 \u043B\u0430\u043C\u0435\u043B\u044F\u043C\u0438, \u0441\u0442\u044B\u043A\u0438 \u0446\u0432\u0435\u0442\u0430 \u043A\u043E\u043B\u0435\u0446, \u044D\u043A\u0440\u0430\u043D\u0447\u0438\u043A \u0432\u0438\u0434\u0435\u043D" : "\u0440\u043E\u0441\u0442 \u043D\u0430 \u044D\u0442\u043E\u043C \u043F\u0440\u0435\u0441\u0435\u0442\u0435 \u043A\u0430\u0447\u0435\u0441\u0442\u0432\u0430"));
+        }
+        s.add(new Step("quality POTATO (" + mode + "): power off, the slat seams take the rollback colour, 2.5 s", () -> true, () -> server("poweroff"), 2500,
+                () -> server("poweron")).shots("quality_potato_nopower" + tag, 0.5F, 0.9F));
+        s.add(new Step("quality (" + mode + "): back to HIGH, the glass returns, 2 s", () -> true, () -> quality(MRConfig.EffectsQuality.HIGH), 2000, none)
+                .shots("quality_back" + tag, 0.8F).look("\u0441\u0442\u0435\u043A\u043B\u043E \u043A\u043E\u043B\u0431\u044B \u0432\u0435\u0440\u043D\u0443\u043B\u043E\u0441\u044C"));
     }
 
     /**
@@ -1618,6 +1830,11 @@ public final class TestRun {
         MRConfig.PERFORMANCE.fieldVolume = wasFieldVolume;
         MRConfig.PERFORMANCE.fieldRipple = wasRipple;
         MRConfig.PERFORMANCE.fieldLens = wasLens;
+        MRConfig.PERFORMANCE.deployAnimation = wasDeploy;
+        MRConfig.PERFORMANCE.effectsQuality = wasQuality;
+        if (mc.currentScreen instanceof net.minecraftforge.fml.client.config.GuiConfig) {
+            mc.displayGuiScreen(null); // прогон оборвался на шаге окна настроек
+        }
         aimBack(); // прогон оборвался на проверке руки — слот в руке вернуть
         viewMoved = false;
         if (scenePlaced) {

@@ -44,6 +44,9 @@ public class MatterRebirth {
     public void preInit(FMLPreInitializationEvent event) {
         cofhLoaded = Loader.isModLoaded("cofhcore");
         dlx.matterrebirth.init.MRConfig.dropStale();
+        if (dlx.matterrebirth.init.MRConfig.settleQuality()) { // 5н-11: пункты не по пресету (правка файла, прежние настройки) — «Своё»
+            dlx.matterrebirth.init.MRConfig.storeQuality();
+        }
         proxy.preInit(event);
     }
 

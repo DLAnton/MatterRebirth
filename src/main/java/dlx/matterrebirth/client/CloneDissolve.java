@@ -2347,7 +2347,7 @@ public final class CloneDissolve {
         s.grKey = CloneRenderer.frontKey(f);
         s.grNs = t0;
         float lead = Math.min(MAX_LEAD, s.grRate * LIFE);
-        if (fl != null && !paused && lead > 0.02F) {
+        if (fl != null && !paused && lead > 0.02F && MRConfig.PERFORMANCE.matterParticles > 0) { // 0 — частиц нет (пресеты Potato и «Низкое»)
             // клетки ключей впереди фронта: частица вылетает, когда до печати её вокселя осталось lead ключей (у каждой
             // своя доля 0,6–1: вылетают вразнобой, на место встают вместе — за WAIT до луча)
             float wait = s.grRate * WAIT;

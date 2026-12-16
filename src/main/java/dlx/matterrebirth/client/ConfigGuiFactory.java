@@ -42,9 +42,52 @@ public class ConfigGuiFactory implements IModGuiFactory {
 
     /** Разделы в нашем порядке (и для автотеста HudTest). */
     static List<IConfigElement> elements() {
+        quality();
         List<IConfigElement> elements = new ArrayList<>(ConfigElement.from(MRConfig.class).getChildElements());
         elements.sort(Comparator.comparingInt(ConfigGuiFactory::rank));
         return elements;
+    }
+
+    /**
+     * 5н-11: порядок пунктов «Производительности» (пресет первым, за ним его пункты, потом остальные — иначе Forge ставит
+     * по алфавиту имён) и свой элемент окна QualityEntry для пресета и его пунктов. Ставится на свойства файла настроек
+     * перед каждым открытием окна; не вышло — окно остаётся обычным, пресет сверяется при сохранении.
+     */
+    private static final List<String> PERFORMANCE_ORDER = Arrays.asList("effectsQuality", "cloneDissolve", "matterParticles",
+            "hologram", "fieldVolume", "fieldRipple", "fieldLens", "deployAnimation", "laserProjectors", "ledPrint",
+            "ringGlow", "cloneShadows", "detailDistance");
+    private static final List<String> QUALITY_ENTRIES = Arrays.asList("effectsQuality", "cloneDissolve", "matterParticles",
+            "fieldVolume", "fieldRipple", "fieldLens", "deployAnimation");
+
+    private static void quality() {
+        try {
+            net.minecraftforge.common.config.Configuration cfg = MRConfig.file();
+            String cat = "general.performance";
+            if (cfg == null || !cfg.hasCategory(cat)) {
+                return;
+            }
+            net.minecraftforge.common.config.ConfigCategory c = cfg.getCategory(cat);
+            List<String> order = new ArrayList<>();
+            for (String n : PERFORMANCE_ORDER) {
+                if (c.containsKey(n)) {
+                    order.add(n);
+                }
+            }
+            for (String n : c.keySet()) { // пункт, которого нет в списке порядка, — в конец
+                if (!order.contains(n)) {
+                    order.add(n);
+                }
+            }
+            c.setPropertyOrder(order);
+            for (String n : QUALITY_ENTRIES) {
+                net.minecraftforge.common.config.Property p = c.get(n);
+                if (p != null) {
+                    p.setConfigEntryClass(QualityEntry.class);
+                }
+            }
+        } catch (Throwable t) {
+            MatterRebirth.LOG.warn("Config screen: could not set up the effects quality entries ({})", t.toString());
+        }
     }
 
     private static int rank(IConfigElement e) {

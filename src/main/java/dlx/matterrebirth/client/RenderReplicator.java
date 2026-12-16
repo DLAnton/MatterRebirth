@@ -206,8 +206,28 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         LaserProjectors.renderBeams(te, partialTicks, HoldField.lensSplit(te) ? LaserProjectors.BEAMS_BEHIND : LaserProjectors.BEAMS_ALL);
     }
 
+    /**
+     * 5н-11, замер пресетов качества (/mrtest quality): время отрисовщика машины за оба прохода, число кадров (заходов
+     * основного прохода) и из них кадров с закрытой колбой Potato. Считается только при включённом журнале отладки.
+     * Свечения внутри поля и линзу в точке кадра FieldOrder считает сам (FieldOrder.dbgNs).
+     */
+    static long dbgNs;
+    static int dbgFrames, dbgPotatoFrames;
+
     @Override
     public void render(TileReplicator te, double x, double y, double z, float partialTicks, int destroyStage, float alpha) {
+        boolean timed = RenderDebug.on();
+        long start = timed ? System.nanoTime() : 0;
+        try {
+            draw(te, x, y, z, partialTicks, destroyStage, alpha);
+        } finally {
+            if (timed) {
+                dbgNs += System.nanoTime() - start;
+            }
+        }
+    }
+
+    private void draw(TileReplicator te, double x, double y, double z, float partialTicks, int destroyStage, float alpha) {
         IBlockState state = te.getWorld().getBlockState(te.getPos());
         if (state.getBlock() != MRContent.replicator || state.getValue(BlockReplicator.PART) != BlockReplicator.Part.LOWER) {
             return;
@@ -239,6 +259,12 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         int detail = MRConfig.PERFORMANCE.detailDistance;
         double cx = x + 0.5, cy = y + 1, cz = z + 0.5;
         boolean far = detail > 0 && cx * cx + cy * cy + cz * cz > (double) detail * detail;
+        // 5н-11, Potato: колба закрыта ламелями (модель блока) — внутри ничего не рисуется, остаются огни экранчика
+        boolean potato = MRConfig.potato();
+        if (potato && MinecraftForgeClient.getRenderPass() == 1) {
+            GlStateManager.popMatrix();
+            return;
+        }
         if (MinecraftForgeClient.getRenderPass() == 1) {
             // проход 1 (без Actinium — после стекла, с Actinium — до него): при развёртывании — отблеск по стеклу (5и),
             // вспышка рождения. Свечения ВНУТРИ поля (пыль, оболочка, лучи) рисует FieldOrder в начале полупрозрачной
@@ -277,6 +303,14 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             return;
         }
 
+        dbgFrames++;
+        if (potato) {
+            dbgPotatoFrames++;
+            if (dbg) {
+                RenderDebug.state(te, "potato", "chamber closed with slats: nothing is drawn inside");
+                debugConfig();
+            }
+        } else {
         if (!shadowPass()) {
             FieldOrder.note(te, partialTicks, far); // 5н-7: матрицы стоят на модели машины — запомнить для точки линзы
         }
@@ -296,6 +330,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             RenderDebug.endCalls(te, "stage " + te.getStage() + " " + (int) (te.getShownGrowth(partialTicks) * 100) + "%"
                     + (CloneRenderer.lite ? " plain cut" : ""));
             debugConfig();
+        }
         }
         if (deploy >= 0) {
             long d0 = dbg ? System.nanoTime() : 0;
@@ -317,10 +352,10 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         drawScreen(te, partialTicks, deploy);
         float birth = te.getBirthFlash(partialTicks); // вспышка рождения: свет в камере, ореол колец ярче
         int ringRgb = glowColor(light, Shimmer.color(te.getWorld())); // 5л: этим же цветом — голограмма
-        if (MRConfig.PERFORMANCE.ringGlow && light != BlockReplicator.Light.OFF) {
+        if (!potato && MRConfig.PERFORMANCE.ringGlow && light != BlockReplicator.Light.OFF) {
             drawGlow(ringRgb, deploy >= 0 ? ReplicatorDeploy.ringFlash(deploy) : 1 + 2 * birth);
         }
-        boolean charged = MRConfig.PERFORMANCE.ringGlow && !closedLook && te.getLookUu();
+        boolean charged = !potato && MRConfig.PERFORMANCE.ringGlow && !closedLook && te.getLookUu();
         if (charged) {
             drawCharge(te, partialTicks);
         }
@@ -356,7 +391,8 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         MRConfig.Performance pf = MRConfig.PERFORMANCE;
         RenderDebug.state(null, "config", "performance: cloneShadows " + pf.cloneShadows + ", laserProjectors " + pf.laserProjectors
                 + ", ledPrint " + pf.ledPrint + ", hologram " + pf.hologram + ", fieldVolume " + pf.fieldVolume + ", detailDistance " + pf.detailDistance + ", deployAnimation "
-                + pf.deployAnimation + ", ringGlow " + pf.ringGlow + ", cloneDissolve " + pf.cloneDissolve);
+                + pf.deployAnimation + ", ringGlow " + pf.ringGlow + ", cloneDissolve " + pf.cloneDissolve + ", matterParticles " + pf.matterParticles
+                + ", fieldRipple " + pf.fieldRipple + ", fieldLens " + pf.fieldLens + ", effectsQuality " + pf.effectsQuality);
         String lang = mc.getLanguageManager().getCurrentLanguage().getLanguageCode();
         if (lang.equals(langChecked)) {
             return;

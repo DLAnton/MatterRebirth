@@ -264,6 +264,8 @@ final class BirthEffects {
      * видна полосой у фронта печати (5м) и на кромке формирования, срыва и волн деструктора. Цвет — цвет колец (5л).
      * far — дальше «Дальности подробной отрисовки»: контур без сетки.
      */
+    private static boolean arraysBad;
+
     static void hologram(TileReplicator te, float partialTicks, BlockReplicator.Light light, int ringRgb, boolean far) {
         long t0 = System.nanoTime();
         double now = (te.getWorld().getTotalWorldTime() + (double) partialTicks) / 20;
@@ -344,16 +346,23 @@ final class BirthEffects {
         GlStateManager.depthMask(false);
         GlStateManager.disableAlpha();
         // контур — массивами вершин из памяти, как свечение объёмного поля (HoldField): места постоянные, цвета этого кадра
-        net.minecraft.client.renderer.OpenGlHelper.glBindBuffer(net.minecraft.client.renderer.OpenGlHelper.GL_ARRAY_BUFFER, 0);
-        m.pos.position(0);
-        m.col.position(0);
-        GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 12, m.pos);
-        GlStateManager.glEnableClientState(GL11.GL_VERTEX_ARRAY);
-        GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 4, m.col);
-        GlStateManager.glEnableClientState(GL11.GL_COLOR_ARRAY);
-        GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.verts);
-        GlStateManager.glDisableClientState(GL11.GL_COLOR_ARRAY);
-        GlStateManager.glDisableClientState(GL11.GL_VERTEX_ARRAY);
+        if (!arraysBad) {
+            try {
+                net.minecraft.client.renderer.OpenGlHelper.glBindBuffer(net.minecraft.client.renderer.OpenGlHelper.GL_ARRAY_BUFFER, 0);
+                m.pos.position(0);
+                m.col.position(0);
+                GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 12, m.pos);
+                GlStateManager.glEnableClientState(GL11.GL_VERTEX_ARRAY);
+                GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 4, m.col);
+                GlStateManager.glEnableClientState(GL11.GL_COLOR_ARRAY);
+                GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.verts);
+                GlStateManager.glDisableClientState(GL11.GL_COLOR_ARRAY);
+                GlStateManager.glDisableClientState(GL11.GL_VERTEX_ARRAY);
+            } catch (Throwable e) { // как у объёмного поля (HoldField): отказ массивов вершин — контур не рисуется, кадр цел
+                arraysBad = true;
+                RenderDebug.always(te, "hologram: drawing from vertex arrays failed, the outline is not drawn: " + e);
+            }
+        }
         GlStateManager.resetColor();
         if (!far) {
             grid(te, partialTicks, a, slim, dead);

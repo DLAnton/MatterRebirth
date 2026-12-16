@@ -15,6 +15,8 @@ public class ShimmerSprite extends TextureAtlasSprite {
 
     public static final String FLOOR = "matterrebirth:blocks/replicator_floor_rollback";
     public static final String CEILING = "matterrebirth:blocks/replicator_ceiling_rollback";
+    /** 5н-11, Potato: закрытая колба, стыки ламелей тем же переливом (gen_shutter.py). */
+    public static final String SHUTTER = "matterrebirth:blocks/replicator_shutter_rollback";
 
     private int shown = -1;
 

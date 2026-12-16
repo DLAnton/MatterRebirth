@@ -45,7 +45,134 @@ public class MRConfig {
     @Config.LangKey("matterrebirth.config.debug")
     public static final Debug DEBUG = new Debug();
 
+    /**
+     * 5н-11 (Антон 08.12, раскадровка v7): пресеты «Качество эффектов». POTATO — колба закрыта ламелями, внутри ничего
+     * не рисуется; LOW — то же, но колба открыта; MEDIUM — воксели, четверть частиц, объёмное поле с рябью без
+     * преломления; HIGH — всё; CUSTOM — пункты выставлены вручную (включается сам при правке любого пункта пресета).
+     */
+    public enum EffectsQuality { POTATO, LOW, MEDIUM, HIGH, CUSTOM }
+
+    /** Пункты пресета: воксели, частицы %, объёмное поле, рябь, преломление, развёртывание. Рябь и преломление при виде «Голограмма» не действуют — пресет их не трогает. */
+    private static final Object[][] PRESETS = {
+            /* POTATO */ {false, 0, false, null, null, false},
+            /* LOW    */ {false, 0, false, null, null, false},
+            /* MEDIUM */ {true, 25, true, true, false, true},
+            /* HIGH   */ {true, 100, true, true, true, true}};
+
+    /** Значение пункта name в пресете q: Boolean, Integer или null — пресет пункт не задаёт (или q — «Своё»). */
+    public static Object presetValue(EffectsQuality q, String name) {
+        int i = "cloneDissolve".equals(name) ? 0 : "matterParticles".equals(name) ? 1 : "fieldVolume".equals(name) ? 2
+                : "fieldRipple".equals(name) ? 3 : "fieldLens".equals(name) ? 4 : "deployAnimation".equals(name) ? 5 : -1;
+        return i < 0 || q == null || q == EffectsQuality.CUSTOM ? null : PRESETS[q.ordinal()][i];
+    }
+
+    /** Входит ли пункт в пресеты (его правка вручную включает «Своё»). */
+    public static boolean inPreset(String name) {
+        return presetValue(EffectsQuality.HIGH, name) != null;
+    }
+
+    private static Object[] presetItems(Performance p) {
+        return new Object[]{p.cloneDissolve, p.matterParticles, p.fieldVolume, p.fieldRipple, p.fieldLens, p.deployAnimation};
+    }
+
+    /** Совпадают ли пункты настроек с пресетом q. */
+    public static boolean matches(EffectsQuality q) {
+        if (q == EffectsQuality.CUSTOM) {
+            return true;
+        }
+        Object[] want = PRESETS[q.ordinal()], have = presetItems(PERFORMANCE);
+        for (int i = 0; i < want.length; i++) {
+            if (want[i] != null && !want[i].equals(have[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Выставить пункты по пресету q (поля; в файл — ConfigManager.sync). */
+    public static void applyPreset(EffectsQuality q) {
+        if (q == EffectsQuality.CUSTOM) {
+            return;
+        }
+        Object[] v = PRESETS[q.ordinal()];
+        Performance p = PERFORMANCE;
+        p.cloneDissolve = (Boolean) v[0];
+        p.matterParticles = (Integer) v[1];
+        p.fieldVolume = (Boolean) v[2];
+        if (v[3] != null) {
+            p.fieldRipple = (Boolean) v[3];
+        }
+        if (v[4] != null) {
+            p.fieldLens = (Boolean) v[4];
+        }
+        p.deployAnimation = (Boolean) v[5];
+    }
+
+    /** Пресет, с которым настройки сверялись в прошлый раз (null — ещё не сверялись). */
+    private static EffectsQuality lastQuality;
+
+    /**
+     * Сверить пресет с пунктами (после загрузки и после каждого сохранения настроек): пресет сменили — пункты встают по
+     * нему; пресет тот же, а пункты с ним расходятся (правка вручную, в окне или в файле) — пресет становится «Своё».
+     * true — поля изменены, их надо записать в файл.
+     */
+    public static boolean settleQuality() {
+        EffectsQuality q = PERFORMANCE.effectsQuality;
+        boolean changed = false;
+        if (q != EffectsQuality.CUSTOM && !matches(q)) {
+            if (lastQuality != null && q != lastQuality) {
+                applyPreset(q);
+            } else {
+                PERFORMANCE.effectsQuality = EffectsQuality.CUSTOM;
+            }
+            changed = true;
+        }
+        lastQuality = PERFORMANCE.effectsQuality;
+        return changed;
+    }
+
+    /**
+     * Записать пресет и его пункты из полей в файл настроек. Прямо в свойства файла, а не через ConfigManager.sync: тот
+     * при расхождении поля и свойства, изменённого окном настроек, берёт свойство — и вернул бы поля назад.
+     */
+    public static void storeQuality() {
+        Configuration cfg = file();
+        String cat = "general.performance"; // @Config кладёт группы внутрь категории general
+        if (cfg == null || !cfg.hasCategory(cat)) {
+            return;
+        }
+        ConfigCategory c = cfg.getCategory(cat);
+        Performance p = PERFORMANCE;
+        String[] names = {"effectsQuality", "cloneDissolve", "matterParticles", "fieldVolume", "fieldRipple", "fieldLens", "deployAnimation"};
+        Object[] values = {p.effectsQuality.name(), p.cloneDissolve, p.matterParticles, p.fieldVolume, p.fieldRipple, p.fieldLens, p.deployAnimation};
+        for (int i = 0; i < names.length; i++) {
+            net.minecraftforge.common.config.Property pr = c.get(names[i]);
+            if (pr == null) {
+                continue;
+            }
+            if (values[i] instanceof Boolean) {
+                pr.set((Boolean) values[i]);
+            } else if (values[i] instanceof Integer) {
+                pr.set((Integer) values[i]);
+            } else {
+                pr.set(String.valueOf(values[i]));
+            }
+        }
+        cfg.save();
+    }
+
+    /** Potato: колба закрыта ламелями, внутри машины ничего не рисуется. */
+    public static boolean potato() {
+        return PERFORMANCE.effectsQuality == EffectsQuality.POTATO;
+    }
+
     public static class Performance {
+
+        // 5н-11: пресет качества эффектов; пункты ниже, входящие в пресет, выставляются по нему
+        @Config.Name("effectsQuality")
+        @Config.LangKey("matterrebirth.config.performance.effectsQuality")
+        @Config.Comment("Effects quality preset. POTATO: the chamber is closed with slats, nothing is drawn inside. LOW: the same effects, the chamber is open. MEDIUM: voxel growth and dissolve, a quarter of the matter particles, volumetric field with ripples, no refraction. HIGH: everything. CUSTOM: set by hand (turns on by itself when an option of the preset is changed).")
+        public EffectsQuality effectsQuality = EffectsQuality.HIGH;
 
         // без неё клон, проекторы и лучи в проход теней шейдера не рисуются (RenderReplicator); машина и колба отбрасывают тень всегда
         @Config.Name("cloneShadows")
@@ -113,8 +240,8 @@ public class MRConfig {
         // 5н-4 (12.12): сколько частиц материи летит при росте клона; 100 % — число частиц раскадровки v7 на стадию
         @Config.Name("matterParticles")
         @Config.LangKey("matterrebirth.config.performance.matterParticles")
-        @Config.Comment("How many matter particles fly from the emitters while the clone grows, in percent (needs cloneDissolve). 100 = the designed amount; more gives a denser cloud and costs more frame time.")
-        @Config.RangeInt(min = 25, max = 800)
+        @Config.Comment("How many matter particles fly from the emitters while the clone grows, in percent (needs cloneDissolve). 100 = the designed amount, 25 = a quarter, 0 = none; more than 100 gives a denser cloud and costs more frame time.")
+        @Config.RangeInt(min = 0, max = 800)
         public int matterParticles = 100;
 
         // ореол колец рисует отрисовщик машины; с шейдерами может выглядеть иначе — тогда выключить (Антон 08.11);
@@ -345,7 +472,8 @@ public class MRConfig {
      * debugCloneShadows без перевода — их давно перенесли в «Производительность», а старые строки Forge сам не удаляет
      * и показывает в окне настроек, хотя они ничего не меняют). Только в своём файле и только неизвестные имена.
      */
-    public static void dropStale() {
+    /** Файл настроек мода, как его держит Forge (ConfigManager), или null. Нужен окну настроек: порядок пунктов и свои элементы. */
+    public static Configuration file() {
         try {
             java.lang.reflect.Field f = ConfigManager.class.getDeclaredField("CONFIGS");
             f.setAccessible(true);
@@ -357,6 +485,15 @@ public class MRConfig {
                     cfg = c;
                 }
             }
+            return cfg;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    public static void dropStale() {
+        try {
+            Configuration cfg = file();
             if (cfg == null) {
                 return;
             }
@@ -415,6 +552,9 @@ public class MRConfig {
         public static void onConfigChanged(ConfigChangedEvent.OnConfigChangedEvent event) {
             if (MatterRebirth.MOD_ID.equals(event.getModID())) {
                 ConfigManager.sync(MatterRebirth.MOD_ID, Config.Type.INSTANCE);
+                if (settleQuality()) { // 5н-11: пресет ↔ пункты; изменённые поля — в файл
+                    storeQuality();
+                }
             }
         }
     }
