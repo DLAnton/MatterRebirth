@@ -335,6 +335,9 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
                 debugConfig();
             }
         } else {
+        if (MRConfig.PERFORMANCE.hologram && MRConfig.PERFORMANCE.fieldVolume) {
+            HoldField.prepare(); // прогрев кода поля в фоне — один раз за запуск игры, до первого поля
+        }
         if (!shadowPass()) {
             long n0 = tm ? System.nanoTime() : 0;
             FieldOrder.note(te, partialTicks, far); // 5н-7: матрицы стоят на модели машины — запомнить для точки линзы
@@ -396,12 +399,12 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         long s1 = tm && !tmShadow ? System.nanoTime() : 0;
         float birth = te.getBirthFlash(partialTicks); // вспышка рождения: свет в камере, ореол колец ярче
         int ringRgb = glowColor(light, Shimmer.color(te.getWorld())); // 5л: этим же цветом — голограмма
-        if (!potato && MRConfig.PERFORMANCE.ringGlow && light != BlockReplicator.Light.OFF) {
-            drawGlow(ringRgb, deploy >= 0 ? ReplicatorDeploy.ringFlash(deploy) : 1 + 2 * birth);
-        }
+        boolean ringsLit = !potato && MRConfig.PERFORMANCE.ringGlow && light != BlockReplicator.Light.OFF;
         boolean charged = !potato && MRConfig.PERFORMANCE.ringGlow && !closedLook && te.getLookUu();
-        if (charged) {
-            drawCharge(te, partialTicks);
+        if (ringsLit || charged) {
+            // ореол колец и заряд излучателей — одним вызовом отрисовки: оба складываются со светом при одном состоянии
+            // OpenGL, а с шейдерпаком каждый отдельный вызов стоил ~25 мкс на машину (прогон 48: 1,8 мс на 35 машин)
+            drawLights(ringsLit, ringRgb, ringsLit ? deploy >= 0 ? ReplicatorDeploy.ringFlash(deploy) : 1 + 2 * birth : 0, charged, te, partialTicks);
         }
         if (tm && !tmShadow) {
             PART[P_SCREEN] += s1 - s0;
@@ -656,8 +659,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
      * Яркость пола вдвое ниже: верхнюю грань игра освещает полностью, нижнюю (потолок) вдвое темнее, и при 0,55 светлый
      * пол уходил в сплошной белый диск (Антон 22.11).
      */
-    private void drawGlow(int rgb, float flash) {
-        float r = (rgb >> 16 & 255) / 255F, g = (rgb >> 8 & 255) / 255F, b = (rgb & 255) / 255F;
+    private void drawLights(boolean rings, int rgb, float flash, boolean charged, TileReplicator te, float partialTicks) {
         GlStateManager.enableBlend();
         GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
         GlStateManager.depthMask(false);
@@ -667,10 +669,16 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         Tessellator tess = Tessellator.getInstance();
         BufferBuilder buf = tess.getBuffer();
         buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
-        // на 1/10 пикселя над полом и под потолком: дальше не мерцает
-        // flash — вспышка при включении в конце развёртывания (5и), иначе 1
-        ring(buf, 2.1, 2.9 / OCT, 3.75 / OCT, 5.2 / OCT, 8, Math.PI / 8, r, g, b, 0.25F * flash); // восьмиугольник, стороны по осям
-        ring(buf, 29.9, 2.4, 3.5, 5.2, 4, 0, r, g, b, Math.min(1, 0.5F * flash)); // 4 отрезка — ромб, вершины на осях
+        if (rings) {
+            float r = (rgb >> 16 & 255) / 255F, g = (rgb >> 8 & 255) / 255F, b = (rgb & 255) / 255F;
+            // на 1/10 пикселя над полом и под потолком: дальше не мерцает
+            // flash — вспышка при включении в конце развёртывания (5и), иначе 1
+            ring(buf, 2.1, 2.9 / OCT, 3.75 / OCT, 5.2 / OCT, 8, Math.PI / 8, r, g, b, 0.25F * flash); // восьмиугольник, стороны по осям
+            ring(buf, 29.9, 2.4, 3.5, 5.2, 4, 0, r, g, b, Math.min(1, 0.5F * flash)); // 4 отрезка — ромб, вершины на осях
+        }
+        if (charged) {
+            charge(buf, te, partialTicks);
+        }
         tess.draw();
 
         GlStateManager.shadeModel(GL11.GL_FLAT);
@@ -690,29 +698,13 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
      * полу слабо светятся фиолетовым и медленно «дышат» (яркость 70..100 %). Четыре мягких диска, как в раскадровке:
      * ядро и ореол у потолка, ядро и ореол у пола; высоты свои, не на плоскостях ореола колец (2,1 и 29,9).
      */
-    private void drawCharge(TileReplicator te, float partialTicks) {
+    private static void charge(BufferBuilder buf, TileReplicator te, float partialTicks) {
         float time = te.getWorld().getTotalWorldTime() % CHARGE_TICKS + partialTicks;
         float b = 0.85F + 0.15F * (float) Math.sin(Math.PI * 2 * time / CHARGE_TICKS);
-        GlStateManager.enableBlend();
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
-        GlStateManager.depthMask(false);
-        GlStateManager.disableAlpha();
-        GlStateManager.shadeModel(GL11.GL_SMOOTH);
-
-        Tessellator tess = Tessellator.getInstance();
-        BufferBuilder buf = tess.getBuffer();
-        buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
         disc(buf, 29.8, 1.5, 0.9F * b);
         disc(buf, 29.75, 3.8, 0.3F * b);
         disc(buf, 2.2, 3.0, 0.22F * b);
         disc(buf, 2.15, 5.0, 0.07F * b);
-        tess.draw();
-
-        GlStateManager.shadeModel(GL11.GL_FLAT);
-        GlStateManager.enableAlpha();
-        GlStateManager.depthMask(true);
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
-        GlStateManager.disableBlend();
     }
 
     /** Мягкий диск на высоте y: яркость a в центре, 35 % на половине радиуса, ноль на краю (16 отрезков). */

@@ -751,6 +751,125 @@ final class FieldShell {
         return full ? -1 - at : at;
     }
 
+    // --- прогрев ---
+
+    /** Прогрев кода поля закончен (warm): до этого расчёт идёт одним потоком. */
+    static volatile boolean warmDone;
+    /** Чем кончился прогрев — для журнала. */
+    static volatile String warmNote = "not started";
+
+    /**
+     * Прогрев (прогоны 47–48). Java первые вызовы нового пути кода исполняет медленно, до компиляции; на нескольких потоках
+     * сразу — ещё в 3–5 раз медленнее: первый срыв поля и первый деструктор после запуска игры давали кадры по 150–200 мс.
+     * Поэтому один раз за запуск игры все пути расчёта (shade, ripple, bandsRange во всех состояниях поля: покой, рябь,
+     * формирование, срыв, затягивание, отпускание, волны деструктора и их срыв; с преломлением и без; один и три слоя
+     * полосы) прогоняются в фоновом потоке на СВОЕЙ оболочке и своих массивах — к первому настоящему кадру код уже
+     * собран. Числа случайные, но с постоянным зерном; на экран ничего не идёт. Вызывать из фонового потока.
+     */
+    static void warm(float[][] clonePx, float scale) {
+        long t0 = System.nanoTime();
+        int calls = 0;
+        try {
+            FieldShell s = build(clonePx, scale);
+            java.util.Random r = new java.util.Random(7);
+            int nv = s.nv, nq = s.quads.length / 4, cap = 200000;
+            float[] hits = new float[72 * HIT], rip = new float[nv], sd = new float[nv], disp = new float[nv], lens = new float[nv * 4], at = new float[nv * 3];
+            int[] out = new int[nv], glow = new int[nv], qcol = new int[nq * 4], eCol = new int[cap];
+            float[] ePos = new float[cap * 3], pa = new float[BAND_SCRATCH], pb = new float[BAND_SCRATCH], pc = new float[BAND_SCRATCH];
+            while ((calls < 3000 || System.nanoTime() - t0 < 3000000000L) && System.nanoTime() - t0 < 20000000000L) {
+                Look k = new Look();
+                k.r = r.nextFloat();
+                k.g = r.nextFloat();
+                k.b = r.nextFloat();
+                k.op = 0.5F + r.nextFloat() * 2.5F;
+                k.time = r.nextFloat() * 3600;
+                int mode = calls % 8;
+                boolean edge = false;
+                if (mode == 2) { // формирование
+                    k.form = r.nextFloat() * (s.emMax + 0.6F);
+                    k.sForm = 1.3F;
+                    edge = true;
+                } else if (mode == 3) { // волны деструктора (и полосой)
+                    k.diss = r.nextFloat() * s.emMax * 1.04F;
+                    k.waveMode = true;
+                    k.soft = 0.36F;
+                    k.band = r.nextBoolean() ? 2.5F : 0;
+                    k.gain = 0.5F / 0.9F;
+                    k.stripe = 1.4F;
+                    k.sDiss = 0.9F;
+                    k.wav = 1.4F;
+                    edge = true;
+                } else if (mode == 4) { // срыв и затягивание
+                    k.diss = r.nextFloat() * s.emMax * 1.02F;
+                    k.tearMode = true;
+                    if (r.nextBoolean()) {
+                        k.form = r.nextFloat() * s.emMax;
+                        k.fglow = r.nextFloat();
+                        k.sForm = 1.3F * k.fglow;
+                    }
+                    k.trem = r.nextBoolean() ? r.nextFloat() : 0;
+                    k.sDiss = 1.3F;
+                    edge = true;
+                } else if (mode == 5) { // отпускание
+                    k.diss = r.nextFloat() * (s.emMax + 0.6F);
+                    k.soft = 1;
+                    k.sDiss = 0.4F;
+                    k.sWInv = 1 / 0.9F;
+                    edge = true;
+                } else if (mode == 6) { // срыв деструктора без питания
+                    k.cut = r.nextFloat() * s.emMax * 1.04F;
+                    k.diss = r.nextBoolean() ? r.nextFloat() * s.emMax : -1;
+                    k.tearMode = true;
+                    k.band = r.nextBoolean() ? 2.5F : 0;
+                    k.bandCut = true;
+                    k.fglow = r.nextFloat();
+                    k.sForm = 1.8F * k.fglow;
+                    k.sDiss = k.diss < 0 ? 0 : 1.8F;
+                    k.trem = r.nextBoolean() ? r.nextFloat() : 0;
+                    edge = true;
+                }
+                if (mode == 1 || mode == 5 || r.nextInt(4) == 0) { // рябь
+                    int n = 1 + r.nextInt(72);
+                    for (int i = 0; i < n; i++) {
+                        int v = r.nextInt(nv);
+                        hits[i * HIT] = s.pos[v * 3];
+                        hits[i * HIT + 1] = s.pos[v * 3 + 1];
+                        hits[i * HIT + 2] = s.pos[v * 3 + 2];
+                        hits[i * HIT + 3] = k.time - r.nextFloat();
+                        hits[i * HIT + 4] = i % 3 == 0 ? 1 : 0;
+                    }
+                    s.ripple(hits, n, k.time, rip);
+                    k.rip = rip;
+                }
+                k.disp = edge || k.rip != null || r.nextBoolean() ? disp : null;
+                k.lens = mode == 7 || r.nextBoolean() ? lens : null;
+                float cx = (r.nextFloat() - 0.5F) * 300, cy = (r.nextFloat() - 0.3F) * 120, cz = (r.nextFloat() - 0.5F) * 300;
+                int i0 = r.nextInt(4) == 0 ? r.nextInt(nv) : 0;
+                if (edge) {
+                    s.shade(k, cx, cy, cz, out, sd, glow, i0, nv);
+                    s.shade(k, cx, cy, cz, out, sd, glow, 0, i0);
+                    for (int i = 0; i < nv; i++) {
+                        float h = disp[i];
+                        at[i * 3] = s.pos[i * 3] + s.nor[i * 3] * h;
+                        at[i * 3 + 1] = s.pos[i * 3 + 1] + s.nor[i * 3 + 1] * h;
+                        at[i * 3 + 2] = s.pos[i * 3 + 2] + s.nor[i * 3 + 2] * h;
+                    }
+                    float w = 0.12F + k.soft * 0.5F;
+                    s.bandsBegin(w, k.stripe, k.time);
+                    s.bandsRange(at, sd, out, glow, qcol, ePos, eCol, w, k.stripe, k.band, 1 + calls % 3, 0, nq, 0, cap, pa, pb, pc);
+                } else {
+                    s.shade(k, cx, cy, cz, out, null, null, i0, nv);
+                    s.shade(k, cx, cy, cz, out, null, null, 0, i0);
+                }
+                calls++;
+            }
+            warmNote = String.format(java.util.Locale.ROOT, "done: %d passes in %.1f s", calls, (System.nanoTime() - t0) / 1e9);
+        } catch (Throwable t) {
+            warmNote = "failed after " + calls + " passes: " + t;
+        }
+        warmDone = true;
+    }
+
     // --- рябь: кольца от точек, где поле прошивают лучи и частицы материи ---
 
     /** Жизнь кольца от луча и от частицы, с (раскадровка: HIT_LIFE 0,9 и 0,7). */
@@ -797,12 +916,35 @@ final class FieldShell {
      * Вершины берутся из сетки клеток 2 px только у кольца и точки, а не все подряд. Возвращает число затронутых вершин.
      */
     int ripple(float[] hits, int n, float now, float[] out) {
+        rippleBegin(hits, n, now, out);
+        return rippleRange(out, 0, gny);
+    }
+
+    /** Удары этого вызова, готовые к счёту по слоям клеток (rippleBegin): по RP чисел и RC номеров клеток на удар. */
+    private static final int RP = 12, RC = 6;
+    private final float[] rp = new float[72 * RP];
+    private final int[] rc = new int[72 * RC];
+    private int rn;
+
+    /** Сколько слоёв клеток по высоте: участки для rippleRange. */
+    int rippleLayers() {
+        if (cellStart == null) {
+            grid();
+        }
+        return gny;
+    }
+
+    /**
+     * Начало счёта ряби: out обнуляется, по каждому живому удару считаются числа кольца и вспышки и клетки, которых он
+     * достаёт. Дальше — rippleRange по слоям клеток (слои друг от друга не зависят: вершина лежит в одной клетке).
+     */
+    void rippleBegin(float[] hits, int n, float now, float[] out) {
         if (cellStart == null) {
             grid();
         }
         java.util.Arrays.fill(out, 0, nv, 0);
-        int touched = 0;
-        for (int h = 0; h < n; h++) {
+        int m = 0;
+        for (int h = 0; h < n && m < 72; h++) {
             float hx = hits[h * HIT], hy = hits[h * HIT + 1], hz = hits[h * HIT + 2], a = now - hits[h * HIT + 3];
             boolean part = hits[h * HIT + 4] > 0.5F;
             float life = part ? PART_LIFE : BEAM_LIFE;
@@ -816,10 +958,38 @@ final class FieldShell {
             }
             float core = (float) Math.exp(-a * (part ? 8 : 5)) * (part ? 0.7F : 0.55F), cw = part ? 0.08F : 0.18F;
             float coreR = core > 0.02F ? (float) Math.sqrt(cw * 4) : 0, reach = rr + 1.7F * w;
-            int cx0 = Math.max(0, (int) ((hx - reach - gx0) / GRID)), cx1 = Math.min(gnx - 1, (int) ((hx + reach - gx0) / GRID));
-            int cy0 = Math.max(0, (int) ((hy - reach - gy0) / GRID)), cy1 = Math.min(gny - 1, (int) ((hy + reach - gy0) / GRID));
-            int cz0 = Math.max(0, (int) ((hz - reach - gz0) / GRID)), cz1 = Math.min(gnz - 1, (int) ((hz + reach - gz0) / GRID));
-            float lo = Math.max(0, rr - 1.7F * w), lo2 = lo * lo, hi2 = reach * reach, core2 = coreR * coreR, iw2 = 1 / w2, icw = 1 / cw;
+            float lo = Math.max(0, rr - 1.7F * w);
+            int o = m * RP, c = m * RC;
+            rp[o] = hx;
+            rp[o + 1] = hy;
+            rp[o + 2] = hz;
+            rp[o + 3] = rr;
+            rp[o + 4] = ring;
+            rp[o + 5] = core;
+            rp[o + 6] = coreR;
+            rp[o + 7] = reach;
+            rp[o + 8] = lo;
+            rp[o + 9] = 1 / w2;
+            rp[o + 10] = 1 / cw;
+            rc[c] = Math.max(0, (int) ((hx - reach - gx0) / GRID));
+            rc[c + 1] = Math.min(gnx - 1, (int) ((hx + reach - gx0) / GRID));
+            rc[c + 2] = Math.max(0, (int) ((hy - reach - gy0) / GRID));
+            rc[c + 3] = Math.min(gny - 1, (int) ((hy + reach - gy0) / GRID));
+            rc[c + 4] = Math.max(0, (int) ((hz - reach - gz0) / GRID));
+            rc[c + 5] = Math.min(gnz - 1, (int) ((hz + reach - gz0) / GRID));
+            m++;
+        }
+        rn = m;
+    }
+
+    /** Рябь в вершинах слоёв клеток с y0 по y1 (не включая) после rippleBegin; возвращает число затронутых вершин. */
+    int rippleRange(float[] out, int y0, int y1) {
+        int touched = 0;
+        for (int h = 0; h < rn; h++) {
+            int o = h * RP, q = h * RC;
+            float hx = rp[o], hy = rp[o + 1], hz = rp[o + 2], rr = rp[o + 3], ring = rp[o + 4], core = rp[o + 5], coreR = rp[o + 6], reach = rp[o + 7], lo = rp[o + 8];
+            float lo2 = lo * lo, hi2 = reach * reach, core2 = coreR * coreR, iw2 = rp[o + 9], icw = rp[o + 10];
+            int cx0 = rc[q], cx1 = rc[q + 1], cy0 = Math.max(rc[q + 2], y0), cy1 = Math.min(rc[q + 3], y1 - 1), cz0 = rc[q + 4], cz1 = rc[q + 5];
             for (int cy = cy0; cy <= cy1; cy++) {
                 for (int cz = cz0; cz <= cz1; cz++) {
                     for (int cx = cx0; cx <= cx1; cx++) {

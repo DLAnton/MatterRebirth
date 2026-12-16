@@ -101,7 +101,19 @@ final class HoldField {
             }
             f.ripOdd = !f.ripOdd;
             if (f.ripOdd || !f.ripAny) {
-                dbgRipVerts += s.ripple(h, n, tn, f.rip);
+                // по слоям клеток на нескольких ядрах (FieldPar): слои друг от друга не зависят, сумма та же до бита
+                Calc j = CALC;
+                j.rs = s;
+                j.rOut = f.rip;
+                j.rLayers = s.rippleLayers();
+                j.phase = 3;
+                s.rippleBegin(h, n, tn, f.rip);
+                FieldPar.run(j, CHUNKS, FieldShell.warmDone);
+                for (int c = 0; c < CHUNKS; c++) {
+                    dbgRipVerts += j.seen[c];
+                }
+                j.rs = null;
+                j.rOut = null;
                 f.ripAny = true;
             }
             out = f.rip;
@@ -462,6 +474,10 @@ final class HoldField {
         boolean edge, wave, doMove;
         int phase;
         final int[] seen = new int[CHUNKS], mv = new int[CHUNKS];
+        /** Заход 3 — рябь по слоям клеток оболочки rs в массив rOut (FieldShell.rippleRange). */
+        FieldShell rs;
+        float[] rOut;
+        int rLayers;
         /** Заход 2 — полоса кромки (FieldShell.bandsRange): числа вызова, конец вершин кромки по участкам, запас на грань. */
         float bw, bStripe, bBand;
         int bPasses;
@@ -470,6 +486,10 @@ final class HoldField {
 
         @Override
         public void run(int c, int n) {
+            if (phase == 3) {
+                seen[c] = rs.rippleRange(rOut, (int) ((long) rLayers * c / n), (int) ((long) rLayers * (c + 1) / n));
+                return;
+            }
             FieldShell s = m.shell;
             if (phase == 2) {
                 int nq = m.quads;
@@ -495,37 +515,30 @@ final class HoldField {
     private static final Calc CALC = new Calc();
 
     /**
-     * Прогрев. Новый путь кода Java первые вызовы исполняет медленно (до компиляции), а на нескольких потоках сразу — ещё
-     * в 3–5 раз медленнее, чем на одном: прогон 47 — кадры по 200 мс на первом срыве и первом деструкторе после запуска
-     * игры; вне игры повторено (первый кадр 35 машин: 88 мс на одном потоке, 418 мс на четырёх). Поэтому каждый вид работы
-     * (сочетание признаков вида поля) сначала считается одним потоком, как до FieldPar: WARM_CALLS вызовов, из них
-     * вторая половина — не быстрее чем за WARM_NS (компиляция идёт в фоне и требует времени после первых вызовов).
+     * Прогрев кода поля (FieldShell.warm) идёт один раз за запуск игры в своём фоновом потоке; пока он не кончился, поле
+     * считается одним потоком, как до FieldPar (dbgWarmCalls — сколько таких расчётов). Запускает prepare() — отрисовщик
+     * машины зовёт его в каждом кадре, задолго до первого поля.
      */
-    private static final int WARM_CALLS = 64;
-    private static final long WARM_NS = 2000000000L;
-    private static final int[] WARM_N = new int[1 << 13];
-    private static final long[] WARM_T0 = new long[1 << 13];
+    private static boolean warmStarted;
     static int dbgWarmCalls;
 
-    private static boolean warmed(FieldShell.Look k, boolean edge) {
-        int key = (edge ? 1 : 0) | (k.diss >= 0 ? 2 : 0) | (k.form >= 0 ? 4 : 0) | (k.cut >= 0 ? 8 : 0) | (k.tearMode ? 16 : 0) | (k.waveMode ? 32 : 0)
-                | (k.band > 0 ? 64 : 0) | (k.stripe > 0 ? 128 : 0) | (k.rip != null ? 256 : 0) | (k.disp != null ? 512 : 0) | (k.lens != null ? 1024 : 0)
-                | (k.trem > 0 ? 2048 : 0) | (edge && edgePasses(k) > 1 ? 4096 : 0);
-        int n = WARM_N[key];
-        if (n < 0) {
+    static void prepare() {
+        if (warmStarted) {
+            return;
+        }
+        warmStarted = true;
+        Thread t = new Thread(() -> {
+            FieldShell.warm(CloneRenderer.MUSCLE_BOXES, CloneRenderer.SCALE);
+            dlx.matterrebirth.MatterRebirth.LOG.info("holding field: code warm-up in the background {}", FieldShell.warmNote);
+        }, "Matter Rebirth field warm-up");
+        t.setDaemon(true);
+        t.setPriority(Thread.NORM_PRIORITY - 1);
+        t.start();
+    }
+
+    private static boolean warmed() {
+        if (FieldShell.warmDone) {
             return true;
-        }
-        if (n >= WARM_CALLS / 2) {
-            long now = System.nanoTime();
-            if (n == WARM_CALLS / 2) {
-                WARM_T0[key] = now;
-            } else if (n >= WARM_CALLS && now - WARM_T0[key] >= WARM_NS) {
-                WARM_N[key] = -1;
-                return true;
-            }
-        }
-        if (n < WARM_CALLS) {
-            WARM_N[key] = n + 1;
         }
         dbgWarmCalls++;
         return false;
@@ -993,7 +1006,7 @@ final class HoldField {
             j.wave = wave;
             j.doMove = wave || m.moved;
             j.phase = 0;
-            boolean par = warmed(k, edge);
+            boolean par = warmed();
             FieldPar.run(j, CHUNKS, par);
             seen = 0;
             int mvN = 0, mvAny = 0;

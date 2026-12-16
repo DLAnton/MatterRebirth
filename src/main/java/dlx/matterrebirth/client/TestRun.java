@@ -1297,7 +1297,7 @@ public final class TestRun {
                         + "dust step and solid dust %.3f, projectors %.3f, deployment, screen and ring lights %.3f; pass 1 %.3f; shadow pass of the pack %.3f; "
                         + "at the lens point - dust glow %.3f, field or hologram %.3f, beams %.3f, lens and the rest %.3f | inside these: voxels and dust by their own count %.3f "
                         + "(voxel body %.3f, meshes and lists %.3f, matter particles %.3f, dust step %.3f, dust drawing %.3f); volume field %.3f (of it vertex colours and the model %.3f, "
-                        + "ripple %.3f, drawing calls %.3f; computed on one thread while a new path warms up: %d calls) | the rest of the main pass, of it: record for the lens point %.3f, "
+                        + "ripple %.3f, drawing calls %.3f; computed on one thread while the code warms up in the background: %d calls) | the rest of the main pass, of it: record for the lens point %.3f, "
                         + "screen %.3f, ring lights and charge %.3f | shadow pass, of it: clone %.3f, dust %.3f, projectors %.3f",
                 what, mode, p[RenderReplicator.P_CLONE], p[RenderReplicator.P_DUST], p[RenderReplicator.P_PROJ], p[RenderReplicator.P_REST], p[RenderReplicator.P_PASS1],
                 p[RenderReplicator.P_SHADOW], p[RenderReplicator.P_GLOW], p[RenderReplicator.P_FIELD], p[RenderReplicator.P_BEAMS], Math.max(0, p[b + 8] - atLens),
