@@ -46,6 +46,30 @@ final class HoldField {
     /** Рябь: убрать отжившие удары, добавить новые от лучей (раз в HIT_DT) и вошедших частиц, посчитать силу в вершинах. */
     private static float[] ripples(TileReplicator te, Field f, FieldShell s, double now, float feet) {
         long t0 = System.nanoTime();
+        int n = hits(te, f, s, now, feet);
+        float[] out = null;
+        if (n > 0) {
+            if (f.rip == null || f.rip.length < s.nv) {
+                f.ripAny = false;
+            }
+            f.ripOdd = !f.ripOdd;
+            if (f.ripOdd || !f.ripAny) {
+                ripCpu(f, s, (float) (now % 3600));
+            }
+            out = f.rip;
+        } else {
+            f.ripAny = false;
+        }
+        dbgRippleNs += System.nanoTime() - t0;
+        return out;
+    }
+
+    /**
+     * Удары по полю в этом кадре: отжившие убираются, новые (лучи проекторов раз в HIT_DT, частицы материи) дописываются
+     * в f.hits. Возвращает число живых ударов. Счёт силы ряби в вершинах — отдельно: процессором (ripCpu) или
+     * видеокартой (FieldGpu).
+     */
+    private static int hits(TileReplicator te, Field f, FieldShell s, double now, float feet) {
         float[] h = f.hits;
         int n = 0, beams = 0;
         float tn = (float) (now % 3600);
@@ -93,36 +117,29 @@ final class HoldField {
             CloneDissolve.fieldHits(te, PART); // поле рвётся или отпускает: новые удары не считаются
         }
         f.hitN = n;
-        float[] out = null;
-        if (n > 0) {
-            if (f.rip == null || f.rip.length < s.nv) {
-                f.rip = new float[s.nv];
-                f.ripAny = false;
-            }
-            f.ripOdd = !f.ripOdd;
-            if (f.ripOdd || !f.ripAny) {
-                // по слоям клеток на нескольких ядрах (FieldPar): слои друг от друга не зависят, сумма та же до бита
-                Calc j = CALC;
-                j.rs = s;
-                j.rOut = f.rip;
-                j.rLayers = s.rippleLayers();
-                j.phase = 3;
-                s.rippleBegin(h, n, tn, f.rip);
-                FieldPar.run(j, CHUNKS, FieldShell.warmDone);
-                for (int c = 0; c < CHUNKS; c++) {
-                    dbgRipVerts += j.seen[c];
-                }
-                j.rs = null;
-                j.rOut = null;
-                f.ripAny = true;
-            }
-            out = f.rip;
-        } else {
-            f.ripAny = false;
-        }
         dbgHitSum += n;
-        dbgRippleNs += System.nanoTime() - t0;
-        return out;
+        return n;
+    }
+
+    /** Сила ряби в вершинах f.rip от ударов f.hits в момент tn — процессором. */
+    private static void ripCpu(Field f, FieldShell s, float tn) {
+        if (f.rip == null || f.rip.length < s.nv) {
+            f.rip = new float[s.nv];
+        }
+        // по слоям клеток на нескольких ядрах (FieldPar): слои друг от друга не зависят, сумма та же до бита
+        Calc j = CALC;
+        j.rs = s;
+        j.rOut = f.rip;
+        j.rLayers = s.rippleLayers();
+        j.phase = 3;
+        s.rippleBegin(f.hits, f.hitN, tn, f.rip);
+        FieldPar.run(j, CHUNKS, FieldShell.warmDone);
+        for (int c = 0; c < CHUNKS; c++) {
+            dbgRipVerts += j.seen[c];
+        }
+        j.rs = null;
+        j.rOut = null;
+        f.ripAny = true;
     }
 
     static final float FORM_T = 1.6F, COLLAPSE_T = 2.2F, RELEASE_T = 2.4F, CQ_T = COLLAPSE_T - 0.15F;
@@ -158,6 +175,18 @@ final class HoldField {
         long lensFrame = -1;
         FieldShell lensShell;
         float lcx, lcy, lcz, lFeet;
+        /**
+         * 5н-Т, план поля на кадр (plan): числа вида поля look (свои у каждой машины: между планом и отрисовкой идут
+         * планы других машин), оболочка, возмущено ли поле, время мира; pDraw — поле в этом кадре рисуется; pGpu — буфер
+         * видеокарты с местами и цветами вершин (FieldGpu) или −1 — считает процессор; pNs — время плана.
+         */
+        final FieldShell.Look look = new FieldShell.Look();
+        boolean planned, pDraw, pWave;
+        long planFrame = -1;
+        Mesh pMesh;
+        double pNow;
+        int pGpu = -1;
+        long pNs;
     }
 
     /** Поле, по которому сейчас делят свечения на «перед оболочкой» и «за ней» (см. lensSplit). */
@@ -809,7 +838,6 @@ final class HoldField {
 
     private static final FloatBuffer VIEW_FB = BufferUtils.createFloatBuffer(16);
     private static final float[] VIEW_M = new float[16];
-    private static final FieldShell.Look LOOK = new FieldShell.Look();
 
     /**
      * Состояние поля машины на этот кадр (формирование, удержание, срыв, затягивание, отпускание, деструктор) и цвет
@@ -880,11 +908,55 @@ final class HoldField {
      * Поле машины в этом кадре. Вызывает отрисовщик машины после клона и пыли, в координатах модели (1/16 блока), без
      * текстуры и освещения, свет 240, отбор граней выключен; в проход теней не вызывается. far — дальше «Дальности
      * подробной отрисовки»: состояние идёт, поле не рисуется.
+     *
+     * 5н-Т: кадр поля — это план (plan: состояние, числа вида, и если поле спокойно — задание видеокарте FieldGpu) и
+     * отрисовка (здесь). В точке линзы FieldOrder сначала строит планы всех машин кадра, видеокарта считает их одной
+     * пачкой, потом идёт отрисовка; без точки линзы план строится тут же.
      */
     static void render(TileReplicator te, float partialTicks, BlockReplicator.Light light, int ringRgb, boolean far) {
+        Field f = FIELDS.get(te);
+        if (f == null || !f.planned || f.planFrame != FieldOrder.frame()) {
+            plan(te, partialTicks, light, ringRgb, far);
+            f = FIELDS.get(te);
+        }
+        f.planned = false;
+        if (f.pDraw) {
+            draw(te, f, partialTicks);
+        }
+    }
+
+    /** Камера в координатах оболочки (матрица вида стоит на оболочке): в CAM, сама матрица — в VIEW_M. */
+    private static final float[] CAM = new float[3];
+
+    private static void view() {
+        VIEW_FB.clear();
+        GlStateManager.getFloat(GL11.GL_MODELVIEW_MATRIX, VIEW_FB);
+        VIEW_FB.get(VIEW_M);
+        float[] mv = VIEW_M;
+        float s2 = Math.max(1e-9F, mv[0] * mv[0] + mv[1] * mv[1] + mv[2] * mv[2]);
+        CAM[0] = -(mv[0] * mv[12] + mv[1] * mv[13] + mv[2] * mv[14]) / s2;
+        CAM[1] = -(mv[4] * mv[12] + mv[5] * mv[13] + mv[6] * mv[14]) / s2;
+        CAM[2] = -(mv[8] * mv[12] + mv[9] * mv[13] + mv[10] * mv[14]) / s2;
+    }
+
+    private static final float[] HIT_RP = new float[FieldShell.HIT_MAX * FieldShell.HIT_PARAMS];
+    /** /mrtest load: столько ближайших расчётов видеокарты сверить с процессором (строка в журнале на каждый). */
+    static int dbgGpuCheck;
+
+    /**
+     * План поля машины на кадр: состояние, числа вида (f.look), удары ряби. Спокойное поле (без кромок формирования,
+     * срыва, отпускания и волн деструктора) отдаётся видеокарте (FieldGpu.add) — расчёт пройдёт в FieldGpu.flush; числа
+     * для линзы такому полю считает процессор здесь же. Матрица вида стоит на модели машины, как для render.
+     */
+    static void plan(TileReplicator te, float partialTicks, BlockReplicator.Light light, int ringRgb, boolean far) {
         long t0 = System.nanoTime();
         double now = (te.getWorld().getTotalWorldTime() + (double) partialTicks) / 20;
         Field f = advance(te, partialTicks, light, ringRgb, far, now);
+        f.planned = true;
+        f.planFrame = FieldOrder.frame();
+        f.pDraw = false;
+        f.pGpu = -1;
+        f.pNs = 0;
         boolean shown = f.st != OFF;
         if (!shown || far) {
             return;
@@ -898,7 +970,7 @@ final class HoldField {
         snap(f, a);
         float fq = Z[0], cq = Z[1], rq = Z[2];
         float[] c = te.getHoloColor();
-        FieldShell.Look k = LOOK;
+        FieldShell.Look k = f.look;
         k.r = c[0];
         k.g = c[1];
         k.b = c[2];
@@ -948,7 +1020,22 @@ final class HoldField {
             k.soft = 1;
         }
         k.op = Math.min(3, op) * c[3];
-        k.rip = MRConfig.PERFORMANCE.fieldRipple && !f.destroy ? ripples(te, f, s, now, CloneRenderer.feetPx(te, partialTicks)) : null;
+        boolean edge = k.diss >= 0 || k.form >= 0 || k.cut >= 0;
+        // спокойное поле считает видеокарта; с кромкой, дрожью срыва и у деструктора — процессор (полосу кромки режет он)
+        boolean gpu = !edge && !f.destroy && trem == 0 && FieldGpu.on();
+        boolean ripOn = MRConfig.PERFORMANCE.fieldRipple && !f.destroy;
+        float feet = CloneRenderer.feetPx(te, partialTicks);
+        int hitN = 0;
+        if (gpu) {
+            k.rip = null;
+            if (ripOn) {
+                long tr = System.nanoTime();
+                hitN = hits(te, f, s, now, feet);
+                dbgRippleNs += System.nanoTime() - tr;
+            }
+        } else {
+            k.rip = ripOn ? ripples(te, f, s, now, feet) : null;
+        }
         // возмущение поля: одни числа и для смещения вершин модели (FieldShell.shade), и для сдвига линзы (FieldLens.queue).
         // Раскадровка: amp = (деструктор ? 1,8 : 1,3) · (1 − soft · 0,4); soft = 1 только у отпускания готового клона
         float lsoft = f.st == RELEASE || f.st == UNREL ? 1 : 0, amp = (f.destroy ? 1.8F : 1.3F) * (1 - lsoft * 0.4F);
@@ -959,97 +1046,185 @@ final class HoldField {
         k.wav = f.destroy ? 1.4F : 0;
         k.bandCut = k.cut >= 0;
         // поле возмущено — его модель движется (и без преломления в настройках: это свойство самого поля)
-        boolean wave = k.diss >= 0 || k.form >= 0 || k.cut >= 0 || trem > 0.01F || k.rip != null;
-        k.disp = wave ? m.disp : null;
+        boolean wave = edge || trem > 0.01F || k.rip != null || hitN > 0;
+        k.disp = wave && !gpu ? m.disp : null;
+        f.pMesh = m;
+        f.pWave = wave;
+        f.pNow = now;
+        f.pDraw = true;
+        if (gpu) {
+            GlStateManager.pushMatrix();
+            GlStateManager.translate(CloneRenderer.CENTER_X, feet, CloneRenderer.CENTER_Z);
+            GlStateManager.rotate(180, 0, 1, 0);
+            view();
+            GlStateManager.popMatrix();
+            int hp = hitN > 0 ? FieldShell.hitParams(f.hits, hitN, k.time, HIT_RP) : 0;
+            f.pGpu = FieldGpu.add(s, CAM[0], CAM[1], CAM[2], k, HIT_RP, hp, wave);
+            if (f.pGpu < 0) { // видеокарта не взяла (отказ, нет места): этот кадр и дальше считает процессор
+                if (hitN > 0) {
+                    ripCpu(f, s, k.time);
+                    k.rip = f.rip;
+                } else {
+                    f.ripAny = false;
+                }
+                k.disp = wave ? m.disp : null;
+            } else {
+                boolean lens = FieldLens.wanted() && (wave || FieldLens.debugMode != 0), check = dbgGpuCheck > 0;
+                boolean cpuRip = hitN > 0 && (lens && FieldLens.room() || check);
+                if (cpuRip) { // рябь этого же кадра процессором: числа линзы и модель свечения — из одних ударов
+                    long tr = System.nanoTime();
+                    ripCpu(f, s, k.time);
+                    dbgRippleNs += System.nanoTime() - tr;
+                } else {
+                    f.ripAny = false;
+                }
+                if (lens) {
+                    if (FieldLens.room()) { // линз на кадр не больше FieldLens.MAX: остальным полям числа линзы не нужны
+                        if (m.lens == null) {
+                            m.lens = new float[s.nv * 4];
+                        }
+                        s.lensCalm(cpuRip ? f.rip : null, m.lens);
+                        FieldLens.queue(s, m.lens, VIEW_M, k, now);
+                    }
+                    f.lensFrame = FieldOrder.frame();
+                    f.lensShell = s;
+                    f.lcx = CAM[0];
+                    f.lcy = CAM[1];
+                    f.lcz = CAM[2];
+                    f.lFeet = feet;
+                }
+                if (check) {
+                    dbgGpuCheck--;
+                    gpuCheck(te, f, m, cpuRip);
+                }
+            }
+        }
+        f.pNs = System.nanoTime() - t0;
+    }
 
+    /**
+     * Сверка расчёта видеокарты с процессором для этой машины (только /mrtest load): видеокарта считает сразу, процессор
+     * считает то же в свои массивы (shade с рябью и сдвигом), FieldGpu.check сравнивает по вершинам.
+     */
+    private static void gpuCheck(TileReplicator te, Field f, Mesh m, boolean rip) {
+        FieldShell s = m.shell;
+        FieldShell.Look k = f.look;
+        if (!FieldGpu.flush()) {
+            RenderDebug.always(te, "holding field on the video card: check skipped, " + FieldGpu.status());
+            return;
+        }
+        int[] col = new int[s.nv];
+        float[] at = s.pos.clone(), disp = new float[s.nv];
+        float[] wasRip = k.rip, wasDisp = k.disp;
+        k.rip = rip ? f.rip : null;
+        k.disp = f.pWave ? disp : null;
+        s.shade(k, CAM[0], CAM[1], CAM[2], col, null, null, 0, s.nv);
+        k.rip = wasRip;
+        k.disp = wasDisp;
+        for (int i = 0; i < s.nv * 3; i++) {
+            at[i] += s.nor[i] * disp[i / 3];
+        }
+        RenderDebug.always(te, "holding field on the video card, check against the processor (" + f.hitN + " ripple hits): " + FieldGpu.check(s, f.pGpu, at, col));
+    }
+
+    private static void draw(TileReplicator te, Field f, float partialTicks) {
+        long t0 = System.nanoTime();
+        Mesh m = f.pMesh;
+        FieldShell s = m.shell;
+        FieldShell.Look k = f.look;
+        double now = f.pNow;
+        boolean wave = f.pWave, gpu = f.pGpu >= 0;
+        if (gpu && FieldGpu.pending() && !FieldGpu.flush() || gpu && !FieldGpu.on()) {
+            return; // расчёт видеокарты не прошёл: в этом кадре поля нет, со следующего считает процессор
+        }
         GlStateManager.pushMatrix();
         GlStateManager.translate(CloneRenderer.CENTER_X, CloneRenderer.feetPx(te, partialTicks), CloneRenderer.CENTER_Z);
         GlStateManager.rotate(180, 0, 1, 0);
-        VIEW_FB.clear();
-        GlStateManager.getFloat(GL11.GL_MODELVIEW_MATRIX, VIEW_FB);
-        VIEW_FB.get(VIEW_M);
-        float[] mv = VIEW_M;
-        float s2 = Math.max(1e-9F, mv[0] * mv[0] + mv[1] * mv[1] + mv[2] * mv[2]);
-        float camX = -(mv[0] * mv[12] + mv[1] * mv[13] + mv[2] * mv[14]) / s2, camY = -(mv[4] * mv[12] + mv[5] * mv[13] + mv[6] * mv[14]) / s2,
-                camZ = -(mv[8] * mv[12] + mv[9] * mv[13] + mv[10] * mv[14]) / s2;
         long ts = System.nanoTime();
         int seen;
-        int[] qc = m.qcol;
-        // деструктор: цвета и полосы пересчитываются через кадр (полосы бегут 2,2 в секунду — на глаз то же, цена вдвое меньше)
-        f.alt = !f.alt;
-        boolean lens = FieldLens.wanted() && (wave || FieldLens.debugMode != 0);
-        boolean reuse = f.destroy && f.alt && m.owner == f && (!lens || m.lensOk);
-        m.owner = f;
-        if (lens && !reuse) { // преломление: shade заодно отдаёт расстояния до кромок и рябь по вершинам
-            if (m.lens == null) {
-                m.lens = new float[s.nv * 4];
-            }
-            k.lens = m.lens;
-        }
-        if (!reuse) {
-            m.lensOk = lens;
-        }
-        long moveNs = 0;
-        if (reuse) {
-            seen = m.seen;
+        long shadeNs = 0;
+        if (gpu) {
+            seen = s.nv;
         } else {
-            // цвета вершин и сдвиг модели — участками на нескольких ядрах (FieldPar); сдвиг — до полосы кромки: она
-            // режется по сдвинутой модели
-            boolean edge = k.diss >= 0 || k.form >= 0 || k.cut >= 0;
-            Calc j = CALC;
-            j.m = m;
-            j.k = k;
-            j.camX = camX;
-            j.camY = camY;
-            j.camZ = camZ;
-            j.edge = edge;
-            j.wave = wave;
-            j.doMove = wave || m.moved;
-            j.phase = 0;
-            boolean par = warmed();
-            FieldPar.run(j, CHUNKS, par);
-            seen = 0;
-            int mvN = 0, mvAny = 0;
-            for (int i = 0; i < CHUNKS; i++) {
-                seen += j.seen[i];
-                mvN += j.mv[i] & (Mesh.ANY - 1);
-                mvAny |= j.mv[i] & Mesh.ANY;
+            view();
+            float camX = CAM[0], camY = CAM[1], camZ = CAM[2];
+            int[] qc = m.qcol;
+            // деструктор: цвета и полосы пересчитываются через кадр (полосы бегут 2,2 в секунду — на глаз то же, цена вдвое меньше)
+            f.alt = !f.alt;
+            boolean lens = FieldLens.wanted() && (wave || FieldLens.debugMode != 0);
+            boolean reuse = f.destroy && f.alt && m.owner == f && (!lens || m.lensOk);
+            m.owner = f;
+            if (lens && !reuse) { // преломление: shade заодно отдаёт расстояния до кромок и рябь по вершинам
+                if (m.lens == null) {
+                    m.lens = new float[s.nv * 4];
+                }
+                k.lens = m.lens;
             }
-            if (j.doMove) {
-                moveNs = System.nanoTime();
-                dbgMoved += m.moveDone(mvN | mvAny);
-                moveNs = System.nanoTime() - moveNs;
+            if (!reuse) {
+                m.lensOk = lens;
             }
-            if (edge) {
-                m.edgeN = bandsPar(m, k, par);
-                m.eposF.clear();
-                m.eposF.put(m.ep, 0, m.edgeN * 3);
-                m.ecolI.clear();
-                m.ecolI.put(m.ec, 0, m.edgeN);
-                dbgEdgeFrames++;
-                dbgEdgeSum += m.edgeN;
+            long moveNs = 0;
+            if (reuse) {
+                seen = m.seen;
             } else {
-                j.phase = 1;
+                // цвета вершин и сдвиг модели — участками на нескольких ядрах (FieldPar); сдвиг — до полосы кромки: она
+                // режется по сдвинутой модели
+                boolean edge = k.diss >= 0 || k.form >= 0 || k.cut >= 0;
+                Calc j = CALC;
+                j.m = m;
+                j.k = k;
+                j.camX = camX;
+                j.camY = camY;
+                j.camZ = camZ;
+                j.edge = edge;
+                j.wave = wave;
+                j.doMove = wave || m.moved;
+                j.phase = 0;
+                boolean par = warmed();
                 FieldPar.run(j, CHUNKS, par);
-                m.edgeN = 0;
+                seen = 0;
+                int mvN = 0, mvAny = 0;
+                for (int i = 0; i < CHUNKS; i++) {
+                    seen += j.seen[i];
+                    mvN += j.mv[i] & (Mesh.ANY - 1);
+                    mvAny |= j.mv[i] & Mesh.ANY;
+                }
+                if (j.doMove) {
+                    moveNs = System.nanoTime();
+                    dbgMoved += m.moveDone(mvN | mvAny);
+                    moveNs = System.nanoTime() - moveNs;
+                }
+                if (edge) {
+                    m.edgeN = bandsPar(m, k, par);
+                    m.eposF.clear();
+                    m.eposF.put(m.ep, 0, m.edgeN * 3);
+                    m.ecolI.clear();
+                    m.ecolI.put(m.ec, 0, m.edgeN);
+                    dbgEdgeFrames++;
+                    dbgEdgeSum += m.edgeN;
+                } else {
+                    j.phase = 1;
+                    FieldPar.run(j, CHUNKS, par);
+                    m.edgeN = 0;
+                }
+                j.m = null;
             }
-            j.m = null;
-        }
-        dbgMoveNs += moveNs; // только передача сдвинутой модели в буфер: сам сдвиг идёт вместе с цветами вершин
-        m.seen = seen;
-        if (!reuse) {
-            m.colInts.clear();
-            m.colInts.put(qc);
-        }
-        long shadeNs = System.nanoTime() - ts;
-        if (lens && m.lensOk) {
-            FieldLens.queue(s, m.lens, VIEW_M, k, now);
-            f.lensFrame = FieldOrder.frame();
-            f.lensShell = s;
-            f.lcx = camX;
-            f.lcy = camY;
-            f.lcz = camZ;
-            f.lFeet = CloneRenderer.feetPx(te, partialTicks);
+            dbgMoveNs += moveNs; // только передача сдвинутой модели в буфер: сам сдвиг идёт вместе с цветами вершин
+            m.seen = seen;
+            if (!reuse) {
+                m.colInts.clear();
+                m.colInts.put(qc);
+            }
+            shadeNs = System.nanoTime() - ts;
+            if (lens && m.lensOk) {
+                FieldLens.queue(s, m.lens, VIEW_M, k, now);
+                f.lensFrame = FieldOrder.frame();
+                f.lensShell = s;
+                f.lcx = camX;
+                f.lcy = camY;
+                f.lcz = camZ;
+                f.lFeet = CloneRenderer.feetPx(te, partialTicks);
+            }
         }
 
         long td = System.nanoTime();
@@ -1060,35 +1235,40 @@ final class HoldField {
         GlStateManager.shadeModel(GL11.GL_SMOOTH);
         gpuBegin();
         try {
-            // как WorldVertexBufferUploader: массивы вершин из памяти, по 4 вершины на грань. Рисование по номерам вершин
-            // (glDrawElements, данных вчетверо меньше) проверено прогоном 37 и отклонено: перенос вершин дешевле на
-            // 0,02–0,04 мс, но сама отрисовка дороже на 0,03–0,06 мс в каждом кадре, в том числе на спокойном поле
-            net.minecraft.client.renderer.OpenGlHelper.glBindBuffer(net.minecraft.client.renderer.OpenGlHelper.GL_ARRAY_BUFFER, 0);
-            m.pos.position(0);
-            m.col.position(0);
-            GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 12, m.pos);
-            GlStateManager.glEnableClientState(GL11.GL_VERTEX_ARRAY);
-            GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 4, m.col);
-            GlStateManager.glEnableClientState(GL11.GL_COLOR_ARRAY);
-            GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.quads * 4);
-            if (m.edgeN > 0) { // полоса свечения у кромки
-                m.epos.position(0);
-                m.ecol.position(0);
-                GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 12, m.epos);
-                GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 4, m.ecol);
-                // с шейдерпаком сложение идёт до сведения яркости кадра: днём один слой полосы почти не виден (прогон 15),
-                // поэтому полоса кладётся несколько раз; без шейдерпака — один
-                if (packTick-- <= 0) {
-                    packTick = 120;
-                    pack = RenderReplicator.shaderPackInUse();
+            if (gpu) {
+                // места и цвета вершин уже в буфере видеокарты (FieldGpu): тот же порядок вершин и те же 16 байт на вершину
+                FieldGpu.draw(f.pGpu, m.quads * 4);
+            } else {
+                // как WorldVertexBufferUploader: массивы вершин из памяти, по 4 вершины на грань. Рисование по номерам вершин
+                // (glDrawElements, данных вчетверо меньше) проверено прогоном 37 и отклонено: перенос вершин дешевле на
+                // 0,02–0,04 мс, но сама отрисовка дороже на 0,03–0,06 мс в каждом кадре, в том числе на спокойном поле
+                net.minecraft.client.renderer.OpenGlHelper.glBindBuffer(net.minecraft.client.renderer.OpenGlHelper.GL_ARRAY_BUFFER, 0);
+                m.pos.position(0);
+                m.col.position(0);
+                GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 12, m.pos);
+                GlStateManager.glEnableClientState(GL11.GL_VERTEX_ARRAY);
+                GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 4, m.col);
+                GlStateManager.glEnableClientState(GL11.GL_COLOR_ARRAY);
+                GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.quads * 4);
+                if (m.edgeN > 0) { // полоса свечения у кромки
+                    m.epos.position(0);
+                    m.ecol.position(0);
+                    GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 12, m.epos);
+                    GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 4, m.ecol);
+                    // с шейдерпаком сложение идёт до сведения яркости кадра: днём один слой полосы почти не виден (прогон 15),
+                    // поэтому полоса кладётся несколько раз; без шейдерпака — один
+                    if (packTick-- <= 0) {
+                        packTick = 120;
+                        pack = RenderReplicator.shaderPackInUse();
+                    }
+                    // срыв — в два слоя: в три его красный с зелёным насыщались в золото, а хвост полосы расплывался (прогон 16)
+                    for (int i = edgePasses(k); i > 0; i--) {
+                        GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.edgeN);
+                    }
                 }
-                // срыв — в два слоя: в три его красный с зелёным насыщались в золото, а хвост полосы расплывался (прогон 16)
-                for (int i = edgePasses(k); i > 0; i--) {
-                    GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, m.edgeN);
-                }
+                GlStateManager.glDisableClientState(GL11.GL_COLOR_ARRAY);
+                GlStateManager.glDisableClientState(GL11.GL_VERTEX_ARRAY);
             }
-            GlStateManager.glDisableClientState(GL11.GL_COLOR_ARRAY);
-            GlStateManager.glDisableClientState(GL11.GL_VERTEX_ARRAY);
         } catch (Throwable e) {
             arraysBad = true;
             RenderDebug.always(te, "holding field: drawing from vertex arrays failed, field is not drawn: " + e);
@@ -1104,7 +1284,7 @@ final class HoldField {
         GlStateManager.popMatrix();
         dbgDrawNs += System.nanoTime() - td;
 
-        long dt = System.nanoTime() - t0;
+        long dt = System.nanoTime() - t0 + f.pNs;
         if (dbgFrames < DBG_DT.length) {
             DBG_DT[dbgFrames] = (int) Math.min(dt, Integer.MAX_VALUE);
             DBG_SHADE[dbgFrames] = (int) Math.min(shadeNs, Integer.MAX_VALUE);

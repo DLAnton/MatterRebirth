@@ -399,6 +399,36 @@ final class FieldShell {
      */
     static final float DISP_A = 0.6F, DISP_MAX = 1.2F;
 
+    /** Сила возмущения от ряби (rip — сумма колец в вершине, до мягкого ограничения). */
+    static float ripForce(float rip) {
+        return (1 - expNeg(rip * 0.9F)) * 0.7F;
+    }
+
+    /** Смещение вершины по нормали (px модели) при силе возмущения sv. */
+    static float dispOf(float sv) {
+        return DISP_MAX * (1 - expNeg(sv * (DISP_A / DISP_MAX)));
+    }
+
+    /**
+     * Числа для линзы (Look.lens) у спокойного поля без кромок — те же, что кладёт shade: кромок нет, рябь rip (или
+     * null) и смещение вершины от неё. Нужны, когда цвет поля считает видеокарта (FieldGpu), а линзе числа отдаёт процессор.
+     */
+    void lensCalm(float[] rip, float[] lens) {
+        for (int i = 0; i < nv; i++) {
+            float r = rip != null ? rip[i] : 0, h = 0;
+            if (r > 0) {
+                float sv = ripForce(r);
+                if (sv > 0) {
+                    h = dispOf(sv);
+                }
+            }
+            lens[i * 4] = NO_EDGE;
+            lens[i * 4 + 1] = NO_EDGE;
+            lens[i * 4 + 2] = r;
+            lens[i * 4 + 3] = h;
+        }
+    }
+
     /** «Кромки нет» в числах для преломления (Look.lens): так далеко её свет и сдвиг равны нулю. */
     static final float NO_EDGE = 1000F;
 
@@ -476,7 +506,7 @@ final class FieldShell {
                         sv = trem * (0.6F + 0.4F * cosTurns(pos[i * 3 + 1] * (2 * 0.15915494F) + tremPh));
                     }
                     if (k.rip != null && k.rip[i] > 0) {
-                        sv += (1 - expNeg(k.rip[i] * 0.9F)) * 0.7F;
+                        sv += ripForce(k.rip[i]);
                     }
                     float q = dd * dd;
                     if (q < 4.4F) { // дальше от кромки оба слагаемых — нули (таблица exp кончается на 4)
@@ -495,7 +525,7 @@ final class FieldShell {
                         if (k.band > 0) {
                             sv *= expNeg(Math.max(k.bandCut ? fd : dd, 0) / k.band);
                         }
-                        h = DISP_MAX * (1 - expNeg(sv * (DISP_A / DISP_MAX)));
+                        h = dispOf(sv);
                     }
                 }
                 disp[i] = h;
@@ -943,8 +973,31 @@ final class FieldShell {
             grid();
         }
         java.util.Arrays.fill(out, 0, nv, 0);
+        int m = hitParams(hits, n, now, rp);
+        for (int h = 0; h < m; h++) {
+            int o = h * RP, c = h * RC;
+            float hx = rp[o], hy = rp[o + 1], hz = rp[o + 2], reach = rp[o + 7];
+            rc[c] = Math.max(0, (int) ((hx - reach - gx0) / GRID));
+            rc[c + 1] = Math.min(gnx - 1, (int) ((hx + reach - gx0) / GRID));
+            rc[c + 2] = Math.max(0, (int) ((hy - reach - gy0) / GRID));
+            rc[c + 3] = Math.min(gny - 1, (int) ((hy + reach - gy0) / GRID));
+            rc[c + 4] = Math.max(0, (int) ((hz - reach - gz0) / GRID));
+            rc[c + 5] = Math.min(gnz - 1, (int) ((hz + reach - gz0) / GRID));
+        }
+        rn = m;
+    }
+
+    /** Столько чисел на удар кладёт hitParams, не больше стольких ударов. */
+    static final int HIT_PARAMS = RP, HIT_MAX = 72;
+
+    /**
+     * Числа колец и вспышек живых ударов в момент now — по HIT_PARAMS на удар в rp: место x, y, z; радиус кольца; сила
+     * кольца; сила вспышки; радиус вспышки; дальний и ближний край кольца; 1/ширина² кольца; 1/ширина вспышки. Одна
+     * формула и для счёта на процессоре (rippleBegin), и для видеокарты (FieldGpu). Возвращает число ударов.
+     */
+    static int hitParams(float[] hits, int n, float now, float[] rp) {
         int m = 0;
-        for (int h = 0; h < n && m < 72; h++) {
+        for (int h = 0; h < n && m < HIT_MAX; h++) {
             float hx = hits[h * HIT], hy = hits[h * HIT + 1], hz = hits[h * HIT + 2], a = now - hits[h * HIT + 3];
             boolean part = hits[h * HIT + 4] > 0.5F;
             float life = part ? PART_LIFE : BEAM_LIFE;
@@ -959,7 +1012,7 @@ final class FieldShell {
             float core = (float) Math.exp(-a * (part ? 8 : 5)) * (part ? 0.7F : 0.55F), cw = part ? 0.08F : 0.18F;
             float coreR = core > 0.02F ? (float) Math.sqrt(cw * 4) : 0, reach = rr + 1.7F * w;
             float lo = Math.max(0, rr - 1.7F * w);
-            int o = m * RP, c = m * RC;
+            int o = m * RP;
             rp[o] = hx;
             rp[o + 1] = hy;
             rp[o + 2] = hz;
@@ -971,15 +1024,9 @@ final class FieldShell {
             rp[o + 8] = lo;
             rp[o + 9] = 1 / w2;
             rp[o + 10] = 1 / cw;
-            rc[c] = Math.max(0, (int) ((hx - reach - gx0) / GRID));
-            rc[c + 1] = Math.min(gnx - 1, (int) ((hx + reach - gx0) / GRID));
-            rc[c + 2] = Math.max(0, (int) ((hy - reach - gy0) / GRID));
-            rc[c + 3] = Math.min(gny - 1, (int) ((hy + reach - gy0) / GRID));
-            rc[c + 4] = Math.max(0, (int) ((hz - reach - gz0) / GRID));
-            rc[c + 5] = Math.min(gnz - 1, (int) ((hz + reach - gz0) / GRID));
             m++;
         }
-        rn = m;
+        return m;
     }
 
     /** Рябь в вершинах слоёв клеток с y0 по y1 (не включая) после rippleBegin; возвращает число затронутых вершин. */

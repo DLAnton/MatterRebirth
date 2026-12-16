@@ -165,6 +165,24 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
     }
 
     /**
+     * 5н-Т: план объёмного поля машины на кадр до отрисовки (HoldField.plan) — FieldOrder зовёт для всех машин кадра
+     * перед свечениями, чтобы видеокарта посчитала спокойные поля одной пачкой (FieldGpu). Условия те же, что у
+     * HoldField.render в inField.
+     */
+    static void inFieldPlan(TileReplicator te, float partialTicks, boolean far) {
+        if (!MRConfig.PERFORMANCE.hologram || !MRConfig.PERFORMANCE.fieldVolume) {
+            return;
+        }
+        boolean tm = dbgTiming || RenderDebug.on();
+        long q0 = tm ? System.nanoTime() : 0;
+        BlockReplicator.Light light = te.deployClosedLook(te.getDeployTime(partialTicks)) ? BlockReplicator.Light.OFF : te.getLookLight();
+        HoldField.plan(te, partialTicks, light, glowColor(light, Shimmer.color(te.getWorld())), far);
+        if (tm) {
+            PART[P_FIELD] += System.nanoTime() - q0;
+        }
+    }
+
+    /**
      * 5н-7, порядок слоёв (правило Антона 14.12: искажение гнёт только то, что за ним). Всё, что светится сложением без
      * записи глубины ВНУТРИ камеры: пыль, оболочка поля, лучи проекторов. Матрицы стоят на модели машины (px).
      * phase 0 — до линзы: всё, что за ближней стороной оболочки поля (гнётся вместе с телом); HoldField.render здесь же

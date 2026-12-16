@@ -146,6 +146,28 @@ public final class FieldOrder {
         boolean wasBlend = GL11.glIsEnabled(GL11.GL_BLEND), wasMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
         try {
             float partial = 0;
+            if (FieldGpu.on()) {
+                // 5н-Т: планы полей всех машин кадра, затем видеокарта считает спокойные поля одной пачкой — программа
+                // шейдерпака снимается и возвращается один раз за кадр, а не на каждую машину
+                for (int i = 0; i < n; i++) {
+                    Job j = JOBS[i];
+                    if (j.te == null || j.te.isInvalid() || j.te.getWorld() == null) {
+                        continue;
+                    }
+                    GlStateManager.pushMatrix();
+                    try {
+                        GlStateManager.loadIdentity();
+                        j.mv.rewind();
+                        GlStateManager.multMatrix(j.mv);
+                        RenderReplicator.inFieldPlan(j.te, j.partial, j.far);
+                    } finally {
+                        GlStateManager.popMatrix();
+                    }
+                }
+                long tg = System.nanoTime();
+                FieldGpu.flush();
+                RenderReplicator.PART[RenderReplicator.P_FIELD] += System.nanoTime() - tg;
+            }
             for (int phase = 0; phase < 2; phase++) {
                 for (int i = 0; i < n; i++) {
                     Job j = JOBS[i];

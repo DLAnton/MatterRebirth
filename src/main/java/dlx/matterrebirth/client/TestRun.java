@@ -1167,7 +1167,8 @@ public final class TestRun {
     private static int lN, lPasses0, lOrderFrames0, lOrderJobs0, lLensFrames0, lLensEntries0;
     private static long lLastMod, lLastT;
     private static final long[] L_PART0 = new long[RenderReplicator.PART.length + 11];
-    private static int lWarm0;
+    private static int lWarm0, lGpuJobs0;
+    private static long lGpuNs0;
 
     /** Счётчики частей: части отрисовщика, затем воксели и пыль (CloneDissolve), поле (HoldField), голограмма, точка линзы. */
     private static void loadParts(long[] to) {
@@ -1225,6 +1226,8 @@ public final class TestRun {
         lSampling = false;
         RenderReplicator.dbgTiming = false;
         FieldPar.enabled = true;
+        FieldGpu.enabled = true;
+        HoldField.dbgGpuCheck = 0;
         if (wasFps >= 0) {
             net.minecraft.client.settings.GameSettings g = Minecraft.getMinecraft().gameSettings;
             g.limitFramerate = wasFps;
@@ -1251,6 +1254,8 @@ public final class TestRun {
         lLensEntries0 = FieldLens.dbgEntries;
         loadParts(L_PART0);
         lWarm0 = HoldField.dbgWarmCalls;
+        lGpuJobs0 = FieldGpu.dbgJobs;
+        lGpuNs0 = FieldGpu.dbgNs;
         MRConfig.DEBUG.debugLog = false;
         RenderReplicator.dbgTiming = true;
         lSampling = true;
@@ -1279,12 +1284,14 @@ public final class TestRun {
         RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load %s (%s): %d machines; frame average %.2f ms (%.0f fps), median %.2f, 1%% worst %.2f, worst %.2f ms; "
                         + "mod drawing per frame average %.3f ms, median %.3f, 1%% worst %.3f, worst %.3f ms (%.1f%% of the frame, %.4f ms per machine); "
                         + "renderer passes per frame %.1f, machines at the lens point per frame %.1f, lenses per frame %.1f; server tick average %.2f ms over the last 100 ticks; "
-                        + "machines taken apart right now %d; %d screen frames; quality %s; field vertices computed on %d thread(s), edge strips redone on one thread since the game started %d",
+                        + "machines taken apart right now %d; %d screen frames; quality %s; field vertices computed on %d thread(s), edge strips redone on one thread since the game started %d; "
+                        + "calm fields computed by the video card per frame %.1f (%s), handing them over %.3f ms per frame",
                 what, mode, machines, frameAvg, frameAvg > 0 ? 1000 / frameAvg : 0, lMs(frame, n, 0.5), lMs(frame, n, 0.99), lMs(frame, n, 1),
                 modAvg, lMs(mod, n, 0.5), lMs(mod, n, 0.99), lMs(mod, n, 1), frameAvg > 0 ? modAvg / frameAvg * 100 : 0, modAvg / machines,
                 (RenderReplicator.dbgFrames - lPasses0) / (double) fr, (FieldOrder.dbgJobs - lOrderJobs0) / (double) orderFrames,
                 (FieldLens.dbgEntries - lLensEntries0) / (double) lensFrames, TestField.serverTickMs(),
-                TestField.decaying() + (machine() != null && machine().isDecaying() ? 1 : 0), n, MRConfig.PERFORMANCE.effectsQuality, FieldPar.threads(), HoldField.dbgEdgeRedo));
+                TestField.decaying() + (machine() != null && machine().isDecaying() ? 1 : 0), n, MRConfig.PERFORMANCE.effectsQuality, FieldPar.threads(), HoldField.dbgEdgeRedo,
+                (FieldGpu.dbgJobs - lGpuJobs0) / (double) fr, FieldGpu.status(), (FieldGpu.dbgNs - lGpuNs0) / 1e6 / fr));
         long[] now = new long[L_PART0.length];
         loadParts(now);
         double[] p = new double[now.length];
@@ -1367,16 +1374,21 @@ public final class TestRun {
         };
         MRConfig.EffectsQuality[] presets = {MRConfig.EffectsQuality.HIGH, MRConfig.EffectsQuality.MEDIUM, MRConfig.EffectsQuality.LOW, MRConfig.EffectsQuality.POTATO};
         for (MRConfig.EffectsQuality q : presets) {
-            if (q == MRConfig.EffectsQuality.HIGH && FieldPar.HELPERS > 0) { // «было»: тот же рост, поле считает один поток
-                s.add(new Step("load (" + mode + ") HIGH: all machines grow, the field is computed on one thread (for comparison), 4 s", () -> true, () -> {
+            if (q == MRConfig.EffectsQuality.HIGH) { // «было»: тот же рост, спокойное поле считает процессор (как в прогоне 49)
+                s.add(new Step("load (" + mode + ") HIGH: all machines grow, the calm field is computed by the processor (for comparison), 4 s", () -> true, () -> {
                     quality(q);
-                    FieldPar.enabled = false;
+                    FieldGpu.enabled = false;
                     loadGrow();
                     loadMark();
-                }, 4000, () -> {
-                    loadLine("growth, HIGH, field on one thread", mode);
-                    FieldPar.enabled = true;
-                }));
+                }, 4000, () -> loadLine("growth, HIGH, field on the processor", mode)));
+                if (shots) { // общий кадр «было» — вне окна замера, для сравнения вида с расчётом видеокарты
+                    s.add(new Step("load (" + mode + "): overview shot, growth, field on the processor", () -> true, none, 600, () -> FieldGpu.enabled = true).shots("load_growth_cpu" + tag, 0.5F));
+                } else {
+                    s.add(new Step("load (" + mode + "): the calm field is back on the video card, check against the processor", () -> true, () -> {
+                        FieldGpu.enabled = true;
+                        HoldField.dbgGpuCheck = 3;
+                    }, 400, none));
+                }
             }
             s.add(new Step("load (" + mode + ") " + q + ": all machines grow, stages 0-5 from 40%, 5 s", () -> true, () -> {
                 quality(q);
@@ -1387,7 +1399,8 @@ public final class TestRun {
                 continue;
             }
             if (shots) { // общий кадр — вне окна замера
-                s.add(new Step("load (" + mode + "): overview shot, growth", () -> true, none, 600, none).shots("load_growth" + tag, 0.5F));
+                // заодно сверка расчёта видеокарты с процессором на трёх машинах (строки «check against the processor»)
+                s.add(new Step("load (" + mode + "): overview shot, growth", () -> true, () -> HoldField.dbgGpuCheck = 3, 600, none).shots("load_growth" + tag, 0.5F));
             }
             s.add(new Step("load (" + mode + ") HIGH: every second machine loses power, its field tears, 3 s", () -> true, () -> {
                 TestField.each(i -> i % 2 == 0 ? "poweroff" : null);

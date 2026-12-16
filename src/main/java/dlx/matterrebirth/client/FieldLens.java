@@ -154,6 +154,11 @@ public final class FieldLens {
         return !failed && (dlx.matterrebirth.init.MRConfig.PERFORMANCE.fieldLens || debugMode != 0);
     }
 
+    /** Есть ли в этом кадре место ещё для одной линзы (queue возьмёт запись). */
+    static boolean room() {
+        return !failed && count < MAX;
+    }
+
     /**
      * Поле машины в этом кадре преломляет. Вызывает HoldField.render в прозрачном проходе, когда матрицы стоят на
      * оболочке (mv — вид модели в этот момент). lens — по четыре числа на вершину: до кромки срыва/волны, до кромки
