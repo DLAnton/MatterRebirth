@@ -1259,10 +1259,13 @@ public final class CloneDissolve {
         Tessellator tess = Tessellator.getInstance();
         BufferBuilder buf = tess.getBuffer();
         GlStateManager.enableBlend();
-        // Крошка светится и частично закрывает то, что за ней (цвет + фон × (1 − покрытие)). Чистым сложением на светлом
-        // фоне (день, без шейдеров) цвет отката терялся: красная фаза давала бледно-розовый, фиолетовая — белый
-        // (Антон 15–16.12, прогон 41). На тёмном фоне вид прежний.
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
+        // Без шейдерпака крошка светится и частично закрывает то, что за ней (цвет + фон × (1 − покрытие)): яркость кадра
+        // ограничена, и чистым сложением на светлом фоне (день) цвет отката терялся — красная фаза давала бледно-розовый,
+        // фиолетовая — белый (Антон 15–16.12, прогон 41). Кадр шейдерпака держит яркость выше белого, сложение там цвет
+        // не обрезает и даёт ореол; с покрытием пыль в нём гасла (прогон 43) — там всё как было (вид принят, прогон 26).
+        boolean pack = RenderReplicator.shaderPackInUse();
+        float coverK = pack ? 0 : DUST_COVER;
+        GlStateManager.blendFunc(GlStateManager.SourceFactor.ONE, pack ? GlStateManager.DestFactor.ONE : GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
         GlStateManager.depthMask(false);
         buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
         float[] hot = mixWhite(shimmer, 0.4F), lsh = mixWhite(shimmer, 0.15F);
@@ -1282,17 +1285,22 @@ public final class CloneDissolve {
             float cr = (hot[0] + (lsh[0] - hot[0]) * k) * gain, cg = (hot[1] + (lsh[1] - hot[1]) * k) * gain,
                     cb = (hot[2] + (lsh[2] - hot[2]) * k) * gain;
             int kids = a > 0.2F ? 4 : 1;
-            // вспышка выгорания (яркость до 1,8) светлеет в свой оттенок: обрезка по каждому каналу уводила её в белёсый
-            float top = Math.max(cr, Math.max(cg, cb));
-            if (top > 1) {
-                cr /= top;
-                cg /= top;
-                cb /= top;
+            if (pack) { // как в раскадровке: каждый канал не больше 1
+                cr = Math.min(1, cr);
+                cg = Math.min(1, cg);
+                cb = Math.min(1, cb);
+            } else { // вспышка выгорания (яркость до 1,8) светлеет в свой оттенок: обрезка по каналам уводила её в белёсый
+                float top = Math.max(cr, Math.max(cg, cb));
+                if (top > 1) {
+                    cr /= top;
+                    cg /= top;
+                    cb /= top;
+                }
             }
             // покрытие одного слоя; крошка — два слоя (куб: передняя и задняя грань; плоская — то же одной гранью)
-            float cover = DUST_COVER * Math.min(1, gain), both = 2 - cover;
+            float cover = coverK * Math.min(1, gain), both = 2 - cover;
             float cr2 = cr * both, cg2 = cg * both, cb2 = cb * both;
-            int a1 = dustAlpha(cover), a2 = dustAlpha(1 - (1 - cover) * (1 - cover));
+            int a1 = pack ? 255 : dustAlpha(cover), a2 = pack ? 255 : dustAlpha(1 - (1 - cover) * (1 - cover));
             for (int ch = 0; ch < kids; ch++) {
                 float w = crumb(d, ch, a, boxes, hT, o);
                 float size = d.sz * (kids > 1 ? 0.55F : 1) * (float) Math.pow(Math.max(0, fade), 0.7) * w;
