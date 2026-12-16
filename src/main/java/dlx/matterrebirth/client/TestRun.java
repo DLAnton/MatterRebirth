@@ -134,7 +134,7 @@ public final class TestRun {
     /** Возврат взгляда прошлого шага ждёт, пока снимется его конечный снимок. */
     private static Runnable afterShot;
     /** /mrtest dissolve: режим, причина провала из проверки шага, замеры. */
-    private static boolean dissolve, wasDissolve, lensOnly, wasLens, holoOnly, qualityOnly, dustOnly;
+    private static boolean dissolve, wasDissolve, lensOnly, wasLens, holoOnly, qualityOnly, dustOnly, loadOnly;
     /** /mrtest dissolve (5н-1+): сколько сеток было готово к началу прогона; предел худшего кадра распада, нс. */
     private static int builtStart, stageMark;
     private static final long WORST_FRAME_NS = 8_000_000;
@@ -181,7 +181,7 @@ public final class TestRun {
 
         @Override
         public String getUsage(ICommandSender sender) {
-            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest lens | /mrtest holo | /mrtest quality | /mrtest dust | /mrtest stop";
+            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest lens | /mrtest holo | /mrtest quality | /mrtest dust | /mrtest load | /mrtest stop";
         }
 
         @Override
@@ -212,7 +212,8 @@ public final class TestRun {
             holoOnly = args.length > 0 && "holo".equals(args[0]);
             qualityOnly = args.length > 0 && "quality".equals(args[0]);
             dustOnly = args.length > 0 && "dust".equals(args[0]);
-            dissolve = lensOnly || holoOnly || qualityOnly || dustOnly || args.length > 0 && "dissolve".equals(args[0]);
+            loadOnly = args.length > 0 && "load".equals(args[0]);
+            dissolve = lensOnly || holoOnly || qualityOnly || dustOnly || loadOnly || args.length > 0 && "dissolve".equals(args[0]);
             if (dissolve) {
                 a0 = 1;
             }
@@ -313,14 +314,14 @@ public final class TestRun {
         MRConfig.DEBUG.debugReplicatorSpeed = runSpeed = speed;
         shotNo = 0;
         shotRun = new java.text.SimpleDateFormat("yyyy-MM-dd_HH.mm.ss").format(new java.util.Date());
-        steps = lensOnly ? planLens() : holoOnly ? planHolo() : qualityOnly ? planQuality() : dustOnly ? planDust() : dissolve ? planDissolve() : plan();
+        steps = lensOnly ? planLens() : holoOnly ? planHolo() : qualityOnly ? planQuality() : dustOnly ? planDust() : loadOnly ? planLoad() : dissolve ? planDissolve() : plan();
         index = 0;
         holding = false;
         waitStart = runStart = lastMove = System.currentTimeMillis();
         pausedAt = 0;
         shown = 0;
         lastPlace = -1;
-        RenderDebug.always(te, "mrtest" + (lensOnly ? " lens" : holoOnly ? " holo" : qualityOnly ? " quality" : dustOnly ? " dust" : dissolve ? " dissolve" : "") + " started: speed x" + speed + ", " + steps.size() + " steps, machine "
+        RenderDebug.always(te, "mrtest" + (lensOnly ? " lens" : holoOnly ? " holo" : qualityOnly ? " quality" : dustOnly ? " dust" : loadOnly ? " load" : dissolve ? " dissolve" : "") + " started: speed x" + speed + ", " + steps.size() + " steps, machine "
                 + TestBench.note() + ", player at " + String.format(Locale.ROOT, "%.1f %.1f %.1f", homeX, homeY, homeZ) + ", config before: debugLog " + wasLog
                 + ", ledPrint " + wasLed + ", laserProjectors " + wasLasers + ", cloneShadows " + wasShadows
                 + ", detailDistance " + MRConfig.PERFORMANCE.detailDistance);
@@ -1157,6 +1158,211 @@ public final class TestRun {
                 + ", option change -> CUSTOM " + custom + ", hologram look greys ripple and refraction " + grey);
     }
 
+    // =================================================================================================================
+    // 5н-Т: большой тест нагрузки — десятки машин одновременно (/mrtest load)
+    // =================================================================================================================
+
+    private static final int LOAD_COLS = 7, LOAD_ROWS = 5, LOAD_STEP = 3;
+    private static final int[] L_MOD = new int[8192], L_FRAME = new int[8192];
+    private static int lN, lPasses0, lOrderFrames0, lOrderJobs0, lLensFrames0, lLensEntries0;
+    private static long lLastMod, lLastT;
+    private static boolean lSampling;
+    private static int wasFps = -1;
+    private static boolean wasVsync;
+
+    /** Кадр экрана закончен: время кадра целиком и время отрисовки мода в нём (все заходы отрисовщика и точка FieldOrder). */
+    @SubscribeEvent
+    public static void onFrameLoad(TickEvent.RenderTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || !lSampling) {
+            return;
+        }
+        long t = System.nanoTime(), m = RenderReplicator.dbgNs + FieldOrder.dbgNs;
+        if (lLastT != 0 && lN < L_MOD.length) {
+            L_MOD[lN] = (int) Math.max(0, Math.min(m - lLastMod, Integer.MAX_VALUE));
+            L_FRAME[lN] = (int) Math.max(0, Math.min(t - lLastT, Integer.MAX_VALUE));
+            lN++;
+        }
+        lLastT = t;
+        lLastMod = m;
+    }
+
+    /** Ограничение частоты кадров на время теста снято: иначе время кадра упирается в предел и нагрузки не видно. */
+    private static void loadUncap() {
+        net.minecraft.client.settings.GameSettings g = Minecraft.getMinecraft().gameSettings;
+        if (wasFps < 0) {
+            wasFps = g.limitFramerate;
+            wasVsync = g.enableVsync;
+        }
+        g.limitFramerate = 260;
+        if (wasVsync) {
+            g.enableVsync = false;
+            org.lwjgl.opengl.Display.setVSyncEnabled(false);
+        }
+        RenderDebug.always(machine(), "mrtest load: the frame rate limit is off for the test (before: " + wasFps + ", vsync " + (wasVsync ? "on" : "off") + "); the settings file is not written");
+    }
+
+    /** Конец прогона (и обрыв): предел кадров вернуть, поле убрать, замер снять. */
+    private static void loadEnd() {
+        lSampling = false;
+        RenderReplicator.dbgTiming = false;
+        if (wasFps >= 0) {
+            net.minecraft.client.settings.GameSettings g = Minecraft.getMinecraft().gameSettings;
+            g.limitFramerate = wasFps;
+            if (wasVsync) {
+                g.enableVsync = true;
+                org.lwjgl.opengl.Display.setVSyncEnabled(true);
+            }
+            wasFps = -1;
+        }
+        if (TestField.count() > 0) {
+            TestField.remove();
+            RenderDebug.always(machine(), "mrtest load: the run ended with the field still standing - the field is removed");
+        }
+    }
+
+    /** Начало окна замера. Журнал отладки на время окна выключен: меряется то, что платит игрок, без строк журнала. */
+    private static void loadMark() {
+        lN = 0;
+        lLastT = 0;
+        lPasses0 = RenderReplicator.dbgFrames;
+        lOrderFrames0 = FieldOrder.dbgFrames;
+        lOrderJobs0 = FieldOrder.dbgJobs;
+        lLensFrames0 = FieldLens.dbgFrames;
+        lLensEntries0 = FieldLens.dbgEntries;
+        MRConfig.DEBUG.debugLog = false;
+        RenderReplicator.dbgTiming = true;
+        lSampling = true;
+    }
+
+    private static double lMs(int[] sorted, int n, double part) {
+        return n == 0 ? 0 : sorted[Math.min(n - 1, (int) (n * part))] / 1e6;
+    }
+
+    private static void loadLine(String what, String mode) {
+        lSampling = false;
+        RenderReplicator.dbgTiming = false;
+        MRConfig.DEBUG.debugLog = true;
+        int n = lN;
+        long modSum = 0, frameSum = 0;
+        for (int i = 0; i < n; i++) {
+            modSum += L_MOD[i];
+            frameSum += L_FRAME[i];
+        }
+        int[] mod = java.util.Arrays.copyOf(L_MOD, n), frame = java.util.Arrays.copyOf(L_FRAME, n);
+        java.util.Arrays.sort(mod);
+        java.util.Arrays.sort(frame);
+        int machines = TestField.count() + 1, fr = Math.max(1, n);
+        double frameAvg = frameSum / 1e6 / fr, modAvg = modSum / 1e6 / fr;
+        int orderFrames = Math.max(1, FieldOrder.dbgFrames - lOrderFrames0), lensFrames = Math.max(1, FieldLens.dbgFrames - lLensFrames0);
+        RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load %s (%s): %d machines; frame average %.2f ms (%.0f fps), median %.2f, 1%% worst %.2f, worst %.2f ms; "
+                        + "mod drawing per frame average %.3f ms, median %.3f, 1%% worst %.3f, worst %.3f ms (%.1f%% of the frame, %.4f ms per machine); "
+                        + "renderer passes per frame %.1f, machines at the lens point per frame %.1f, lenses per frame %.1f; server tick average %.2f ms over the last 100 ticks; "
+                        + "machines taken apart right now %d; %d screen frames; quality %s",
+                what, mode, machines, frameAvg, frameAvg > 0 ? 1000 / frameAvg : 0, lMs(frame, n, 0.5), lMs(frame, n, 0.99), lMs(frame, n, 1),
+                modAvg, lMs(mod, n, 0.5), lMs(mod, n, 0.99), lMs(mod, n, 1), frameAvg > 0 ? modAvg / frameAvg * 100 : 0, modAvg / machines,
+                (RenderReplicator.dbgFrames - lPasses0) / (double) fr, (FieldOrder.dbgJobs - lOrderJobs0) / (double) orderFrames,
+                (FieldLens.dbgEntries - lLensEntries0) / (double) lensFrames, TestField.serverTickMs(),
+                TestField.decaying() + (machine() != null && machine().isDecaying() ? 1 : 0), n, MRConfig.PERFORMANCE.effectsQuality));
+        expect(n > 0, "load: no screen frames were measured in the window (" + what + ", " + mode + ")");
+    }
+
+    /** Все машины растут: стадии 0–5 с 40 % по кругу; машина теста — мышцы. */
+    private static void loadGrow() {
+        TestField.each(i -> "grow" + i % 6);
+        server("poweron");
+        server("grow4");
+    }
+
+    /**
+     * 5н-Т (Антон 16.12): десятки машин одновременно. Одна машина — точка отсчёта; затем поле (LOAD_COLS × LOAD_ROWS мест):
+     * развёртывание, рост по пресетам качества, срыв и затягивание полей у половины, деструктор / распад погибшего /
+     * отпускание по третям. С шейдерпаком и без него. В каждом окне — время кадра целиком и время отрисовки мода на кадр
+     * экрана (среднее, срединное, 1 % худших, худший), тик сервера. Снимков по шагам нет (снимок останавливает кадр и
+     * портит замер, Антон 16.12 01:02) — два общих кадра вне окон замера. В конце поле убирается.
+     */
+    private static List<Step> planLoad() {
+        List<Step> s = new ArrayList<>();
+        Runnable none = () -> {
+        };
+        BooleanSupplier idle = () -> machine() != null && !machine().isDecaying() && !machine().getPattern().isEmpty();
+        boolean pack = RenderReplicator.shaderPackInUse();
+        String mode = pack ? "shaders on" : "no shader pack";
+        s.add(new Step("load: frame limit off, one machine grows muscles from 40%, 4 s (the reference)", idle, () -> {
+            loadUncap();
+            quality(MRConfig.EffectsQuality.HIGH);
+            server("poweron");
+            server("grow4");
+            loadMark();
+        }, 4000, () -> loadLine("one machine, growth, HIGH", mode)));
+        s.add(new Step("load: the field is being built", () -> true, () -> TestField.build(LOAD_COLS, LOAD_ROWS, LOAD_STEP), 300, none));
+        s.add(new Step("load: the field deploys, 5 s", () -> TestField.ready() && (TestField.seen() == TestField.count() || System.currentTimeMillis() - waitStart > 5000), () -> {
+            RenderDebug.always(machine(), "mrtest load: " + TestField.note() + "; seen by the client " + TestField.seen());
+            expect(TestField.count() >= 20, "load: the field has only " + TestField.count() + " machines - " + TestField.note());
+            if (!TestBench.view(9, 0)) {
+                RenderDebug.always(machine(), "mrtest load: no free place 9 blocks in front of the test machine - the view stays");
+            }
+            loadMark();
+        }, 5000, () -> loadLine("deployment of the field", mode)));
+        loadSteps(s, mode, "", true);
+        if (pack) {
+            shaderSteps(s, false);
+            loadSteps(s, "shaders off", "_noshaders", false);
+            shaderSteps(s, true);
+        } else {
+            RenderDebug.always(machine(), "mrtest load: no shader pack in use, one pass only");
+        }
+        s.add(new Step("load: the field is removed, 2 s", () -> true, () -> {
+            TestField.remove();
+            TestBench.viewHome();
+        }, 2000, () -> {
+            RenderDebug.always(machine(), "mrtest load: " + TestField.note());
+            expect(TestField.ready() && TestField.count() == 0, "load: the field was not removed - " + TestField.note());
+        }));
+        return s;
+    }
+
+    private static void loadSteps(List<Step> s, String mode, String tag, boolean shots) {
+        Runnable none = () -> {
+        };
+        MRConfig.EffectsQuality[] presets = {MRConfig.EffectsQuality.HIGH, MRConfig.EffectsQuality.MEDIUM, MRConfig.EffectsQuality.LOW, MRConfig.EffectsQuality.POTATO};
+        for (MRConfig.EffectsQuality q : presets) {
+            s.add(new Step("load (" + mode + ") " + q + ": all machines grow, stages 0-5 from 40%, 5 s", () -> true, () -> {
+                quality(q);
+                loadGrow();
+                loadMark();
+            }, 5000, () -> loadLine("growth, " + q, mode)));
+            if (q != MRConfig.EffectsQuality.HIGH) {
+                continue;
+            }
+            if (shots) { // общий кадр — вне окна замера
+                s.add(new Step("load (" + mode + "): overview shot, growth", () -> true, none, 600, none).shots("load_growth" + tag, 0.5F));
+            }
+            s.add(new Step("load (" + mode + ") HIGH: every second machine loses power, its field tears, 3 s", () -> true, () -> {
+                TestField.each(i -> i % 2 == 0 ? "poweroff" : null);
+                loadMark();
+            }, 3000, () -> loadLine("half of the machines without power, HIGH", mode)));
+            s.add(new Step("load (" + mode + ") HIGH: power back, the fields heal, 3 s", () -> true, () -> {
+                TestField.each(i -> i % 2 == 0 ? "poweron" : null);
+                loadMark();
+            }, 3000, () -> loadLine("power back, HIGH", mode)));
+            s.add(new Step("load (" + mode + ") HIGH: a third under the destructor, a third dead, a third ready, 4 s", () -> true, () -> {
+                TestField.each(i -> i % 3 == 0 ? "trash" : i % 3 == 1 ? "die" : "ready");
+                server("trash");
+                loadMark();
+            }, 4000, () -> loadLine("destructor, decay and release, HIGH", mode)).mid(() -> TestField.each(i -> i % 3 == 1 ? "decayfast" : null)));
+            if (shots) {
+                s.add(new Step("load (" + mode + "): overview shot, destructor", () -> true, none, 600, none).shots("load_destructor" + tag, 0.5F));
+            }
+            s.add(new Step("load (" + mode + "): the bodies are gone, the patterns are back, 1 s",
+                    () -> machine() != null && !machine().isDecaying() && TestField.decaying() == 0 || System.currentTimeMillis() - waitStart > 25000, () -> {
+                        RenderDebug.always(machine(), "mrtest load: bodies taken apart after " + (System.currentTimeMillis() - waitStart) + " ms, still taken apart " + TestField.decaying());
+                        TestField.each(i -> i % 3 == 0 ? "pattern" : null);
+                        server("pattern");
+                    }, 1000, none));
+        }
+        s.add(new Step("load (" + mode + "): back to HIGH, the chambers open, 1.5 s", () -> true, () -> quality(MRConfig.EffectsQuality.HIGH), 1500, none));
+    }
+
     /**
      * Цвет пыли распада на светлом фоне (Антон 15–16.12: днём без шейдеров пыль белела). Короткий прогон: корзина посреди
      * роста (деструктор), срыв без питания, остаток — с шейдерпаком и без него; полдень и ясная погода ставит TestBench.
@@ -1911,6 +2117,7 @@ public final class TestRun {
         MRConfig.PERFORMANCE.deployAnimation = wasDeploy;
         MRConfig.PERFORMANCE.effectsQuality = wasQuality;
         qSampling = false;
+        loadEnd();
         if (Minecraft.getMinecraft().currentScreen instanceof net.minecraftforge.fml.client.config.GuiConfig) {
             Minecraft.getMinecraft().displayGuiScreen(null); // прогон оборвался на шаге окна настроек
         }

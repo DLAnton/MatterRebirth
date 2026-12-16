@@ -43,7 +43,7 @@ public final class FieldOrder {
     /** Точки кадра: после сущностей прохода 0; начало блочных сущностей прохода 1. */
     public static final int ENTITIES_END = 0, TESR1_START = 1;
     private static final String[] NAMES = {"after the entities of pass 0", "at the start of the block entities of pass 1"};
-    private static final int MAX = 8;
+    private static final int MAX = 64; // было 8: машины сверх предела рисовали свечения в проходе 1, а линзу в конце кадра (5н-Т)
 
     private static final class Job {
         TileReplicator te;

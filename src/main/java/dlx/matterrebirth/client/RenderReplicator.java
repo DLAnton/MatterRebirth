@@ -213,10 +213,12 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
      */
     static long dbgNs;
     static int dbgFrames, dbgPotatoFrames;
+    /** Замер без журнала отладки (/mrtest load): время считать и при выключенном debugLog. */
+    static boolean dbgTiming;
 
     @Override
     public void render(TileReplicator te, double x, double y, double z, float partialTicks, int destroyStage, float alpha) {
-        boolean timed = RenderDebug.on();
+        boolean timed = dbgTiming || RenderDebug.on();
         long start = timed ? System.nanoTime() : 0;
         try {
             draw(te, x, y, z, partialTicks, destroyStage, alpha);
