@@ -1259,7 +1259,10 @@ public final class CloneDissolve {
         Tessellator tess = Tessellator.getInstance();
         BufferBuilder buf = tess.getBuffer();
         GlStateManager.enableBlend();
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE);
+        // Крошка светится и частично закрывает то, что за ней (цвет + фон × (1 − покрытие)). Чистым сложением на светлом
+        // фоне (день, без шейдеров) цвет отката терялся: красная фаза давала бледно-розовый, фиолетовая — белый
+        // (Антон 15–16.12, прогон 41). На тёмном фоне вид прежний.
+        GlStateManager.blendFunc(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
         GlStateManager.depthMask(false);
         buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
         float[] hot = mixWhite(shimmer, 0.4F), lsh = mixWhite(shimmer, 0.15F);
@@ -1279,10 +1282,17 @@ public final class CloneDissolve {
             float cr = (hot[0] + (lsh[0] - hot[0]) * k) * gain, cg = (hot[1] + (lsh[1] - hot[1]) * k) * gain,
                     cb = (hot[2] + (lsh[2] - hot[2]) * k) * gain;
             int kids = a > 0.2F ? 4 : 1;
-            cr = Math.min(1, cr);
-            cg = Math.min(1, cg);
-            cb = Math.min(1, cb);
-            float cr2 = cr * 2, cg2 = cg * 2, cb2 = cb * 2;
+            // вспышка выгорания (яркость до 1,8) светлеет в свой оттенок: обрезка по каждому каналу уводила её в белёсый
+            float top = Math.max(cr, Math.max(cg, cb));
+            if (top > 1) {
+                cr /= top;
+                cg /= top;
+                cb /= top;
+            }
+            // покрытие одного слоя; крошка — два слоя (куб: передняя и задняя грань; плоская — то же одной гранью)
+            float cover = DUST_COVER * Math.min(1, gain), both = 2 - cover;
+            float cr2 = cr * both, cg2 = cg * both, cb2 = cb * both;
+            int a1 = dustAlpha(cover), a2 = dustAlpha(1 - (1 - cover) * (1 - cover));
             for (int ch = 0; ch < kids; ch++) {
                 float w = crumb(d, ch, a, boxes, hT, o);
                 float size = d.sz * (kids > 1 ? 0.55F : 1) * (float) Math.pow(Math.max(0, fade), 0.7) * w;
@@ -1290,15 +1300,19 @@ public final class CloneDissolve {
                     continue;
                 }
                 if (kids == 1) {
+                    qAlpha = a1;
                     cubeColor(buf, o[0], o[1], o[2], size / 2, cr, cg, cb);
                 } else if (cr2 <= 1 && cg2 <= 1 && cb2 <= 1) {
+                    qAlpha = a2;
                     flat(buf, o[0], o[1], o[2], size / 2, cr2, cg2, cb2, s.camR, s.camU);
-                } else { // яркая: вдвое не уместить в один цвет — две грани
+                } else { // яркая: два слоя не уместить в один цвет — две грани
+                    qAlpha = a1;
                     flat(buf, o[0], o[1], o[2], size / 2, cr, cg, cb, s.camR, s.camU);
                     flat(buf, o[0], o[1], o[2], size / 2, cr, cg, cb, s.camR, s.camU);
                 }
             }
         }
+        qAlpha = 255;
         qFlush(buf);
         tess.draw();
         GlStateManager.depthMask(true);
@@ -1653,9 +1667,22 @@ public final class CloneDissolve {
     private static boolean qSlow;
     private static final boolean LE = java.nio.ByteOrder.nativeOrder() == java.nio.ByteOrder.LITTLE_ENDIAN;
 
+    /**
+     * Непрозрачность следующих граней, 0..255. Нужна только пыли распада (покрытие фона); остальные свечения идут
+     * сложением и на неё не смотрят — у них всегда 255.
+     */
+    private static int qAlpha = 255;
+    /** Доля фона, которую закрывает один слой крошки полной яркости (0 — чистое сложение, 1 — непрозрачный цвет). */
+    private static final float DUST_COVER = 0.6F;
+
+    /** Покрытие 0..1 → байт; не ниже 0,12: в обычной отрисовке включена проверка прозрачности с порогом 0,1. */
+    private static int dustAlpha(float cover) {
+        return (int) (Math.min(1, Math.max(0.12F, cover)) * 255);
+    }
+
     private static int rgb(float r, float g, float b) {
         int ir = (int) (Math.min(1, Math.max(0, r)) * 255), ig = (int) (Math.min(1, Math.max(0, g)) * 255), ib = (int) (Math.min(1, Math.max(0, b)) * 255);
-        return LE ? 0xFF000000 | ib << 16 | ig << 8 | ir : ir << 24 | ig << 16 | ib << 8 | 0xFF;
+        return LE ? qAlpha << 24 | ib << 16 | ig << 8 | ir : ir << 24 | ig << 16 | ib << 8 | qAlpha;
     }
 
     private static void quad(BufferBuilder buf, float ax, float ay, float az, float bx, float by, float bz, float cx, float cy,
@@ -1700,7 +1727,7 @@ public final class CloneDissolve {
             for (int i = 0; i < qn; i += 4) {
                 int c = QV[i + 3];
                 buf.pos(Float.intBitsToFloat(QV[i]), Float.intBitsToFloat(QV[i + 1]), Float.intBitsToFloat(QV[i + 2]))
-                        .color(LE ? c & 255 : c >>> 24, LE ? c >> 8 & 255 : c >> 16 & 255, LE ? c >> 16 & 255 : c >> 8 & 255, 255).endVertex();
+                        .color(LE ? c & 255 : c >>> 24, LE ? c >> 8 & 255 : c >> 16 & 255, LE ? c >> 16 & 255 : c >> 8 & 255, LE ? c >>> 24 : c & 255).endVertex();
             }
         }
         qn = 0;

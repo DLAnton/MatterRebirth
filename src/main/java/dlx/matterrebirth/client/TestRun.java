@@ -134,7 +134,7 @@ public final class TestRun {
     /** Возврат взгляда прошлого шага ждёт, пока снимется его конечный снимок. */
     private static Runnable afterShot;
     /** /mrtest dissolve: режим, причина провала из проверки шага, замеры. */
-    private static boolean dissolve, wasDissolve, lensOnly, wasLens, holoOnly, qualityOnly;
+    private static boolean dissolve, wasDissolve, lensOnly, wasLens, holoOnly, qualityOnly, dustOnly;
     /** /mrtest dissolve (5н-1+): сколько сеток было готово к началу прогона; предел худшего кадра распада, нс. */
     private static int builtStart, stageMark;
     private static final long WORST_FRAME_NS = 8_000_000;
@@ -181,7 +181,7 @@ public final class TestRun {
 
         @Override
         public String getUsage(ICommandSender sender) {
-            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest lens | /mrtest holo | /mrtest quality | /mrtest stop";
+            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest lens | /mrtest holo | /mrtest quality | /mrtest dust | /mrtest stop";
         }
 
         @Override
@@ -211,7 +211,8 @@ public final class TestRun {
             lensOnly = args.length > 0 && "lens".equals(args[0]);
             holoOnly = args.length > 0 && "holo".equals(args[0]);
             qualityOnly = args.length > 0 && "quality".equals(args[0]);
-            dissolve = lensOnly || holoOnly || qualityOnly || args.length > 0 && "dissolve".equals(args[0]);
+            dustOnly = args.length > 0 && "dust".equals(args[0]);
+            dissolve = lensOnly || holoOnly || qualityOnly || dustOnly || args.length > 0 && "dissolve".equals(args[0]);
             if (dissolve) {
                 a0 = 1;
             }
@@ -312,14 +313,14 @@ public final class TestRun {
         MRConfig.DEBUG.debugReplicatorSpeed = runSpeed = speed;
         shotNo = 0;
         shotRun = new java.text.SimpleDateFormat("yyyy-MM-dd_HH.mm.ss").format(new java.util.Date());
-        steps = lensOnly ? planLens() : holoOnly ? planHolo() : qualityOnly ? planQuality() : dissolve ? planDissolve() : plan();
+        steps = lensOnly ? planLens() : holoOnly ? planHolo() : qualityOnly ? planQuality() : dustOnly ? planDust() : dissolve ? planDissolve() : plan();
         index = 0;
         holding = false;
         waitStart = runStart = lastMove = System.currentTimeMillis();
         pausedAt = 0;
         shown = 0;
         lastPlace = -1;
-        RenderDebug.always(te, "mrtest" + (lensOnly ? " lens" : holoOnly ? " holo" : qualityOnly ? " quality" : dissolve ? " dissolve" : "") + " started: speed x" + speed + ", " + steps.size() + " steps, machine "
+        RenderDebug.always(te, "mrtest" + (lensOnly ? " lens" : holoOnly ? " holo" : qualityOnly ? " quality" : dustOnly ? " dust" : dissolve ? " dissolve" : "") + " started: speed x" + speed + ", " + steps.size() + " steps, machine "
                 + TestBench.note() + ", player at " + String.format(Locale.ROOT, "%.1f %.1f %.1f", homeX, homeY, homeZ) + ", config before: debugLog " + wasLog
                 + ", ledPrint " + wasLed + ", laserProjectors " + wasLasers + ", cloneShadows " + wasShadows
                 + ", detailDistance " + MRConfig.PERFORMANCE.detailDistance);
@@ -1030,20 +1031,49 @@ public final class TestRun {
         MRConfig.applyPreset(q);
     }
 
+    /**
+     * Время отрисовки машины по кадрам ЭКРАНА: отрисовщик заходит и в проход теней шейдерпака, поэтому «на заход»
+     * с паком выходило заниженным (прогон 42). Здесь — сумма всех заходов и точки FieldOrder за один кадр экрана.
+     */
+    private static final int[] Q_DT = new int[4096];
+    private static int qN;
+    private static long qLast;
+    private static boolean qSampling;
+
+    @SubscribeEvent
+    public static void onFrameQuality(TickEvent.RenderTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || !qSampling) {
+            return;
+        }
+        long now = RenderReplicator.dbgNs + FieldOrder.dbgNs, d = now - qLast;
+        qLast = now;
+        if (d >= 0 && qN < Q_DT.length) {
+            Q_DT[qN++] = (int) Math.min(d, Integer.MAX_VALUE);
+        }
+    }
+
     private static void qualityMark() {
         qNs = RenderReplicator.dbgNs;
         qOrderNs = FieldOrder.dbgNs;
         qFrames = RenderReplicator.dbgFrames;
         qPotato = RenderReplicator.dbgPotatoFrames;
+        qN = 0;
+        qLast = qNs + qOrderNs;
+        qSampling = true;
     }
 
     private static void qualityLine(String what, String mode) {
-        int n = RenderReplicator.dbgFrames - qFrames;
+        qSampling = false;
+        int n = RenderReplicator.dbgFrames - qFrames, fr = qN;
+        int[] a = java.util.Arrays.copyOf(Q_DT, fr);
+        java.util.Arrays.sort(a);
         MRConfig.Performance p = MRConfig.PERFORMANCE;
-        RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest quality %s (%s): machine drawing %.3f ms per frame over %d frames (CPU side: the renderer in both passes "
-                        + "plus glows and lens at their point in the frame), frames with the closed chamber %d; cloneDissolve %s, matterParticles %d, fieldVolume %s, fieldRipple %s, "
+        RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest quality %s (%s): machine drawing per screen frame average %.3f, median %.3f, worst %.3f ms over %d screen frames "
+                        + "(%d passes of the renderer, the shadow pass included; CPU side: the renderer in all passes plus glows and lens at their point in the frame), "
+                        + "passes with the closed chamber %d; cloneDissolve %s, matterParticles %d, fieldVolume %s, fieldRipple %s, "
                         + "fieldLens %s, deployAnimation %s, field state %s",
-                what, mode, n == 0 ? 0 : (RenderReplicator.dbgNs - qNs + FieldOrder.dbgNs - qOrderNs) / 1e6 / n, n, RenderReplicator.dbgPotatoFrames - qPotato,
+                what, mode, fr == 0 ? 0 : (RenderReplicator.dbgNs - qNs + FieldOrder.dbgNs - qOrderNs) / 1e6 / fr, fr == 0 ? 0 : a[fr / 2] / 1e6, fr == 0 ? 0 : a[fr - 1] / 1e6, fr,
+                n, RenderReplicator.dbgPotatoFrames - qPotato,
                 p.cloneDissolve, p.matterParticles, p.fieldVolume, p.fieldRipple, p.fieldLens, p.deployAnimation, HoldField.debugState(machine())));
     }
 
@@ -1134,6 +1164,54 @@ public final class TestRun {
      * шага вида «Голограмма», которых нет в /mrtest holo: погибший под деструктором и срыв деструктора без питания.
      * С шейдерпаком и без него — пресеты; окно и логика — один раз.
      */
+    /**
+     * Цвет пыли распада на светлом фоне (Антон 15–16.12: днём без шейдеров пыль белела). Короткий прогон: корзина посреди
+     * роста (деструктор), срыв без питания, остаток — с шейдерпаком и без него; полдень и ясная погода ставит TestBench.
+     * Смотреть: пыль красная с переходом в фиолетовый (цвет колец отката), молодая крошка и вспышка светлее в свой
+     * оттенок, белой пыли нет; без шейдеров — как с шейдерпаком.
+     */
+    private static List<Step> planDust() {
+        List<Step> s = new ArrayList<>();
+        boolean pack = RenderReplicator.shaderPackInUse();
+        dustSteps(s, pack ? "shaders on" : "no shader pack", "");
+        if (pack) {
+            shaderSteps(s, false);
+            dustSteps(s, "shaders off", "_noshaders");
+            shaderSteps(s, true);
+        } else {
+            RenderDebug.always(machine(), "mrtest dust: no shader pack in use, one pass only");
+        }
+        return s;
+    }
+
+    private static void dustSteps(List<Step> s, String mode, String tag) {
+        Runnable none = () -> {
+        };
+        BooleanSupplier idle = () -> machine() != null && !machine().isDecaying() && !machine().getPattern().isEmpty();
+        s.add(new Step("dust (" + mode + "): power on, muscles from 40%, growing 2 s", idle, () -> {
+            server("poweron");
+            server("grow4");
+        }, 2000, () -> expect(machine() != null && machine().getStage() == 4 && !machine().isDecaying(), "dust: the clone did not start growing muscles (" + mode + ")")));
+        s.add(new Step("dust (" + mode + "): trash mid-growth, the destructor takes the body apart, 4 s", () -> true, () -> {
+            server("trash");
+            dustPeak = 0;
+        }, 4000, () -> {
+            dustPeak = Math.max(dustPeak, dust());
+            RenderDebug.always(machine(), "mrtest dust destructor (" + mode + "): dust in air at the end of the step " + dust() + ", rollback colour now #"
+                    + String.format("%06X", Shimmer.color(Minecraft.getMinecraft().world) & 0xFFFFFF));
+            expect(dustPeak > 0, "dust: no dust in the air under the destructor (" + mode + ")");
+        }).mid(() -> dustPeak = Math.max(dustPeak, dust())).shots("dust_destructor" + tag, 0.3F, 0.5F, 0.7F, 0.9F).look("\u043F\u044B\u043B\u044C \u0434\u0435\u0441\u0442\u0440\u0443\u043A\u0442\u043E\u0440\u0430: \u043A\u0440\u0430\u0441\u043D\u0430\u044F \u0441 \u043F\u0435\u0440\u0435\u0445\u043E\u0434\u043E\u043C \u0432 \u0444\u0438\u043E\u043B\u0435\u0442\u043E\u0432\u044B\u0439, \u043D\u0435 \u0431\u0435\u043B\u0430\u044F"));
+        s.add(new Step("dust (" + mode + "): power off 2.5 s, the rest crumbles by itself", () -> true, () -> server("poweroff"), 2500, none)
+                .shots("dust_nopower" + tag, 0.25F, 0.6F).look("\u043F\u044B\u043B\u044C \u0431\u0435\u0437 \u043F\u0438\u0442\u0430\u043D\u0438\u044F: \u0446\u0432\u0435\u0442 \u0442\u043E\u0442 \u0436\u0435, \u0431\u0435\u043B\u043E\u0439 \u043D\u0435\u0442"));
+        s.add(new Step("dust (" + mode + "): power back, 1.5 s", () -> true, () -> server("poweron"), 1500, none).shots("dust_back" + tag, 0.5F));
+        s.add(new Step("dust (" + mode + "): the body is gone, dust drains 3 s", () -> machine() != null && !machine().isDecaying(), none, 3000, () -> {
+            expect(dust() == 0, "dust still in air 3 s after the disassembly (" + mode + "): " + dust());
+            server("pattern"); // корзина убрала шаблон — вернуть: следующий проход и следующий прогон начнутся как обычно
+        }));
+    }
+
+    private static int dustPeak;
+
     private static List<Step> planQuality() {
         List<Step> s = new ArrayList<>();
         Runnable none = () -> {
@@ -1832,6 +1910,7 @@ public final class TestRun {
         MRConfig.PERFORMANCE.fieldLens = wasLens;
         MRConfig.PERFORMANCE.deployAnimation = wasDeploy;
         MRConfig.PERFORMANCE.effectsQuality = wasQuality;
+        qSampling = false;
         if (Minecraft.getMinecraft().currentScreen instanceof net.minecraftforge.fml.client.config.GuiConfig) {
             Minecraft.getMinecraft().displayGuiScreen(null); // прогон оборвался на шаге окна настроек
         }
