@@ -1094,11 +1094,11 @@ public final class TestRun {
 
     /** Окно настроек «Производительность»: то же самое щелчками по пунктам; окно закрывается без сохранения. */
     private static void qualityWindow() {
-        if (!(mc.currentScreen instanceof net.minecraftforge.fml.client.config.GuiConfig)) {
-            expect(false, "quality: the settings window is not open: " + mc.currentScreen);
+        if (!(Minecraft.getMinecraft().currentScreen instanceof net.minecraftforge.fml.client.config.GuiConfig)) {
+            expect(false, "quality: the settings window is not open: " + Minecraft.getMinecraft().currentScreen);
             return;
         }
-        net.minecraftforge.fml.client.config.GuiConfig g = (net.minecraftforge.fml.client.config.GuiConfig) mc.currentScreen;
+        net.minecraftforge.fml.client.config.GuiConfig g = (net.minecraftforge.fml.client.config.GuiConfig) Minecraft.getMinecraft().currentScreen;
         StringBuilder order = new StringBuilder();
         for (net.minecraftforge.fml.client.config.GuiConfigEntries.IConfigEntry e : g.entryList.listEntries) {
             order.append(order.length() == 0 ? "" : ",").append(e.getName());
@@ -1151,9 +1151,9 @@ public final class TestRun {
                 expect(false, "quality: no performance section in the settings");
                 return;
             }
-            mc.displayGuiScreen(new net.minecraftforge.fml.client.config.GuiConfig(null, perf.getChildElements(), dlx.matterrebirth.MatterRebirth.MOD_ID, false, false,
+            Minecraft.getMinecraft().displayGuiScreen(new net.minecraftforge.fml.client.config.GuiConfig(null, perf.getChildElements(), dlx.matterrebirth.MatterRebirth.MOD_ID, false, false,
                     dlx.matterrebirth.MatterRebirth.MOD_NAME));
-        }, 3000, () -> mc.displayGuiScreen(null)).mid(TestRun::qualityWindow).shots("quality_window", 0.25F, 0.8F)
+        }, 3000, () -> Minecraft.getMinecraft().displayGuiScreen(null)).mid(TestRun::qualityWindow).shots("quality_window", 0.25F, 0.8F)
                 .look("\u043E\u043A\u043D\u043E \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043A: \u043F\u0440\u0435\u0441\u0435\u0442 \u043F\u0435\u0440\u0432\u044B\u043C, \u00AB\u0420\u044F\u0431\u044C \u043F\u043E\u043B\u044F\u00BB \u0438 \u00AB\u041F\u0440\u0435\u043B\u043E\u043C\u043B\u0435\u043D\u0438\u0435 \u043F\u043E\u043B\u044F\u00BB \u0441\u0435\u0440\u044B\u0435 \u043F\u0440\u0438 \u0432\u0438\u0434\u0435 \u00AB\u0413\u043E\u043B\u043E\u0433\u0440\u0430\u043C\u043C\u0430\u00BB"));
         boolean pack = RenderReplicator.shaderPackInUse();
         qualitySteps(s, pack ? "shaders on" : "no shader pack", "");
@@ -1832,8 +1832,8 @@ public final class TestRun {
         MRConfig.PERFORMANCE.fieldLens = wasLens;
         MRConfig.PERFORMANCE.deployAnimation = wasDeploy;
         MRConfig.PERFORMANCE.effectsQuality = wasQuality;
-        if (mc.currentScreen instanceof net.minecraftforge.fml.client.config.GuiConfig) {
-            mc.displayGuiScreen(null); // прогон оборвался на шаге окна настроек
+        if (Minecraft.getMinecraft().currentScreen instanceof net.minecraftforge.fml.client.config.GuiConfig) {
+            Minecraft.getMinecraft().displayGuiScreen(null); // прогон оборвался на шаге окна настроек
         }
         aimBack(); // прогон оборвался на проверке руки — слот в руке вернуть
         viewMoved = false;
