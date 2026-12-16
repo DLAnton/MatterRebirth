@@ -1166,6 +1166,22 @@ public final class TestRun {
     private static final int[] L_MOD = new int[8192], L_FRAME = new int[8192];
     private static int lN, lPasses0, lOrderFrames0, lOrderJobs0, lLensFrames0, lLensEntries0;
     private static long lLastMod, lLastT;
+    private static final long[] L_PART0 = new long[RenderReplicator.PART.length + 9];
+
+    /** Счётчики частей: части отрисовщика, затем воксели и пыль (CloneDissolve), поле (HoldField), голограмма, точка линзы. */
+    private static void loadParts(long[] to) {
+        int n = RenderReplicator.PART.length;
+        System.arraycopy(RenderReplicator.PART, 0, to, 0, n);
+        to[n] = CloneDissolve.dbgSumNs;
+        to[n + 1] = CloneDissolve.dbgBodySumNs;
+        to[n + 2] = CloneDissolve.dbgMeshSumNs;
+        to[n + 3] = CloneDissolve.dbgStageSumNs;
+        to[n + 4] = CloneDissolve.dbgStepSumNs;
+        to[n + 5] = CloneDissolve.dbgDrawSumNs;
+        to[n + 6] = HoldField.dbgSumNs;
+        to[n + 7] = HoldField.dbgShadeNs;
+        to[n + 8] = FieldOrder.dbgNs;
+    }
     private static boolean lSampling;
     private static int wasFps = -1;
     private static boolean wasVsync;
@@ -1229,6 +1245,7 @@ public final class TestRun {
         lOrderJobs0 = FieldOrder.dbgJobs;
         lLensFrames0 = FieldLens.dbgFrames;
         lLensEntries0 = FieldLens.dbgEntries;
+        loadParts(L_PART0);
         MRConfig.DEBUG.debugLog = false;
         RenderReplicator.dbgTiming = true;
         lSampling = true;
@@ -1263,6 +1280,21 @@ public final class TestRun {
                 (RenderReplicator.dbgFrames - lPasses0) / (double) fr, (FieldOrder.dbgJobs - lOrderJobs0) / (double) orderFrames,
                 (FieldLens.dbgEntries - lLensEntries0) / (double) lensFrames, TestField.serverTickMs(),
                 TestField.decaying() + (machine() != null && machine().isDecaying() ? 1 : 0), n, MRConfig.PERFORMANCE.effectsQuality));
+        long[] now = new long[L_PART0.length];
+        loadParts(now);
+        double[] p = new double[now.length];
+        for (int i = 0; i < p.length; i++) {
+            p[i] = (now[i] - L_PART0[i]) / 1e6 / fr;
+        }
+        int b = RenderReplicator.PART.length;
+        double atLens = p[RenderReplicator.P_GLOW] + p[RenderReplicator.P_FIELD] + p[RenderReplicator.P_BEAMS];
+        RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load parts %s (%s), ms per screen frame for all machines: main pass - clone with voxels and matter particles %.3f, "
+                        + "dust step and solid dust %.3f, projectors %.3f, deployment, screen and ring lights %.3f; pass 1 %.3f; shadow pass of the pack %.3f; "
+                        + "at the lens point - dust glow %.3f, field or hologram %.3f, beams %.3f, lens and the rest %.3f | inside these: voxels and dust by their own count %.3f "
+                        + "(voxel body %.3f, meshes and lists %.3f, matter particles %.3f, dust step %.3f, dust drawing %.3f); volume field %.3f (of it vertex colours and the model %.3f)",
+                what, mode, p[RenderReplicator.P_CLONE], p[RenderReplicator.P_DUST], p[RenderReplicator.P_PROJ], p[RenderReplicator.P_REST], p[RenderReplicator.P_PASS1],
+                p[RenderReplicator.P_SHADOW], p[RenderReplicator.P_GLOW], p[RenderReplicator.P_FIELD], p[RenderReplicator.P_BEAMS], Math.max(0, p[b + 8] - atLens),
+                p[b], p[b + 1], p[b + 2], p[b + 3], p[b + 4], p[b + 5], p[b + 6], p[b + 7]));
         expect(n > 0, "load: no screen frames were measured in the window (" + what + ", " + mode + ")");
     }
 

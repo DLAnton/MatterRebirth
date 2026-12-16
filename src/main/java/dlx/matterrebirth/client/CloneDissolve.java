@@ -125,6 +125,8 @@ public final class CloneDissolve {
      */
     static int dbgBuilt, dbgSlices;
     static long dbgWorstNs, dbgFrames, dbgSumNs, dbgCpuNs, dbgMaxSliceNs;
+    /** Замер по частям (/mrtest load): воксельное тело, сетки и списки, шаг пыли — суммы по кадрам, нс. */
+    static long dbgBodySumNs, dbgMeshSumNs, dbgStepSumNs;
     /** /mrtest dissolve, замер отрезка (сбрасывает тест): худший кадр, время рождения частиц роста и отрисовки частиц, пик частиц роста. */
     static long dbgSpanWorstNs, dbgStageSumNs, dbgDrawSumNs;
     static int dbgSeedPeak;
@@ -1404,6 +1406,9 @@ public final class CloneDissolve {
             dbgSpanWorstNs = Math.max(dbgSpanWorstNs, s.frameNs);
             dbgStageSumNs += s.stageNs;
             dbgDrawSumNs += s.dustDrawNs;
+            dbgBodySumNs += s.bodyNs;
+            dbgMeshSumNs += s.meshNs;
+            dbgStepSumNs += s.stepNs;
             dbgSeedPeak = Math.max(dbgSeedPeak, s.seeds.size());
         }
         if (!shadow) {

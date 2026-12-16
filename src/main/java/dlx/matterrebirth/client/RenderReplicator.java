@@ -182,7 +182,10 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         BlockReplicator.Light light = te.deployClosedLook(te.getDeployTime(partialTicks)) ? BlockReplicator.Light.OFF : te.getLookLight();
         // свечение пыли — до линзы целиком: оно тех же размеров, что сама пылинка, а та пишет глубину. Пылинку перед
         // полем линза не трогает (проверка глубины), значит, и свечение на ней; пылинка за полем гнётся вместе со своим
+        boolean tm = dbgTiming || RenderDebug.on();
+        long q0 = tm ? System.nanoTime() : 0;
         CloneDissolve.renderDustGlow(te);
+        long q1 = tm ? System.nanoTime() : 0;
         float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240F, 240F);
         GlStateManager.disableTexture2D();
@@ -203,7 +206,13 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         GlStateManager.enableLighting();
         GlStateManager.enableTexture2D();
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
+        long q2 = tm ? System.nanoTime() : 0;
         LaserProjectors.renderBeams(te, partialTicks, HoldField.lensSplit(te) ? LaserProjectors.BEAMS_BEHIND : LaserProjectors.BEAMS_ALL);
+        if (tm) {
+            PART[P_GLOW] += q1 - q0;
+            PART[P_FIELD] += q2 - q1;
+            PART[P_BEAMS] += System.nanoTime() - q2;
+        }
     }
 
     /**
@@ -215,10 +224,19 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
     static int dbgFrames, dbgPotatoFrames;
     /** Замер без журнала отладки (/mrtest load): время считать и при выключенном debugLog. */
     static boolean dbgTiming;
+    /**
+     * Замер по частям (/mrtest load, 5н-Т), нс с начала игры: клон с вокселями и частицами материи; пыль (шаг и плотные
+     * частицы); проекторы; остальное основного прохода (развёртывание, экранчик, ореол колец, заряд излучателей);
+     * проход 1; проход теней шейдерпака целиком; в точке линзы — свечение пыли, поле (или голограмма), лучи.
+     */
+    static final int P_CLONE = 0, P_DUST = 1, P_PROJ = 2, P_REST = 3, P_PASS1 = 4, P_SHADOW = 5, P_GLOW = 6, P_FIELD = 7, P_BEAMS = 8;
+    static final long[] PART = new long[9];
+    private static boolean timedNow;
 
     @Override
     public void render(TileReplicator te, double x, double y, double z, float partialTicks, int destroyStage, float alpha) {
         boolean timed = dbgTiming || RenderDebug.on();
+        timedNow = timed;
         long start = timed ? System.nanoTime() : 0;
         try {
             draw(te, x, y, z, partialTicks, destroyStage, alpha);
@@ -257,6 +275,8 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
 
         boolean dbg = RenderDebug.on();
         long t0 = dbg ? System.nanoTime() : 0;
+        boolean tm = timedNow, tmShadow = tm && shadowPass();
+        long p0 = tm ? System.nanoTime() : 0, pParts = 0;
         // «Производительность»: дальше detailDistance блоков от игрока (до середины машины) — без светодиодов и лучей
         int detail = MRConfig.PERFORMANCE.detailDistance;
         double cx = x + 0.5, cy = y + 1, cz = z + 0.5;
@@ -321,10 +341,20 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         LaserProjectors.far = far;
         CloneDissolve.shadow = shadowPass();
         RenderDebug.beginCalls();
+        long pa = tm ? System.nanoTime() : 0;
         CloneRenderer.render(this, te, partialTicks); // клон первым: стекло ложится поверх
+        long pb = tm ? System.nanoTime() : 0;
         CloneDissolve.renderDust(te, partialTicks); // 5н-1: пыль отката и распада — после клона, до стекла
         long t1 = dbg ? System.nanoTime() : 0;
+        long pc = tm ? System.nanoTime() : 0;
         LaserProjectors.renderSolid(te, partialTicks); // проекторы и штанги (5з); положения — раз за кадр, здесь
+        if (tm && !tmShadow) {
+            long pd = System.nanoTime();
+            PART[P_CLONE] += pb - pa;
+            PART[P_DUST] += pc - pb;
+            PART[P_PROJ] += pd - pc;
+            pParts = pd - pa;
+        }
         if (dbg) {
             long t2 = System.nanoTime();
             RenderDebug.time("clone", t1 - t0);
@@ -375,6 +405,10 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             RenderDebug.state(te, "detail", (far ? "far (beyond " + detail + " blocks): plain cut, no beams"
                     : MRConfig.PERFORMANCE.ledPrint ? "full" : "led print off: plain cut")
                     + (MRConfig.PERFORMANCE.cloneShadows ? ", clone shadows on" : ""));
+        }
+        if (tm) {
+            long all = System.nanoTime() - p0;
+            PART[tmShadow ? P_SHADOW : MinecraftForgeClient.getRenderPass() == 1 ? P_PASS1 : P_REST] += tmShadow ? all : all - pParts;
         }
         GlStateManager.popMatrix();
     }
