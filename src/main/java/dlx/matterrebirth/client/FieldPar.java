@@ -65,7 +65,7 @@ final class FieldPar {
                         parked = false;
                         since = System.nanoTime();
                     } else {
-                        Thread.onSpinWait();
+                        spinWait();
                     }
                     continue;
                 }
@@ -74,6 +74,10 @@ final class FieldPar {
                 since = System.nanoTime();
             }
         }
+    }
+
+    /** Пауза в цикле ожидания. Thread.onSpinWait нет в Java 8, под которую собирается мод: просто пустой шаг (чтения volatile в цикле есть). */
+    private static void spinWait() {
     }
 
     private static Helper[] helpers;
@@ -138,7 +142,7 @@ final class FieldPar {
             take(w, false);
         } finally {
             while (w.done.get() < n) { // участки, взятые помощниками, досчитываются (микросекунды)
-                Thread.onSpinWait();
+                spinWait();
             }
             work = null;
         }
