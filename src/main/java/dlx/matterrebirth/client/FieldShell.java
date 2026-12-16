@@ -411,7 +411,14 @@ final class FieldShell {
     }
 
     private static float cosTurns(float t) {
-        return COS[(int) ((t - (float) Math.floor(t)) * 1024) & 1023];
+        // номер ячейки = floor(доля оборота · 1024): умножение на 1024 точное, поэтому floor(t · 1024) & 1023 даёт ту же
+        // ячейку, что (t − floor(t)) · 1024, без Math.floor (в цикле по вершинам он стоил трети времени)
+        float f = t * 1024;
+        int q = (int) f;
+        if (q > f) {
+            q--;
+        }
+        return COS[q & 1023];
     }
 
     /**
@@ -427,6 +434,14 @@ final class FieldShell {
      * кромкой — край проводит текстура-профиль по sd для каждого пикселя, а не сетка по вершинам.
      */
     int shade(Look k, float camX, float camY, float camZ, int[] out, float[] sd, int[] glowOut) {
+        return shade(k, camX, camY, camZ, out, sd, glowOut, 0, nv);
+    }
+
+    /**
+     * То же для вершин с i0 по i1 (не включая): вершины друг от друга не зависят, поэтому участки считаются разными
+     * потоками одновременно (FieldPar). k и массивы оболочки только читаются, пишутся ячейки своих вершин.
+     */
+    int shade(Look k, float camX, float camY, float camZ, int[] out, float[] sd, int[] glowOut, int i0, int i1) {
         int seen = 0;
         float form = k.form, diss = k.diss, t = k.time, cut = k.cut;
         boolean fe = form >= 0 || cut >= 0;
@@ -434,7 +449,7 @@ final class FieldShell {
         float[] disp = k.disp, lens = k.lens;
         float trem = k.trem, sDiss = diss >= 0 ? k.sDiss : 0, sForm = fe ? k.sForm : 0, wav = diss >= 0 ? k.wav : 0;
         float tremPh = t * 40 * 0.15915494F - 0.25F, wavPh = -t * 14 * 0.15915494F - 0.25F; // sin(x) = cosTurns(x/2π − ¼)
-        for (int i = 0; i < nv; i++) {
+        for (int i = i0; i < i1; i++) {
             float dd = 0, fd = 0, d = 1e9F;
             if (diss >= 0) {
                 dd = (k.tearMode ? tear[i] : k.waveMode ? wave[i] : em[i]) - diss;
@@ -627,6 +642,16 @@ final class FieldShell {
      * at — места вершин в этом кадре: сдвинутая возмущением модель (Look.disp) или pos.
      */
     int bands(float[] at3, float[] sd, int[] vcol, int[] vglow, int[] qcol, float[] ePos, int[] eCol, float w, float stripe, float time, float band, int passes) {
+        bandsBegin(w, stripe, time);
+        int r = bandsRange(at3, sd, vcol, vglow, qcol, ePos, eCol, w, stripe, band, passes, 0, quads.length / 4, 0, eCol.length, pa, pb, pc);
+        return r < 0 ? -1 - r : r;
+    }
+
+    /** Уровни разреза и фаза полос этого кадра — общие для всех участков bandsRange (считает поток отрисовки до них). */
+    private int bNl;
+    private float bPh, bFar;
+
+    void bandsBegin(float w, float stripe, float time) {
         float sw = (float) Math.sqrt(w), ph = 0;
         int nl = 0;
         if (stripe > 0) {
@@ -647,10 +672,28 @@ final class FieldShell {
                 lv[nl++] = l * sw;
             }
         }
+        bNl = nl;
+        bPh = ph;
         // граница полосы постоянна: раньше она ехала с фазой полос (2,10–2,20), и грани у края переключались туда-обратно
-        float far = stripe > 0 ? STRIPE_FAR : lv[nl - 1];
-        int at = 0, cap = eCol.length - 4 * 6 * (nl + 1);
-        for (int q = 0; q < quads.length; q += 4) {
+        bFar = stripe > 0 ? STRIPE_FAR : lv[nl - 1];
+    }
+
+    /** Запас чисел на одну грань для bandsRange: три таких массива на поток (многоугольник до 12 вершин). */
+    static final int BAND_SCRATCH = 12 * A;
+
+    /**
+     * Грани с q0 по q1 (не включая; номера граней) после bandsBegin: цвета граней — в qcol, вершины кромки — в ePos/eCol
+     * с места from и не дальше to. Грани друг от друга не зависят: участки считаются разными потоками (FieldPar), каждый
+     * в свой отрезок ePos/eCol и со своими pa, pb, pc. Возвращает, где кончились вершины кромки; если места не хватило и
+     * грань у кромки пропущена — то же число как −1 − число.
+     */
+    int bandsRange(float[] at3, float[] sd, int[] vcol, int[] vglow, int[] qcol, float[] ePos, int[] eCol, float w, float stripe, float band, int passes,
+            int q0, int q1, int from, int to, float[] pa, float[] pb, float[] pc) {
+        int nl = bNl;
+        float ph = bPh, far = bFar;
+        boolean full = false;
+        int at = from, cap = to - 4 * 6 * (nl + 1);
+        for (int q = q0 * 4, qe = q1 * 4; q < qe; q += 4) {
             float lo = 1e9F, hi = -1e9F;
             for (int j = 0; j < 4; j++) {
                 float d = sd[quads[q + j]];
@@ -664,7 +707,11 @@ final class FieldShell {
                 continue;
             }
             qcol[q] = qcol[q + 1] = qcol[q + 2] = qcol[q + 3] = 0;
-            if (hi < 0 || at > cap) {
+            if (hi < 0) {
+                continue;
+            }
+            if (at > cap) {
+                full = true;
                 continue;
             }
             for (int j = 0; j < 4; j++) {
@@ -701,7 +748,7 @@ final class FieldShell {
             }
             at = emit(cur, n, ePos, eCol, at, w, stripe, ph, band, passes, far);
         }
-        return at;
+        return full ? -1 - at : at;
     }
 
     // --- рябь: кольца от точек, где поле прошивают лучи и частицы материи ---

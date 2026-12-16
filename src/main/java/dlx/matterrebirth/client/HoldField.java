@@ -405,10 +405,21 @@ final class HoldField {
             if (!wave && !moved) {
                 return 0;
             }
+            return moveDone(moveRange(wave, 0, shell.nv));
+        }
+
+        /** В ответе moveRange: на участке есть сдвинутые вершины (остальные биты — сколько вершин переписано). */
+        static final int ANY = 1 << 30;
+
+        /**
+         * То же для вершин с i0 по i1 (не включая) — участки считаются разными потоками (FieldPar): вершина пишет только
+         * свои ячейки. Буфер после всех участков отдаёт moveDone (ему — сумма ответов по «или» для ANY и по числу).
+         */
+        int moveRange(boolean wave, int i0, int i1) {
             float[] p = shell.pos, nr = shell.nor;
             int n = 0;
             boolean any = false;
-            for (int i = 0, nv = shell.nv; i < nv; i++) {
+            for (int i = i0; i < i1; i++) {
                 float h = wave ? disp[i] : 0;
                 any |= h != 0;
                 if (h == had[i]) {
@@ -425,7 +436,12 @@ final class HoldField {
                 }
                 n++;
             }
-            moved = any;
+            return n | (any ? ANY : 0);
+        }
+
+        int moveDone(int r) {
+            int n = r & (ANY - 1);
+            moved = (r & ANY) != 0;
             if (n > 0) {
                 posF.clear();
                 posF.put(st);
@@ -434,9 +450,90 @@ final class HoldField {
         }
     }
 
+    /**
+     * 5н-Т: расчёт по вершинам одной машины участками на нескольких ядрах (FieldPar). Заход 0 — цвета вершин
+     * (FieldShell.shade) и следом сдвиг тех же вершин в модели; заход 1 — цвета вершин по граням. Объект один: работу
+     * раздаёт только поток отрисовки, следующую — когда прошлая сделана целиком.
+     */
+    private static final class Calc implements FieldPar.Job {
+        Mesh m;
+        FieldShell.Look k;
+        float camX, camY, camZ;
+        boolean edge, wave, doMove;
+        int phase;
+        final int[] seen = new int[CHUNKS], mv = new int[CHUNKS];
+        /** Заход 2 — полоса кромки (FieldShell.bandsRange): числа вызова, конец вершин кромки по участкам, запас на грань. */
+        float bw, bStripe, bBand;
+        int bPasses;
+        final int[] ends = new int[CHUNKS];
+        final float[][][] scratch = new float[CHUNKS][3][FieldShell.BAND_SCRATCH];
+
+        @Override
+        public void run(int c, int n) {
+            FieldShell s = m.shell;
+            if (phase == 2) {
+                int nq = m.quads;
+                ends[c] = s.bandsRange(m.at, m.sd, m.vcol, m.vglow, m.qcol, m.ep, m.ec, bw, bStripe, bBand, bPasses, (int) ((long) nq * c / n), (int) ((long) nq * (c + 1) / n),
+                        EDGE_SLICE * c, EDGE_SLICE * (c + 1), scratch[c][0], scratch[c][1], scratch[c][2]);
+                return;
+            }
+            if (phase == 1) {
+                int[] quads = s.quads, vc = m.vcol, qc = m.qcol;
+                for (int i = (int) ((long) qc.length * c / n), e = (int) ((long) qc.length * (c + 1) / n); i < e; i++) {
+                    qc[i] = vc[quads[i]];
+                }
+                return;
+            }
+            int i0 = (int) ((long) s.nv * c / n), i1 = (int) ((long) s.nv * (c + 1) / n);
+            seen[c] = edge ? s.shade(k, camX, camY, camZ, m.vcol, m.sd, m.vglow, i0, i1) : s.shade(k, camX, camY, camZ, m.vcol, null, null, i0, i1);
+            mv[c] = doMove ? m.moveRange(wave, i0, i1) : 0;
+        }
+    }
+
+    /** На столько участков делится работа по вершинам одной машины (участок — около 600 вершин, ~10 мкс). */
+    private static final int CHUNKS = 24;
+    private static final Calc CALC = new Calc();
+
+    /**
+     * Полоса кромки участками: каждый участок граней пишет вершины кромки в свой отрезок запаса (EDGE_SLICE вершин), потом
+     * отрезки сдвигаются вплотную — порядок вершин тот же, что на одном потоке. Если какому-то участку отрезка не хватило
+     * (в проверке вне игры занято не больше 55 %), полоса этого кадра считается заново одним потоком во весь запас.
+     */
+    private static int bandsPar(Mesh m, FieldShell.Look k) {
+        FieldShell s = m.shell;
+        float w = 0.12F + k.soft * 0.5F;
+        int passes = edgePasses(k);
+        if (!FieldPar.on()) {
+            return s.bands(m.at, m.sd, m.vcol, m.vglow, m.qcol, m.ep, m.ec, w, k.stripe, k.time, k.band, passes);
+        }
+        Calc j = CALC;
+        j.bw = w;
+        j.bStripe = k.stripe;
+        j.bBand = k.band;
+        j.bPasses = passes;
+        j.phase = 2;
+        s.bandsBegin(w, k.stripe, k.time);
+        FieldPar.run(j, CHUNKS);
+        int n = 0;
+        for (int c = 0; c < CHUNKS; c++) {
+            if (j.ends[c] < 0) {
+                dbgEdgeRedo++;
+                return s.bands(m.at, m.sd, m.vcol, m.vglow, m.qcol, m.ep, m.ec, w, k.stripe, k.time, k.band, passes);
+            }
+            int from = EDGE_SLICE * c, len = j.ends[c] - from;
+            if (c > 0 && len > 0) {
+                System.arraycopy(m.ep, from * 3, m.ep, n * 3, len * 3);
+                System.arraycopy(m.ec, from, m.ec, n, len);
+            }
+            n += len;
+        }
+        return n;
+    }
+
     /** Запас вершин на грани у кромки, разрезанные ступенями свечения (FieldShell.bands). */
     private static final int EDGE_VERTS = 200000;
-    static int dbgEdgeFrames, dbgEdgeSum;
+    private static final int EDGE_SLICE = EDGE_VERTS / CHUNKS / 4 * 4; // отрезок запаса на участок, кратен грани
+    static int dbgEdgeFrames, dbgEdgeSum, dbgEdgeRedo;
     /** Сколько раз кладётся полоса свечения кромки при включённом шейдерпаке. */
     private static final int SHADER_EDGE_PASSES = 3, SHADER_TEAR_PASSES = 2;
     private static boolean pack;
@@ -825,7 +922,7 @@ final class HoldField {
                 camZ = -(mv[8] * mv[12] + mv[9] * mv[13] + mv[10] * mv[14]) / s2;
         long ts = System.nanoTime();
         int seen;
-        int[] quads = s.quads, vc = m.vcol, qc = m.qcol;
+        int[] qc = m.qcol;
         // деструктор: цвета и полосы пересчитываются через кадр (полосы бегут 2,2 в секунду — на глаз то же, цена вдвое меньше)
         f.alt = !f.alt;
         boolean lens = FieldLens.wanted() && (wave || FieldLens.debugMode != 0);
@@ -843,29 +940,49 @@ final class HoldField {
         long moveNs = 0;
         if (reuse) {
             seen = m.seen;
-        } else if (k.diss >= 0 || k.form >= 0 || k.cut >= 0) {
-            seen = s.shade(k, camX, camY, camZ, vc, m.sd, m.vglow);
-            moveNs = System.nanoTime();
-            dbgMoved += m.move(wave); // до полосы кромки: она режется по сдвинутой модели
-            moveNs = System.nanoTime() - moveNs;
-            m.edgeN = s.bands(m.at, m.sd, vc, m.vglow, qc, m.ep, m.ec, 0.12F + k.soft * 0.5F, k.stripe, k.time, k.band, edgePasses(k));
-            m.eposF.clear();
-            m.eposF.put(m.ep, 0, m.edgeN * 3);
-            m.ecolI.clear();
-            m.ecolI.put(m.ec, 0, m.edgeN);
-            dbgEdgeFrames++;
-            dbgEdgeSum += m.edgeN;
         } else {
-            seen = s.shade(k, camX, camY, camZ, vc);
-            moveNs = System.nanoTime();
-            dbgMoved += m.move(wave);
-            moveNs = System.nanoTime() - moveNs;
-            for (int i = 0; i < qc.length; i++) {
-                qc[i] = vc[quads[i]];
+            // цвета вершин и сдвиг модели — участками на нескольких ядрах (FieldPar); сдвиг — до полосы кромки: она
+            // режется по сдвинутой модели
+            boolean edge = k.diss >= 0 || k.form >= 0 || k.cut >= 0;
+            Calc j = CALC;
+            j.m = m;
+            j.k = k;
+            j.camX = camX;
+            j.camY = camY;
+            j.camZ = camZ;
+            j.edge = edge;
+            j.wave = wave;
+            j.doMove = wave || m.moved;
+            j.phase = 0;
+            FieldPar.run(j, CHUNKS);
+            seen = 0;
+            int mvN = 0, mvAny = 0;
+            for (int i = 0; i < CHUNKS; i++) {
+                seen += j.seen[i];
+                mvN += j.mv[i] & (Mesh.ANY - 1);
+                mvAny |= j.mv[i] & Mesh.ANY;
             }
-            m.edgeN = 0;
+            if (j.doMove) {
+                moveNs = System.nanoTime();
+                dbgMoved += m.moveDone(mvN | mvAny);
+                moveNs = System.nanoTime() - moveNs;
+            }
+            if (edge) {
+                m.edgeN = bandsPar(m, k);
+                m.eposF.clear();
+                m.eposF.put(m.ep, 0, m.edgeN * 3);
+                m.ecolI.clear();
+                m.ecolI.put(m.ec, 0, m.edgeN);
+                dbgEdgeFrames++;
+                dbgEdgeSum += m.edgeN;
+            } else {
+                j.phase = 1;
+                FieldPar.run(j, CHUNKS);
+                m.edgeN = 0;
+            }
+            j.m = null;
         }
-        dbgMoveNs += moveNs;
+        dbgMoveNs += moveNs; // только передача сдвинутой модели в буфер: сам сдвиг идёт вместе с цветами вершин
         m.seen = seen;
         if (!reuse) {
             m.colInts.clear();

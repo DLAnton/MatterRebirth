@@ -1221,6 +1221,7 @@ public final class TestRun {
     private static void loadEnd() {
         lSampling = false;
         RenderReplicator.dbgTiming = false;
+        FieldPar.enabled = true;
         if (wasFps >= 0) {
             net.minecraft.client.settings.GameSettings g = Minecraft.getMinecraft().gameSettings;
             g.limitFramerate = wasFps;
@@ -1274,12 +1275,12 @@ public final class TestRun {
         RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load %s (%s): %d machines; frame average %.2f ms (%.0f fps), median %.2f, 1%% worst %.2f, worst %.2f ms; "
                         + "mod drawing per frame average %.3f ms, median %.3f, 1%% worst %.3f, worst %.3f ms (%.1f%% of the frame, %.4f ms per machine); "
                         + "renderer passes per frame %.1f, machines at the lens point per frame %.1f, lenses per frame %.1f; server tick average %.2f ms over the last 100 ticks; "
-                        + "machines taken apart right now %d; %d screen frames; quality %s",
+                        + "machines taken apart right now %d; %d screen frames; quality %s; field vertices computed on %d thread(s), edge strips redone on one thread since the game started %d",
                 what, mode, machines, frameAvg, frameAvg > 0 ? 1000 / frameAvg : 0, lMs(frame, n, 0.5), lMs(frame, n, 0.99), lMs(frame, n, 1),
                 modAvg, lMs(mod, n, 0.5), lMs(mod, n, 0.99), lMs(mod, n, 1), frameAvg > 0 ? modAvg / frameAvg * 100 : 0, modAvg / machines,
                 (RenderReplicator.dbgFrames - lPasses0) / (double) fr, (FieldOrder.dbgJobs - lOrderJobs0) / (double) orderFrames,
                 (FieldLens.dbgEntries - lLensEntries0) / (double) lensFrames, TestField.serverTickMs(),
-                TestField.decaying() + (machine() != null && machine().isDecaying() ? 1 : 0), n, MRConfig.PERFORMANCE.effectsQuality));
+                TestField.decaying() + (machine() != null && machine().isDecaying() ? 1 : 0), n, MRConfig.PERFORMANCE.effectsQuality, FieldPar.threads(), HoldField.dbgEdgeRedo));
         long[] now = new long[L_PART0.length];
         loadParts(now);
         double[] p = new double[now.length];
@@ -1358,6 +1359,17 @@ public final class TestRun {
         };
         MRConfig.EffectsQuality[] presets = {MRConfig.EffectsQuality.HIGH, MRConfig.EffectsQuality.MEDIUM, MRConfig.EffectsQuality.LOW, MRConfig.EffectsQuality.POTATO};
         for (MRConfig.EffectsQuality q : presets) {
+            if (q == MRConfig.EffectsQuality.HIGH && FieldPar.HELPERS > 0) { // «было»: тот же рост, поле считает один поток
+                s.add(new Step("load (" + mode + ") HIGH: all machines grow, the field is computed on one thread (for comparison), 4 s", () -> true, () -> {
+                    quality(q);
+                    FieldPar.enabled = false;
+                    loadGrow();
+                    loadMark();
+                }, 4000, () -> {
+                    loadLine("growth, HIGH, field on one thread", mode);
+                    FieldPar.enabled = true;
+                }));
+            }
             s.add(new Step("load (" + mode + ") " + q + ": all machines grow, stages 0-5 from 40%, 5 s", () -> true, () -> {
                 quality(q);
                 loadGrow();
@@ -1673,7 +1685,7 @@ public final class TestRun {
         int n = Math.max(1, FieldLens.dbgFrames), g = Math.max(1, FieldLens.dbgGpuN);
         RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest lens %s (%s): %s; drawn in %d frames of %d frames with the field; CPU %.3f ms per frame "
                         + "(of it handing the edge distances over %.3f ms); GPU: copy of the frame %.3f ms, drawing %.3f ms per frame (%d samples); "
-                        + "pixels refracted per frame %d; copied rectangle %d px per frame; field model: %d vertices moved per frame, CPU %.3f ms per frame; the field itself %.3f ms per frame, median %.3f, worst %.3f (of it vertex colours and the model %.3f ms, median %.3f); " + FieldOrder.dbgLine(),
+                        + "pixels refracted per frame %d; copied rectangle %d px per frame; field model: %d vertices moved per frame, copying it to the buffer %.3f ms per frame; the field itself %.3f ms per frame, median %.3f, worst %.3f (of it vertex colours and the model %.3f ms, median %.3f); " + FieldOrder.dbgLine(),
                 what, mode, FieldLens.status(), FieldLens.dbgFrames, HoldField.dbgFrames, (FieldLens.dbgCpuNs + FieldLens.dbgQueueNs) / 1e6 / n, FieldLens.dbgQueueNs / 1e6 / n,
                 FieldLens.dbgCopyNs / 1e6 / g, FieldLens.dbgDrawNs / 1e6 / g, FieldLens.dbgGpuN, FieldLens.dbgSamples / g, FieldLens.dbgRectPx / n,
                 HoldField.dbgMoved / Math.max(1, HoldField.dbgFrames), HoldField.dbgMoveNs / 1e6 / Math.max(1, HoldField.dbgFrames),
