@@ -1170,6 +1170,7 @@ public final class TestRun {
     private static int lWarm0, lGpuJobs0;
     private static long lGpuNs0, lLists0, lDraws0, lQuads0;
     private static final long[] L_LISTS0 = new long[RenderReplicator.PART_LISTS.length], L_DRAWS0 = new long[RenderReplicator.PART_DRAWS.length];
+    private static final long[] L_SRC0 = new long[RenderDebug.SRC_SUM.length];
 
     /** Счётчики частей: части отрисовщика, затем воксели и пыль (CloneDissolve), поле (HoldField), голограмма, точка линзы. */
     private static void loadParts(long[] to) {
@@ -1262,6 +1263,7 @@ public final class TestRun {
         lQuads0 = CloneDissolve.dbgQuads;
         System.arraycopy(RenderReplicator.PART_LISTS, 0, L_LISTS0, 0, L_LISTS0.length);
         System.arraycopy(RenderReplicator.PART_DRAWS, 0, L_DRAWS0, 0, L_DRAWS0.length);
+        System.arraycopy(RenderDebug.SRC_SUM, 0, L_SRC0, 0, L_SRC0.length);
         MRConfig.DEBUG.debugLog = false;
         RenderReplicator.dbgTiming = true;
         lSampling = true;
@@ -1331,9 +1333,10 @@ public final class TestRun {
         }
         long lists = RenderDebug.dbgLists - lLists0, draws = RenderDebug.dbgDraws - lDraws0;
         RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load calls %s (%s), drawing calls per screen frame for all machines (display lists + direct): %s, "
-                        + "lens and the rest %.1f; in all %.1f lists and %.1f direct calls (%.1f per machine); faces of matter particles and dust per frame %.0f",
+                        + "lens and the rest %.1f; in all %.1f lists and %.1f direct calls (%.1f per machine); faces of matter particles and dust per frame %.0f; "
+                        + "clone layer calls by source, both passes: %s",
                 what, mode, cs, (lists + draws - partSum) / (double) fr, lists / (double) fr, draws / (double) fr, (lists + draws) / (double) fr / machines,
-                (CloneDissolve.dbgQuads - lQuads0) / (double) fr));
+                (CloneDissolve.dbgQuads - lQuads0) / (double) fr, RenderDebug.srcLine(L_SRC0, fr)));
         expect(n > 0, "load: no screen frames were measured in the window (" + what + ", " + mode + ")");
     }
 

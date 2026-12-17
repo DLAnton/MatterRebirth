@@ -104,6 +104,7 @@ final class RenderDebug {
     /** Вызов списка отображения со счётом по источнику (счёт — всегда: одно сложение, журнал читает его при debugLog). */
     static void list(int id) {
         CALLS[src]++;
+        SRC_SUM[src]++;
         dbgLists++;
         GlStateManager.callList(id);
     }
@@ -117,6 +118,28 @@ final class RenderDebug {
     /** Прямой вызов отрисовки сделан (зовётся сразу после него). */
     static void drew() {
         dbgDraws++;
+    }
+
+    /** Диапазон ключей сетки проявления нарисован одним прямым вызовом (RevealMesh.draw): счёт по источнику, как у списков. */
+    static void drewRange() {
+        CALLS[src]++;
+        SRC_SUM[src]++;
+        dbgDraws++;
+    }
+
+    /** Вызовы клона по источникам с начала игры (списки и диапазоны сеток; оба прохода): для строки теста нагрузки. */
+    static final long[] SRC_SUM = new long[9];
+
+    /** Источники вызовов клона с отметки since, на кадр: «layers 12.0, leds 30.5, …». */
+    static String srcLine(long[] since, double frames) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < SRC.length; i++) {
+            long d = SRC_SUM[i] - since[i];
+            if (d > 0) {
+                b.append(b.length() > 0 ? ", " : "").append(SRC[i]).append(' ').append(String.format(java.util.Locale.ROOT, "%.1f", d / frames));
+            }
+        }
+        return b.length() > 0 ? b.toString() : "none";
     }
 
     /** Начало кадра машины: счёт с нуля. */

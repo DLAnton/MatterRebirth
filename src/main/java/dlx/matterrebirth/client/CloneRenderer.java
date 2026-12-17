@@ -1624,17 +1624,22 @@ final class CloneRenderer {
         GlStateManager.depthMask(false);
         GlStateManager.enablePolygonOffset();
         GlStateManager.doPolygonOffset(-1, -2);
-        for (int k = top; k >= 0; k--) {
-            float e = Math.min(1, 1 - (f - (k + 0.5F) / RevealMesh.KEYS) / band);
-            float a = 0.95F * e;
-            if (a < 0.11F) { // отсечка прозрачности — 0,1
-                break;
+        RevealMesh.begin(); // ключи кромки подряд из одного буфера: привязка и указатели — один раз
+        try {
+            for (int k = top; k >= 0; k--) {
+                float e = Math.min(1, 1 - (f - (k + 0.5F) / RevealMesh.KEYS) / band);
+                float a = 0.95F * e;
+                if (a < 0.11F) { // отсечка прозрачности — 0,1
+                    break;
+                }
+                if (m.any(k, k)) {
+                    GlStateManager.resetColor(); // отрисовка с цветом вершин сбивает запомненный цвет
+                    GlStateManager.color(r, gr, b, a);
+                    m.draw(set, k, k);
+                }
             }
-            if (m.any(k, k)) {
-                GlStateManager.resetColor(); // списки с цветом вершин сбивают запомненный цвет
-                GlStateManager.color(r, gr, b, a);
-                m.draw(set, k, k);
-            }
+        } finally {
+            RevealMesh.end();
         }
         GlStateManager.disablePolygonOffset();
         GlStateManager.depthMask(true);
@@ -4137,17 +4142,22 @@ final class CloneRenderer {
         GlStateManager.disableTexture2D();
         // печатаемый воксель поверх всего, что лежит с ним в одной плоскости (готовые слои, оболочки) — без мерцания
         GlStateManager.enablePolygonOffset();
-        for (int tier = 0; tier < units.length; tier++) {
-            GlStateManager.doPolygonOffset(-1, units[tier]);
-            for (int g = 0; g < LED_GROUPS; g++) {
-                float lv = 0.85F + 0.3F * (float) Math.sin((t * LED_SPEED + g / (float) LED_GROUPS) * Math.PI * 2);
-                for (int s = 0; s < LED_SHADES.length; s++) {
-                    float v = lv * LED_SHADES[s];
-                    GlStateManager.resetColor(); // списки с цветом вершин сбивают запомненный цвет
-                    GlStateManager.color(Math.min(1, c[0] * v), Math.min(1, c[1] * v), Math.min(1, c[2] * v), 1);
-                    m.draw(base + tier * LED_SETS + g * LED_SHADES.length + s, lo, hi);
+        RevealMesh.begin(); // наборы светодиодов подряд из одного буфера: привязка и указатели — один раз
+        try {
+            for (int tier = 0; tier < units.length; tier++) {
+                GlStateManager.doPolygonOffset(-1, units[tier]);
+                for (int g = 0; g < LED_GROUPS; g++) {
+                    float lv = 0.85F + 0.3F * (float) Math.sin((t * LED_SPEED + g / (float) LED_GROUPS) * Math.PI * 2);
+                    for (int s = 0; s < LED_SHADES.length; s++) {
+                        float v = lv * LED_SHADES[s];
+                        GlStateManager.resetColor(); // отрисовка с цветом вершин сбивает запомненный цвет
+                        GlStateManager.color(Math.min(1, c[0] * v), Math.min(1, c[1] * v), Math.min(1, c[2] * v), 1);
+                        m.draw(base + tier * LED_SETS + g * LED_SHADES.length + s, lo, hi);
+                    }
                 }
             }
+        } finally {
+            RevealMesh.end();
         }
         GlStateManager.disablePolygonOffset();
         GlStateManager.enableTexture2D();

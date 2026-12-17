@@ -3,71 +3,106 @@ package dlx.matterrebirth.client;
 import net.minecraft.client.renderer.BufferBuilder;
 import net.minecraft.client.renderer.GLAllocation;
 import net.minecraft.client.renderer.GlStateManager;
+import net.minecraft.client.renderer.OpenGlHelper;
 import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
 import net.minecraft.client.renderer.vertex.VertexFormat;
+import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Сетка проявления слоя клона (рост как в раскадровке, Антон 21.11): кусочки граней разложены по ключу 0..255 — доле
- * волны роста, на которой кусочек появляется (или укрывается мышцей). Каждый непустой ключ — свой список отображения,
- * проявившаяся часть слоя — готовые списки на диапазон ключей, без пересборки
- * геометрии в кадре. Наборов может быть несколько (одинаковые ключи): сам слой, его объём внутри, свечение кромки и т. п.
- * Собирается один раз при первом показе, освобождается при перезагрузке ресурсов (F3+T).
+ * волны роста, на которой кусочек появляется (или укрывается мышцей). Проявившаяся часть слоя — диапазон ключей, без
+ * пересборки геометрии в кадре. Наборов может быть несколько (одинаковые ключи): сам слой, его объём внутри, свечение
+ * кромки и т. п. Собирается один раз при первом показе, освобождается при перезагрузке ресурсов (F3+T).
  * <p>
- * Блоки (23.11, просадка с 11 машинами на мышцах): с Actinium каждый список — отдельный вызов отрисовки, а кусочков в
- * ключе единицы, поэтому диапазон рисуется блоками — те же кусочки ещё раз, по 16 и по 4 ключа в одном списке (у
- * светодиодов, которые рисуются полосой в 8 ключей, — только по 4). Готовая часть слоя — не больше ~20 вызовов вместо
- * до 256.
+ * Число вызовов (5н-Т, прогон 50: клон — 67 вызовов на машину при росте и 154 при распаде, столько же в проходе теней
+ * шейдерпака; вызов списка с Actinium ≈ 1,8 мкс):
+ * <ul>
+ * <li>Наборы с текстурой (FULL, POS_TEX) — списки отображения: каждый ключ и блоки по 4, 16 и 64 ключа (те же кусочки
+ * ещё раз). Диапазон рисуется самыми крупными блоками, какие в него ложатся: не больше ~12 вызовов (до правки блоки
+ * были по 4 и 16 — до 21). Из буфера видеокарты их рисовать нельзя, не изменив вида: Actinium при рисовании массивов с
+ * текстурой достраивает для шейдерпака касательную и середину текстуры, а у списков даёт им нейтральные значения
+ * (разбор его кода 17.12) — картинка с паком могла бы отличаться.</li>
+ * <li>Наборы без текстуры (POS: светодиоды печати, свечение кромки) — один буфер вершин на видеокарте на все такие
+ * наборы сетки, грани по возрастанию ключа: диапазон ключей — ОДИН вызов glDrawArrays со смещением, а подряд идущие
+ * наборы (десятки наборов светодиодов) — без смены буфера и указателей (begin / end). Этому пути Actinium ничего не
+ * достраивает; так же рисуется поле удержания (FieldGpu.draw, прогон 50).</li>
+ * </ul>
  */
 final class RevealMesh {
 
     static final int KEYS = 256;
     /** Формат набора: с текстурой, затенением и нормалью; только положение (свечение цветом); положение и текстура. */
     static final int FULL = 0, POS = 1, POS_TEX = 2;
-    /** Первый список набора; −1 — набор пуст. */
-    private final int[] base;
-    /** start[k] — номер (от base) первого списка с ключом не меньше k; start[KEYS] — число списков. */
+    /** Формат каждого набора. */
+    private final int[] formats;
+
+    // --- наборы с текстурой: списки отображения ---
+    /** Ключей в блоке по уровням, от крупного к мелкому; LEVEL_OFF — номер первого списка уровня среди блоков набора. */
+    private static final int[] BLOCK = {64, 16, 4};
+    private static final int[] LEVEL_OFF = {0, KEYS / 64, KEYS / 64 + KEYS / 16};
+    private static final int BLOCK_LISTS = KEYS / 64 + KEYS / 16 + KEYS / 4;
+    /** Первый список ключей набора; −1 — набор пуст или без текстуры. */
+    private final int[] keyBase;
+    /** start[k] — номер (от keyBase) первого списка с ключом не меньше k; start[KEYS] — число списков ключей. */
     private final int[] start = new int[KEYS + 1];
+    /** Первый список блоков набора (все уровни подряд); −1 — блоков нет. */
+    private final int[] blockBase;
+    /** Есть ли в наборе кусочки: в ключе; в блоке уровня. */
+    private final boolean[][] hasKey;
+    private final boolean[][][] hasBlock;
+
+    // --- наборы без текстуры: буфер вершин на видеокарте ---
+    /** Буфер вершин всех наборов POS (12 байт на вершину, 4 вершины на грань); 0 — таких наборов нет или не загружен. */
+    private int vbo;
+    /** Граней в буфере; base[s] — номер первой грани набора s; first[s][k] — номер (от base[s]) первой грани с ключом не меньше k. */
+    private int total;
+    private final int[] base;
+    private final int[][] first;
+    /** Сколько граней пишется в буфер за один шаг загрузки (между шагами проверяется время кадра). */
+    private static final int UNIT = 512;
+
     /** Число четырёхугольников в каждом наборе (для отчёта о гранях). */
     final int[] quads;
-    /** Ключей в блоке: крупный и мелкий. */
-    private static final int BIG = 16, SMALL = 4;
-    /** Первый список блоков набора (по BIG и по SMALL ключей); −1 — блоков нет. */
-    private final int[] big, small;
-    /** Есть ли в наборе кусочки: в ключе, в крупном блоке, в мелком блоке. */
-    private final boolean[][] hasKey, hasBig, hasSmall;
 
     /** Ключ доли волны d (0..1). */
     static int key(float d) {
         return d <= 0 ? 0 : d >= 1 ? KEYS - 1 : Math.min(KEYS - 1, (int) (d * KEYS));
     }
 
-    /** Кусочки (до окончания загрузки списков; потом null). */
+    /** Кусочки (до окончания загрузки; потом null). */
     private Builder src;
-    /** Загрузка списков по шагам (Антон 25.11: в кадре на старте стадии 11–47 мс уходило на списки OpenGL): набор, этап (ключи, крупные блоки, мелкие), номер. */
-    private int cs, cphase, ci;
+    /**
+     * Загрузка по шагам (Антон 25.11: в кадре на старте стадии 11–47 мс уходило на списки OpenGL): набор, этап (0 —
+     * ключи, 1…3 — блоки уровней), номер; после всех наборов с текстурой — буфер наборов POS (fill, ключ ck набора cs).
+     */
+    private int cs, cphase, ci, ck;
+    private boolean lists = true;
+    private ByteBuffer fill;
     /** Сколько шагов загрузки было (кадров) и самый долгий шаг, нс — для журнала. */
     int slices;
     long maxSlice;
 
     /**
-     * Списки выделяются сразу; staged — заполняются потом compileStep, понемногу за кадр, заранее,
-     * иначе всё сразу, как раньше.
+     * Списки выделяются сразу; staged — списки и буфер заполняются потом compileStep, понемногу за кадр, заранее,
+     * иначе всё сразу.
      */
     private RevealMesh(Builder b, boolean staged) {
         src = b;
         int sets = b.formats.length;
-        base = new int[sets];
+        formats = b.formats;
+        keyBase = new int[sets];
+        blockBase = new int[sets];
         quads = new int[sets];
-        big = new int[sets];
-        small = new int[sets];
+        base = new int[sets];
+        first = new int[sets][];
         hasKey = new boolean[sets][KEYS];
-        hasBig = new boolean[sets][KEYS / BIG];
-        hasSmall = new boolean[sets][KEYS / SMALL];
+        hasBlock = new boolean[sets][BLOCK.length][];
         int n = 0;
         for (int k = 0; k < KEYS; k++) {
             start[k] = n;
@@ -77,29 +112,42 @@ final class RevealMesh {
         }
         start[KEYS] = n;
         for (int s = 0; s < sets; s++) {
-            base[s] = n == 0 ? -1 : GLAllocation.generateDisplayLists(n);
-            big[s] = small[s] = -1;
-            if (n == 0) {
-                continue;
+            keyBase[s] = blockBase[s] = -1;
+            for (int l = 0; l < BLOCK.length; l++) {
+                hasBlock[s][l] = new boolean[KEYS / BLOCK[l]];
+            }
+            boolean pos = formats[s] == POS;
+            if (pos) {
+                first[s] = new int[KEYS + 1];
+                base[s] = total;
             }
             for (int k = 0; k < KEYS; k++) {
+                if (pos) {
+                    first[s][k] = quads[s];
+                }
                 List<float[]> list = b.lists[s][k];
                 if (b.used[k] && list != null && !list.isEmpty()) {
-                    hasKey[s][k] = hasBig[s][k / BIG] = hasSmall[s][k / SMALL] = true;
+                    hasKey[s][k] = true;
+                    for (int l = 0; l < BLOCK.length; l++) {
+                        hasBlock[s][l][k / BLOCK[l]] = true;
+                    }
                     quads[s] += list.size();
                 }
             }
-            if (b.formats[s] != POS) {
-                big[s] = GLAllocation.generateDisplayLists(KEYS / BIG);
+            if (pos) {
+                first[s][KEYS] = quads[s];
+                total += quads[s];
+            } else if (n > 0) {
+                keyBase[s] = GLAllocation.generateDisplayLists(n);
+                blockBase[s] = GLAllocation.generateDisplayLists(BLOCK_LISTS);
             }
-            small[s] = GLAllocation.generateDisplayLists(KEYS / SMALL);
         }
         if (!staged) {
             compileAll();
         }
     }
 
-    /** Загружены ли все списки. */
+    /** Загружено ли всё. */
     boolean compiled() {
         return src == null;
     }
@@ -111,7 +159,7 @@ final class RevealMesh {
         }
     }
 
-    /** Загружать списки, пока не пройдёт budgetNanos; true — всё загружено. */
+    /** Загружать, пока не пройдёт budgetNanos; true — всё загружено. */
     boolean compileStep(long budgetNanos) {
         if (src == null) {
             return true;
@@ -125,24 +173,28 @@ final class RevealMesh {
         return src == null;
     }
 
-    /** Один список: ключ набора, затем крупные блоки, затем мелкие; кончились наборы — кусочки больше не нужны. */
+    /**
+     * Один шаг. Наборы с текстурой: один список — ключ набора, затем блоки по уровням. Потом наборы POS: около UNIT
+     * граней в буфер в памяти (наборы по порядку, в наборе — по возрастанию ключа), последним шагом буфер уходит на
+     * видеокарту. Кончилось всё — кусочки больше не нужны.
+     */
     private void compileUnit() {
         Builder b = src;
-        int sets = base.length;
-        while (cs < sets) {
-            if (base[cs] < 0) {
+        int sets = formats.length;
+        while (lists && cs < sets) {
+            if (keyBase[cs] < 0) {
                 cs++;
+                cphase = ci = 0;
                 continue;
             }
-            int fmt = b.formats[cs];
-            VertexFormat vf = fmt == FULL ? DefaultVertexFormats.POSITION_TEX_COLOR_NORMAL
-                    : fmt == POS_TEX ? DefaultVertexFormats.POSITION_TEX : DefaultVertexFormats.POSITION;
+            int fmt = formats[cs];
+            VertexFormat vf = fmt == FULL ? DefaultVertexFormats.POSITION_TEX_COLOR_NORMAL : DefaultVertexFormats.POSITION_TEX;
             if (cphase == 0) {
                 while (ci < KEYS && !b.used[ci]) {
                     ci++;
                 }
                 if (ci < KEYS) {
-                    GlStateManager.glNewList(base[cs] + start[ci], GL11.GL_COMPILE);
+                    GlStateManager.glNewList(keyBase[cs] + start[ci], GL11.GL_COMPILE);
                     if (hasKey[cs][ci]) {
                         emitAll(b.lists[cs][ci], fmt, vf);
                     }
@@ -150,14 +202,13 @@ final class RevealMesh {
                     ci++;
                     return;
                 }
-                cphase = big[cs] >= 0 ? 1 : 2;
+                cphase = 1;
                 ci = 0;
             }
-            int size = cphase == 1 ? BIG : SMALL;
-            int first = cphase == 1 ? big[cs] : small[cs];
-            boolean[] has = cphase == 1 ? hasBig[cs] : hasSmall[cs];
+            int l = cphase - 1, size = BLOCK[l];
+            boolean[] has = hasBlock[cs][l];
             if (ci < has.length) {
-                GlStateManager.glNewList(first + ci, GL11.GL_COMPILE);
+                GlStateManager.glNewList(blockBase[cs] + LEVEL_OFF[l] + ci, GL11.GL_COMPILE);
                 if (has[ci]) {
                     Tessellator tess = Tessellator.getInstance();
                     BufferBuilder buf = tess.getBuffer();
@@ -176,14 +227,51 @@ final class RevealMesh {
                 ci++;
                 return;
             }
-            if (cphase == 1) {
-                cphase = 2;
-                ci = 0;
-                continue;
+            if (cphase < BLOCK.length) {
+                cphase++;
+            } else {
+                cs++;
+                cphase = 0;
             }
-            cs++;
-            cphase = 0;
             ci = 0;
+        }
+        if (lists) {
+            lists = false;
+            cs = ck = 0;
+        }
+        if (total > 0 && vbo == 0) {
+            if (fill == null) {
+                fill = BufferUtils.createByteBuffer(total * 48);
+            }
+            int done = 0;
+            while (cs < sets && done < UNIT) {
+                if (formats[cs] != POS || ck >= KEYS) {
+                    cs++;
+                    ck = 0;
+                    continue;
+                }
+                List<float[]> list = b.lists[cs][ck];
+                if (list != null) {
+                    for (float[] q : list) {
+                        for (int i = 0; i < 20; i += 5) {
+                            fill.putFloat(q[i]).putFloat(q[i + 1]).putFloat(q[i + 2]);
+                        }
+                    }
+                    done += list.size();
+                }
+                ck++;
+            }
+            if (cs < sets) {
+                return;
+            }
+            fill.flip();
+            int id = OpenGlHelper.glGenBuffers();
+            OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, id);
+            OpenGlHelper.glBufferData(OpenGlHelper.GL_ARRAY_BUFFER, fill, OpenGlHelper.GL_STATIC_DRAW);
+            OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
+            vbo = id;
+            fill = null;
+            return;
         }
         src = null;
     }
@@ -213,30 +301,85 @@ final class RevealMesh {
         }
     }
 
+    /** Буфер наборов POS, который сейчас привязан с включённым массивом вершин (0 — нет). */
+    private static int bound;
+    /** Идёт пачка вызовов (begin … end): привязка между вызовами не снимается. */
+    private static boolean batch;
+
     /**
-     * Нарисовать набор set для ключей lo..hi включительно: целые крупные блоки, затем целые мелкие, по краям — списки
-     * отдельных ключей; пустые не вызываются.
+     * Начало пачки: несколько draw наборов POS подряд БЕЗ другой отрисовки между ними (цикл светодиодов, свечение
+     * кромки) — буфер и указатель ставятся один раз. Между begin и end нельзя рисовать ничем другим (tess.draw ждёт
+     * выключенной привязки буфера). Обязательно парой с end в finally.
+     */
+    static void begin() {
+        batch = true;
+    }
+
+    static void end() {
+        batch = false;
+        unbind();
+    }
+
+    private static void unbind() {
+        if (bound == 0) {
+            return;
+        }
+        GlStateManager.glDisableClientState(GL11.GL_VERTEX_ARRAY);
+        OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
+        bound = 0;
+    }
+
+    /**
+     * Нарисовать набор set для ключей lo..hi включительно. Набор с текстурой — списками: самыми крупными блоками, какие
+     * ложатся в диапазон, по краям — списки отдельных ключей; пустые не вызываются. Набор POS — одним вызовом из буфера.
      */
     void draw(int set, int lo, int hi) {
         lo = Math.max(lo, 0);
         hi = Math.min(hi, KEYS - 1);
-        if (hi < lo || base[set] < 0) {
+        if (hi < lo) {
             return;
         }
+        if (formats[set] == POS) {
+            int a = first[set][lo], n = first[set][hi + 1] - a;
+            if (n <= 0 || vbo == 0) {
+                return;
+            }
+            if (bound != vbo) {
+                unbind();
+                // те же вызовы, что у неба Minecraft из буфера видеокарты: указатель со смещением в привязанном буфере.
+                // Цвет, нормаль и координаты карты освещения берутся текущие — как у списков отображения этих наборов
+                OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, vbo);
+                GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 12, 0);
+                GlStateManager.glEnableClientState(GL11.GL_VERTEX_ARRAY);
+                bound = vbo;
+            }
+            GlStateManager.glDrawArrays(GL11.GL_QUADS, (base[set] + a) * 4, n * 4);
+            RenderDebug.drewRange();
+            if (!batch) {
+                unbind();
+            }
+            return;
+        }
+        if (keyBase[set] < 0) {
+            return;
+        }
+        if (bound != 0) {
+            unbind(); // список посреди пачки POS: привязку снять, иначе запись массивов списка пойдёт не туда
+        }
+        boolean[] keys = hasKey[set];
         for (int k = lo; k <= hi; ) {
-            if (big[set] >= 0 && k % BIG == 0 && k + BIG - 1 <= hi) {
-                if (hasBig[set][k / BIG]) {
-                    RenderDebug.list(big[set] + k / BIG);
+            int l = 0;
+            while (l < BLOCK.length && (k % BLOCK[l] != 0 || k + BLOCK[l] - 1 > hi)) {
+                l++;
+            }
+            if (l < BLOCK.length) {
+                if (hasBlock[set][l][k / BLOCK[l]]) {
+                    RenderDebug.list(blockBase[set] + LEVEL_OFF[l] + k / BLOCK[l]);
                 }
-                k += BIG;
-            } else if (k % SMALL == 0 && k + SMALL - 1 <= hi) {
-                if (hasSmall[set][k / SMALL]) {
-                    RenderDebug.list(small[set] + k / SMALL);
-                }
-                k += SMALL;
+                k += BLOCK[l];
             } else {
-                if (hasKey[set][k]) {
-                    RenderDebug.list(base[set] + start[k]);
+                if (keys[k]) {
+                    RenderDebug.list(keyBase[set] + start[k]);
                 }
                 k++;
             }
@@ -251,20 +394,24 @@ final class RevealMesh {
     }
 
     void delete() {
-        for (int s = 0; s < base.length; s++) {
-            if (base[s] >= 0) {
-                GLAllocation.deleteDisplayLists(base[s], start[KEYS]);
-                base[s] = -1;
+        for (int s = 0; s < keyBase.length; s++) {
+            if (keyBase[s] >= 0) {
+                GLAllocation.deleteDisplayLists(keyBase[s], start[KEYS]);
+                keyBase[s] = -1;
             }
-            if (big[s] >= 0) {
-                GLAllocation.deleteDisplayLists(big[s], KEYS / BIG);
-                big[s] = -1;
-            }
-            if (small[s] >= 0) {
-                GLAllocation.deleteDisplayLists(small[s], KEYS / SMALL);
-                small[s] = -1;
+            if (blockBase[s] >= 0) {
+                GLAllocation.deleteDisplayLists(blockBase[s], BLOCK_LISTS);
+                blockBase[s] = -1;
             }
         }
+        if (vbo != 0) {
+            if (bound == vbo) {
+                unbind();
+            }
+            OpenGlHelper.glDeleteBuffers(vbo);
+            vbo = 0;
+        }
+        fill = null;
     }
 
     /** Сбор кусочков по ключам; компиляция — в потоке отрисовки. */
