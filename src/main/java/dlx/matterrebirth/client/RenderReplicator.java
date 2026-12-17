@@ -402,6 +402,11 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             cnt(tmShadow ? P_SH_CLONE : P_CLONE);
         }
         CloneDissolve.renderDust(te, partialTicks); // 5н-1: пыль отката и распада — после клона, до стекла
+        if (deploy >= 0) {
+            // идёт развёртывание: его швы и вспышки контактов кладутся сложением без записи глубины — частицы роста (если
+            // они вдруг есть) должны лечь до них, на прежнем месте, а не перед экранчиком
+            CloneDissolve.drawSeedsHere(te);
+        }
         long t1 = dbg ? System.nanoTime() : 0;
         long pc = tm ? System.nanoTime() : 0;
         if (tm) {

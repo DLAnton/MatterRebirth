@@ -1245,6 +1245,26 @@ public final class CloneDissolve {
      * этим (проекторы, детали развёртывания) непрозрачно и пишет глубину — итог кадра тот же. Время идёт в замер
      * следующего кадра (как у renderDustGlow).
      */
+    /**
+     * Те же частицы — сразу, на прежнем месте (после клона), со своим состоянием OpenGL: для кадров, где дальше идёт
+     * что-то без записи глубины (развёртывание). После этого drawSeedsLate в этом вызове отрисовщика ничего не рисует.
+     */
+    static void drawSeedsHere(TileReplicator te) {
+        if (seedLateTe != te || te == null) {
+            return;
+        }
+        float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
+        OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240, 240);
+        GlStateManager.disableTexture2D();
+        GlStateManager.disableLighting();
+        GlStateManager.disableCull();
+        drawSeedsLate(te);
+        GlStateManager.enableCull();
+        GlStateManager.enableLighting();
+        GlStateManager.enableTexture2D();
+        OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
+    }
+
     static void drawSeedsLate(TileReplicator te) {
         if (seedLateTe != te || te == null) {
             return;

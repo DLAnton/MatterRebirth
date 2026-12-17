@@ -998,8 +998,21 @@ final class HoldField {
             int edgeN = s.bands(m.at, m.sd, m.vcol, m.vglow, m.qcol, m.ep, m.ec, 0.12F + k.soft * 0.5F, k.stripe, k.time, k.band, t.passes);
             m.owner = null; // в общих массивах теперь числа сверки: повторять их кадром никому нельзя
             m.lensOk = false;
+            // общий отображённый буфер читается обратно с видеокарты (само отображение — только для записи)
             IntBuffer st = BATCH.stage;
-            int at = t.base * 4, diff = 0, body = 0;
+            int at0 = t.base * 4;
+            if (ring) {
+                int n = Math.max(1, t.body + t.edge) * 16;
+                ByteBuffer back = BufferUtils.createByteBuffer(n);
+                if (t.body + t.edge > 0) {
+                    OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, FieldRing.buffer());
+                    GL15.glGetBufferSubData(GL15.GL_ARRAY_BUFFER, (long) t.base * 16, back);
+                    OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
+                }
+                st = back.asIntBuffer();
+                at0 = 0;
+            }
+            int at = at0, diff = 0, body = 0;
             int[] quads = s.quads, qc = m.qcol;
             for (int q = 0; q < qc.length; q += 4) {
                 if ((qc[q] | qc[q + 1] | qc[q + 2] | qc[q + 3]) == 0) {
@@ -1015,29 +1028,12 @@ final class HoldField {
                             + (st.get(at + 2) != Float.floatToRawIntBits(m.at[v + 2]) ? 1 : 0) + (st.get(at + 3) != qc[q + j] ? 1 : 0);
                 }
             }
-            at = (t.base + t.body) * 4;
+            at = at0 + t.body * 4;
             for (int i = 0; i < edgeN && i < t.edge; i++, at += 4) {
                 diff += (st.get(at) != Float.floatToRawIntBits(m.ep[i * 3]) ? 1 : 0) + (st.get(at + 1) != Float.floatToRawIntBits(m.ep[i * 3 + 1]) ? 1 : 0)
                         + (st.get(at + 2) != Float.floatToRawIntBits(m.ep[i * 3 + 2]) ? 1 : 0) + (st.get(at + 3) != m.ec[i] ? 1 : 0);
             }
-            String card = "";
-            if (ring) {
-                // общий отображённый буфер: то, что видеокарта отдаёт из него обратно, против записанного потоками
-                int n = (t.body + t.edge) * 4, cd = 0;
-                if (n > 0) {
-                    ByteBuffer back = BufferUtils.createByteBuffer(n * 4);
-                    OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, FieldRing.buffer());
-                    GL15.glGetBufferSubData(GL15.GL_ARRAY_BUFFER, (long) t.base * 16, back);
-                    OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
-                    IntBuffer bi = back.asIntBuffer();
-                    for (int i = 0; i < n; i++) {
-                        if (bi.get(i) != st.get(t.base * 4 + i)) {
-                            cd++;
-                        }
-                    }
-                }
-                card = "; shared mapped buffer read back from the video card: " + cd + " numbers differ";
-            }
+            String card = ring ? " (read back from the shared mapped buffer on the video card)" : "";
             RenderDebug.must(te, String.format(java.util.Locale.ROOT, "holding field computed in a batch, check against the one-machine path: "
                             + "%d vertices of faces (one-machine path %d), %d of the edge strip (%d), seen %d (%d): %d numbers differ%s",
                     t.body, body, t.edge, edgeN, t.seen, seen, diff + (body != t.body ? 1 : 0) + (edgeN != t.edge ? 1 : 0) + (seen != t.seen ? 1 : 0), card));
