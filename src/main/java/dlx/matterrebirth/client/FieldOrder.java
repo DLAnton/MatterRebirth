@@ -217,9 +217,10 @@ public final class FieldOrder {
         boolean wasBlend = GL11.glIsEnabled(GL11.GL_BLEND), wasMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
         try {
             float partial = 0;
-            if (FieldGpu.on()) {
+            if (FieldGpu.on() || HoldField.batchReady()) {
                 // 5н-Т: планы полей всех машин кадра, затем видеокарта считает спокойные поля одной пачкой — программа
-                // шейдерпака снимается и возвращается один раз за кадр, а не на каждую машину
+                // шейдерпака снимается и возвращается один раз за кадр, а не на каждую машину; поля с кромкой — тоже
+                // одной пачкой, на потоках процессора (HoldField.batch)
                 for (int i = 0; i < n; i++) {
                     Job j = JOBS[i];
                     if (j.te == null || j.te.isInvalid() || j.te.getWorld() == null) {
@@ -236,7 +237,10 @@ public final class FieldOrder {
                     }
                 }
                 long tg = System.nanoTime();
-                FieldGpu.flush();
+                if (FieldGpu.on()) {
+                    FieldGpu.flush();
+                }
+                HoldField.batch(); // поля с кромкой всех машин кадра — одной раздачей потокам, до отрисовки
                 RenderReplicator.PART[RenderReplicator.P_FIELD] += System.nanoTime() - tg;
             }
             for (int phase = 0; phase < 2; phase++) {

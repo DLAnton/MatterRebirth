@@ -34,17 +34,25 @@ final class FieldPar {
         }
     }
 
-    /** Помощников: половина ядер без одного, не больше 7 (поток отрисовки — восьмой). */
-    static final int HELPERS = Math.max(0, Math.min(7, Runtime.getRuntime().availableProcessors() / 2 - 1));
+    /** Помощников заведено: половина логических ядер без одного, не больше 15. В работе из них — первые limit. */
+    static final int HELPERS = Math.max(0, Math.min(15, Runtime.getRuntime().availableProcessors() / 2 - 1));
+    /**
+     * Сколько помощников берут работу (поток отрисовки — ещё один): 7, как было до оптимизации 11. Остальные заведены и
+     * спят; /mrtest load на время замера пускает всех (HoldField.dbgAb) — по его числам решается, поднимать ли предел.
+     */
+    static final int LIMIT_DEFAULT = 7;
+    static volatile int limit = LIMIT_DEFAULT;
     /** Выключатель для замера «один поток / несколько» (/mrtest load). */
     static volatile boolean enabled = true;
     private static final long SPIN_NS = 300000;
 
     private static final class Helper extends Thread {
         volatile boolean parked;
+        final int id;
 
         Helper(int i) {
             super("Matter Rebirth field " + (i + 1));
+            id = i;
             setDaemon(true);
         }
 
@@ -70,7 +78,9 @@ final class FieldPar {
                     continue;
                 }
                 seen = w;
-                take(w, true);
+                if (id < limit) {
+                    take(w, true);
+                }
                 since = System.nanoTime();
             }
         }
@@ -111,7 +121,7 @@ final class FieldPar {
 
     /** Сколько потоков считает работу (с потоком отрисовки). */
     static int threads() {
-        return on() ? HELPERS + 1 : 1;
+        return on() ? Math.min(HELPERS, Math.max(1, limit)) + 1 : 1;
     }
 
     private static void take(Work w, boolean helper) {
@@ -159,8 +169,9 @@ final class FieldPar {
         }
         Work w = new Work(j, n);
         work = w;
+        int lim = limit;
         for (Helper h : helpers) {
-            if (h.parked) {
+            if (h.id < lim && h.parked) {
                 LockSupport.unpark(h);
             }
         }

@@ -1311,6 +1311,15 @@ public final class TestRun {
         }
         long t = System.nanoTime(), m = RenderReplicator.dbgNs + FieldOrder.dbgNs;
         lEndWall = t;
+        if (HoldField.dbgAb) { // время расчёта полей этого кадра — тому способу, которым кадр считался
+            long sh = HoldField.dbgShadeNs;
+            if (lAbLast >= 0 && sh >= lAbLast) {
+                int md = HoldField.dbgAbMode();
+                lAbNs[md] += sh - lAbLast;
+                lAbFrames[md]++;
+            }
+            lAbLast = sh;
+        }
         String stall = lStall;
         if (stall != null) {
             lStall = null;
@@ -1372,6 +1381,8 @@ public final class TestRun {
     private static void loadEnd() {
         lSampling = false;
         lWatchOn = false;
+        HoldField.dbgAb = false;
+        FieldPar.limit = FieldPar.LIMIT_DEFAULT;
         RenderDebug.testWindow = false;
         RenderReplicator.dbgTiming = false;
         FieldPar.enabled = true;
@@ -1395,7 +1406,32 @@ public final class TestRun {
     }
 
     /** Начало окна замера. Журнал отладки на время окна выключен: меряется то, что платит игрок, без строк журнала. */
+    private static final long[] lAbNs = new long[3];
+    private static final int[] lAbFrames = new int[3];
+    private static long lAbLast = -1;
+    private static int lBatchFrames0, lBatchTasks0, lBatchMiss0;
+    private static long lBatchNs0, lBatchCalcNs0;
+
+    /**
+     * Начало окна замера; ab — кадры окна по два считают поля тремя способами (по одной машине, пачкой на прежнем числе
+     * потоков, пачкой на всех помощниках), время расчёта полей копится по способам. Только в проходе без шейдеров: числа
+     * окон с шейдерпаком остаются чистыми, а цена расчёта на процессоре от пака не зависит.
+     */
+    private static void loadMark(boolean ab) {
+        loadMark();
+        HoldField.dbgAb = ab;
+        java.util.Arrays.fill(lAbNs, 0);
+        java.util.Arrays.fill(lAbFrames, 0);
+        lAbLast = -1;
+    }
+
     private static void loadMark() {
+        HoldField.dbgAb = false;
+        lBatchFrames0 = HoldField.dbgBatchFrames;
+        lBatchTasks0 = HoldField.dbgBatchTasks;
+        lBatchMiss0 = HoldField.dbgBatchMiss;
+        lBatchNs0 = HoldField.dbgBatchNs;
+        lBatchCalcNs0 = HoldField.dbgBatchCalcNs;
         lN = 0;
         lLastT = 0;
         lPasses0 = RenderReplicator.dbgFrames;
@@ -1448,6 +1484,9 @@ public final class TestRun {
         lSampling = false;
         RenderReplicator.dbgTiming = false;
         RenderDebug.testWindow = false;
+        boolean ab = HoldField.dbgAb;
+        HoldField.dbgAb = false;
+        FieldPar.limit = FieldPar.LIMIT_DEFAULT;
         MRConfig.DEBUG.debugLog = true;
         int n = lN;
         long modSum = 0, frameSum = 0;
@@ -1543,6 +1582,15 @@ public final class TestRun {
                 HoldField.ownStatus(), CloneDissolve.dbgSeedOwn - lSeedOwn0, CloneDissolve.dbgSeedRuns - lSeedRuns0, CloneDissolve.seedOwnStatus(),
                 (LaserProjectors.dbgSolidBuilt - lSolidBuilt0) / (double) fr, (LaserProjectors.dbgSolidKept - lSolidKept0) / (double) fr, LaserProjectors.fastStatus(),
                 LaserProjectors.beamStatus(), RenderReplicator.lightsStatus(), OwnQuads.status()));
+        int bt = HoldField.dbgBatchTasks - lBatchTasks0;
+        String by = !ab ? "" : String.format(Locale.ROOT, " | frames of this window took turns in three ways, field calculation in ms per screen frame: "
+                        + "one machine at a time %.3f (%d frames), batch on %d threads %.3f (%d frames), batch on %d threads %.3f (%d frames)",
+                lAbFrames[0] == 0 ? 0 : lAbNs[0] / 1e6 / lAbFrames[0], lAbFrames[0], Math.min(FieldPar.HELPERS, FieldPar.LIMIT_DEFAULT) + 1,
+                lAbFrames[1] == 0 ? 0 : lAbNs[1] / 1e6 / lAbFrames[1], lAbFrames[1], FieldPar.HELPERS + 1, lAbFrames[2] == 0 ? 0 : lAbNs[2] / 1e6 / lAbFrames[2], lAbFrames[2]);
+        RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load field batch %s (%s): machines with an edge computed in a batch %.1f per screen frame (%d batches), "
+                        + "the batch %.3f ms per screen frame, of it on the threads %.3f; machines that did not fit %d; %s%s",
+                what, mode, bt / (double) fr, HoldField.dbgBatchFrames - lBatchFrames0, (HoldField.dbgBatchNs - lBatchNs0) / 1e6 / fr,
+                (HoldField.dbgBatchCalcNs - lBatchCalcNs0) / 1e6 / fr, HoldField.dbgBatchMiss - lBatchMiss0, HoldField.batchStatus(), by));
         expect(n > 0, "load: no screen frames were measured in the window (" + what + ", " + mode + ")");
     }
 
@@ -1835,7 +1883,7 @@ public final class TestRun {
             s.add(new Step("load (" + mode + ") " + q + ": all machines grow, stages 0-5 from 40%, 5 s", () -> true, () -> {
                 quality(q);
                 loadGrow();
-                loadMark();
+                loadMark(!shots);
             }, 5000, () -> loadLine("growth, " + q, mode)));
             if (q != MRConfig.EffectsQuality.HIGH) {
                 continue;
@@ -1846,20 +1894,23 @@ public final class TestRun {
             }
             s.add(new Step("load (" + mode + ") HIGH: every second machine loses power, its field tears, 3 s", () -> true, () -> {
                 TestField.each(i -> i % 2 == 0 ? "poweroff" : null);
-                loadMark();
+                loadMark(!shots);
             }, 3000, () -> loadLine("half of the machines without power, HIGH", mode)));
             s.add(new Step("load (" + mode + ") HIGH: power back, the fields heal, 3 s", () -> true, () -> {
                 TestField.each(i -> i % 2 == 0 ? "poweron" : null);
-                loadMark();
+                loadMark(!shots);
             }, 3000, () -> loadLine("power back, HIGH", mode)));
             s.add(new Step("load (" + mode + ") HIGH: a third under the destructor, a third dead, a third ready, 4 s", () -> true, () -> {
                 TestField.each(i -> i % 3 == 0 ? "trash" : i % 3 == 1 ? "die" : "ready");
                 server("trash");
-                loadMark();
+                loadMark(!shots);
             }, 4000, () -> loadLine("destructor, decay and release, HIGH", mode)).mid(() -> TestField.each(i -> i % 3 == 1 ? "decayfast" : null)));
             if (shots) {
                 // заодно сверка своих буферов поля с массивами прежнего пути на четырёх машинах (строки «check against the vertex arrays»)
-                s.add(new Step("load (" + mode + "): overview shot, destructor", () -> true, () -> HoldField.dbgOwnCheck = 4, 600, none).shots("load_destructor" + tag, 0.5F));
+                s.add(new Step("load (" + mode + "): overview shot, destructor", () -> true, () -> {
+                    HoldField.dbgOwnCheck = 4;
+                    HoldField.dbgBatchCheck = 4; // и четыре машины пачки — против расчёта по одной машине
+                }, 600, none).shots("load_destructor" + tag, 0.5F));
             }
             s.add(new Step("load (" + mode + "): the bodies are gone, the patterns are back, 1 s",
                     () -> machine() != null && !machine().isDecaying() && TestField.decaying() == 0 || System.currentTimeMillis() - waitStart > 25000, () -> {

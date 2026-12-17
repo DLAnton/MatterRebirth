@@ -159,6 +159,11 @@ public final class FieldLens {
         return !failed && count < MAX;
     }
 
+    /** Сколько линз ещё поместится в этом кадре. */
+    static int roomLeft() {
+        return failed ? 0 : Math.max(0, MAX - count);
+    }
+
     /**
      * Поле машины в этом кадре преломляет. Вызывает HoldField.render в прозрачном проходе, когда матрицы стоят на
      * оболочке (mv — вид модели в этот момент). lens — по четыре числа на вершину: до кромки срыва/волны, до кромки

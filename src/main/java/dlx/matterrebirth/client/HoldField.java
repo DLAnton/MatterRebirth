@@ -195,6 +195,13 @@ final class HoldField {
         double pNow;
         int pGpu = -1;
         long pNs;
+        /**
+         * Расчёт пачкой (batch): камера в координатах оболочки на момент плана; bFrame — кадр, в котором пачка решила это
+         * поле (bKind: B_MADE — посчитано в свой буфер, B_REUSE — повтор прошлого кадра из буфера).
+         */
+        float bcx, bcy, bcz;
+        long bFrame = -1, bListed = -1;
+        int bKind;
         /** Свой буфер видеокарты с гранями и полосой кромки этой машины (поле считает процессор) или null. */
         Own own;
     }
@@ -697,6 +704,290 @@ final class HoldField {
             }
         }
         return n;
+    }
+
+    // --- поля с кромкой всех машин кадра одной пачкой (FieldBatch) ---
+
+    static final int B_MADE = 1, B_REUSE = 2;
+    private static final FieldBatch BATCH = new FieldBatch();
+    private static ByteBuffer stage;
+    private static Field[] bF = new Field[64];
+    private static TileReplicator[] bTe = new TileReplicator[64];
+    private static boolean[] bEdge = new boolean[64];
+    private static int bN;
+    private static long bListFrame = -1;
+    private static boolean batchBad;
+    /** Выключатель для замера (/mrtest load): false — каждая машина считается по очереди, как до оптимизации 11. */
+    static boolean batchEnabled = true;
+    /**
+     * /mrtest load, проход без шейдеров: кадры по два идут тремя способами — по одной машине, пачкой на прежнем числе
+     * потоков, пачкой на всех помощниках FieldPar; время расчёта полей копится по способам (dbgAbNs, dbgAbFrames).
+     */
+    static boolean dbgAb;
+    static final long[] dbgAbNs = new long[3];
+    static final int[] dbgAbFrames = new int[3];
+    private static long abFrame = -1;
+    private static int abMode = 1;
+    /** Замер: кадров с пачкой, машин в пачках, не поместившихся машин, время пачки и её расчёта на потоках. */
+    static int dbgBatchFrames, dbgBatchTasks, dbgBatchMiss;
+    static long dbgBatchNs, dbgBatchCalcNs;
+    /** /mrtest load: столько ближайших машин пачки сверить с расчётом по одной машине (строка в журнал на каждую). */
+    static int dbgBatchCheck;
+
+    /** Способ расчёта этого кадра: 0 — по одной машине, 1 — пачкой, 2 — пачкой на всех помощниках (только в замере dbgAb). */
+    private static int abMode() {
+        long fr = FieldOrder.frame();
+        if (fr != abFrame) {
+            abFrame = fr;
+            abMode = dbgAb ? (int) ((fr >> 1) % 3) : 1;
+            FieldPar.limit = abMode == 2 ? FieldPar.HELPERS : FieldPar.LIMIT_DEFAULT;
+        }
+        return abMode;
+    }
+
+    /** Способ расчёта кадра, который сейчас идёт (для счёта времени по способам в /mrtest load). */
+    static int dbgAbMode() {
+        return abMode();
+    }
+
+    static String batchStatus() {
+        return batchBad ? "batch is OFF after a failure, one machine at a time as before" : "batch ok";
+    }
+
+    private static boolean batchOn() {
+        return batchReady() && abMode() != 0;
+    }
+
+    /** Может ли расчёт пачкой работать вообще (FieldOrder: планы всех машин кадра нужны до отрисовки). */
+    static boolean batchReady() {
+        return batchEnabled && !batchBad && !ownBad && !arraysBad && FieldShell.warmDone && FieldPar.on();
+    }
+
+    /** Поле кадра, которое считает процессор, — в список пачки; камера в координатах оболочки стоит в CAM (view). */
+    private static void batchAdd(TileReplicator te, Field f, boolean edge) {
+        long fr = FieldOrder.frame();
+        if (bListFrame != fr) {
+            bListFrame = fr;
+            bN = 0;
+        }
+        if (f.bListed == fr) {
+            return; // поле в кадре планируют второй раз (мир рисуют ещё раз, чужая камера): второй раз считает draw
+        }
+        f.bListed = fr;
+        if (bN == bF.length) {
+            bF = java.util.Arrays.copyOf(bF, bN * 2);
+            bTe = java.util.Arrays.copyOf(bTe, bN * 2);
+            bEdge = java.util.Arrays.copyOf(bEdge, bN * 2);
+        }
+        f.bcx = CAM[0];
+        f.bcy = CAM[1];
+        f.bcz = CAM[2];
+        bF[bN] = f;
+        bTe[bN] = te;
+        bEdge[bN++] = edge;
+    }
+
+    /**
+     * Все поля с кромкой этого кадра — одной раздачей потокам: поток берёт машину целиком (FieldBatch) и пишет её вершины
+     * в общий запас, потом запас по машинам уходит в их буферы видеокарты. Зовёт FieldOrder после планов всех машин и
+     * перед их отрисовкой; draw находит готовый буфер (Field.bFrame) и только рисует.
+     *
+     * В пачку не идут: машины, которым в этом кадре достаётся линза (им нужны числа линзы этого кадра — прежний путь; их
+     * не больше FieldLens.MAX, счёт мест идёт в порядке отрисовки, как и раньше), поля без кромки, машины без своего
+     * буфера. Повтор кадра деструктора (через кадр) решается здесь тем же правилом, что в draw.
+     */
+    static void batch() {
+        long fr = FieldOrder.frame();
+        int n = bListFrame == fr ? bN : 0;
+        bN = 0;
+        if (n == 0 || !batchOn()) {
+            return;
+        }
+        long t0 = System.nanoTime();
+        boolean lensOn = FieldLens.wanted();
+        int rooms = lensOn ? FieldLens.roomLeft() : 0, nt = 0;
+        packRefresh();
+        FieldBatch b = BATCH;
+        for (int i = 0; i < n; i++) {
+            Field f = bF[i];
+            TileReplicator te = bTe[i];
+            bF[i] = null;
+            bTe[i] = null;
+            if (lensOn && (f.pWave || FieldLens.debugMode != 0) && rooms > 0) {
+                rooms--; // этой машине достанется линза: считает draw, с числами линзы
+                continue;
+            }
+            if (!bEdge[i] || f.pMesh == null) {
+                continue;
+            }
+            Own o = own(f);
+            if (o == null) {
+                continue;
+            }
+            boolean turn = (fr + (te.getPos().hashCode() & 0x7FFF) & 1) != 0;
+            if (f.destroy && turn && o.made == fr - 1) {
+                f.bFrame = fr;
+                f.bKind = B_REUSE;
+                continue;
+            }
+            FieldBatch.Task t = b.task(nt++);
+            t.shell = f.pMesh.shell;
+            t.k = f.look;
+            t.camX = f.bcx;
+            t.camY = f.bcy;
+            t.camZ = f.bcz;
+            t.wave = f.pWave;
+            t.passes = edgePasses(f.look);
+            t.of = f;
+            t.to = o;
+            t.tag = te;
+        }
+        if (nt == 0) {
+            return;
+        }
+        long tc = 0, tu = 0;
+        try {
+            // запас: по 64 тыс. вершин на машину (в замерах в среднем 44 тыс.); кому не хватило — считает draw, запас растёт
+            int want = nt * 64000;
+            if (stage == null || stage.capacity() < want * 16) {
+                stage = null;
+                b.stage = null;
+                stage = BufferUtils.createByteBuffer(want * 16);
+                b.stage = stage.asIntBuffer();
+                b.cap = want;
+            }
+            b.next.set(0);
+            tc = System.nanoTime();
+            FieldPar.run(b, nt, true);
+            tu = System.nanoTime();
+            dbgBatchCalcNs += tu - tc;
+            int miss = 0, noRoom = 0;
+            for (int i = 0; i < nt; i++) {
+                FieldBatch.Task t = b.tasks[i];
+                Field f = (Field) t.of;
+                Own o = (Own) t.to;
+                TileReplicator te = (TileReplicator) t.tag;
+                t.of = t.to = t.tag = null;
+                t.k = null;
+                if (t.error != null) {
+                    batchBad = true;
+                    RenderDebug.must(null, "holding field: computing the machines of a frame in a batch failed, one machine at a time as before from now on: " + t.error);
+                    t.error = null;
+                    continue;
+                }
+                if (!t.ok) { // не поместилась (в запас или полоса кромки в массивы потока): её в этом кадре считает draw
+                    miss++;
+                    if (t.noRoom) {
+                        noRoom++;
+                    }
+                    continue;
+                }
+                int total = t.body + t.edge;
+                if (total > 0) {
+                    stage.clear();
+                    stage.limit((t.base + total) * 16);
+                    stage.position(t.base * 16);
+                    OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, o.buf);
+                    OpenGlHelper.glBufferData(OpenGlHelper.GL_ARRAY_BUFFER, stage, GL15.GL_STREAM_DRAW);
+                }
+                o.body = t.body;
+                o.edge = t.edge;
+                o.passes = t.passes;
+                o.seen = t.seen;
+                o.made = fr;
+                f.bFrame = fr;
+                f.bKind = B_MADE;
+                dbgOwnVerts += total;
+                dbgOwnFrames++;
+                dbgEdgeFrames++;
+                dbgEdgeSum += t.edge;
+                dbgMoved += t.moved;
+                if (dbgBatchCheck > 0) {
+                    dbgBatchCheck--;
+                    batchCheck(te, f, t);
+                }
+            }
+            OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
+            stage.clear();
+            dbgBatchMiss += miss;
+            int more = Math.min(64 * 130000, Math.max(b.next.get(), nt * 64000) / 2 * 3);
+            if (noRoom > 0 && more > b.cap) { // запаса не хватило: со следующего кадра он больше
+                stage = null;
+                b.stage = null;
+                stage = BufferUtils.createByteBuffer(more * 16);
+                b.stage = stage.asIntBuffer();
+                b.cap = more;
+            }
+            dbgBatchFrames++;
+            dbgBatchTasks += nt;
+        } catch (Throwable e) {
+            // буфер видеокарты или потоки подвели: поля этого кадра досчитает draw по одной машине, пачки больше нет
+            batchBad = true;
+            try {
+                OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
+            } catch (Throwable ignored) {
+            }
+            RenderDebug.must(null, "holding field: the batch of a frame failed, one machine at a time as before from now on: " + e);
+        }
+        long t1 = System.nanoTime();
+        dbgOwnNs += tu == 0 ? 0 : t1 - tu;
+        dbgBatchNs += t1 - t0;
+        dbgShadeNs += t1 - t0;
+        dbgSumNs += t1 - t0;
+    }
+
+    /**
+     * Сверка машины пачки с расчётом по одной машине (только /mrtest load): то же поле считается прежним порядком в общие
+     * массивы оболочки (цвета вершин, сдвиг модели, полоса кромки одним потоком) и сравнивается с её отрезком запаса —
+     * видимые грани, за ними полоса, число в число.
+     */
+    private static void batchCheck(TileReplicator te, Field f, FieldBatch.Task t) {
+        try {
+            Mesh m = f.pMesh;
+            FieldShell s = m.shell;
+            FieldShell.Look k = f.look;
+            float[] kLens = k.lens;
+            k.lens = null;
+            int seen;
+            try {
+                seen = s.shade(k, t.camX, t.camY, t.camZ, m.vcol, m.sd, m.vglow, 0, s.nv);
+            } finally {
+                k.lens = kLens;
+            }
+            if (f.pWave || m.moved) {
+                m.moveNoted(m.moveRange(f.pWave, 0, s.nv));
+            }
+            int edgeN = s.bands(m.at, m.sd, m.vcol, m.vglow, m.qcol, m.ep, m.ec, 0.12F + k.soft * 0.5F, k.stripe, k.time, k.band, t.passes);
+            m.owner = null; // в общих массивах теперь числа сверки: повторять их кадром никому нельзя
+            m.lensOk = false;
+            IntBuffer st = BATCH.stage;
+            int at = t.base * 4, diff = 0, body = 0;
+            int[] quads = s.quads, qc = m.qcol;
+            for (int q = 0; q < qc.length; q += 4) {
+                if ((qc[q] | qc[q + 1] | qc[q + 2] | qc[q + 3]) == 0) {
+                    continue;
+                }
+                for (int j = 0; j < 4; j++, at += 4, body++) {
+                    if (body >= t.body) {
+                        diff += 4;
+                        continue;
+                    }
+                    int v = quads[q + j] * 3;
+                    diff += (st.get(at) != Float.floatToRawIntBits(m.at[v]) ? 1 : 0) + (st.get(at + 1) != Float.floatToRawIntBits(m.at[v + 1]) ? 1 : 0)
+                            + (st.get(at + 2) != Float.floatToRawIntBits(m.at[v + 2]) ? 1 : 0) + (st.get(at + 3) != qc[q + j] ? 1 : 0);
+                }
+            }
+            at = (t.base + t.body) * 4;
+            for (int i = 0; i < edgeN && i < t.edge; i++, at += 4) {
+                diff += (st.get(at) != Float.floatToRawIntBits(m.ep[i * 3]) ? 1 : 0) + (st.get(at + 1) != Float.floatToRawIntBits(m.ep[i * 3 + 1]) ? 1 : 0)
+                        + (st.get(at + 2) != Float.floatToRawIntBits(m.ep[i * 3 + 2]) ? 1 : 0) + (st.get(at + 3) != m.ec[i] ? 1 : 0);
+            }
+            RenderDebug.must(te, String.format(java.util.Locale.ROOT, "holding field computed in a batch, check against the one-machine path: "
+                            + "%d vertices of faces (one-machine path %d), %d of the edge strip (%d), seen %d (%d): %d numbers differ",
+                    t.body, body, t.edge, edgeN, t.seen, seen, diff + (body != t.body ? 1 : 0) + (edgeN != t.edge ? 1 : 0) + (seen != t.seen ? 1 : 0)));
+        } catch (Throwable e) {
+            RenderDebug.must(te, "holding field computed in a batch: check failed: " + e);
+        }
     }
 
     // --- свой буфер видеокарты на машину ---
@@ -1362,6 +1653,16 @@ final class HoldField {
         f.pWave = wave;
         f.pNow = now;
         f.pDraw = true;
+        f.bFrame = -1;
+        if (!gpu && batchOn()) {
+            // поле считает процессор: камера — сейчас, расчёт — пачкой со всеми такими машинами кадра (batch)
+            GlStateManager.pushMatrix();
+            GlStateManager.translate(CloneRenderer.CENTER_X, feet, CloneRenderer.CENTER_Z);
+            GlStateManager.rotate(180, 0, 1, 0);
+            view();
+            GlStateManager.popMatrix();
+            batchAdd(te, f, edge);
+        }
         if (gpu) {
             GlStateManager.pushMatrix();
             GlStateManager.translate(CloneRenderer.CENTER_X, feet, CloneRenderer.CENTER_Z);
@@ -1371,6 +1672,9 @@ final class HoldField {
             int hp = hitN > 0 ? FieldShell.hitParams(f.hits, hitN, k.time, HIT_RP) : 0;
             f.pGpu = FieldGpu.add(s, CAM[0], CAM[1], CAM[2], k, HIT_RP, hp, wave);
             if (f.pGpu < 0) { // видеокарта не взяла (отказ, нет места): этот кадр и дальше считает процессор
+                if (batchOn()) {
+                    batchAdd(te, f, false); // без кромки в пачку не идёт, но место линзы в порядке машин занимает
+                }
                 if (hitN > 0) {
                     ripCpu(f, s, k.time);
                     k.rip = f.rip;
@@ -1465,8 +1769,12 @@ final class HoldField {
             o = own(f);
             // деструктор: цвета и полосы пересчитываются через кадр (полосы бегут 2,2 в секунду — на глаз то же, цена вдвое меньше)
             f.alt = !f.alt;
+            // пачка (batch) уже посчитала это поле в его буфер или решила повторить прошлый кадр
+            int bk = o != null && f.bFrame == fr && (f.bKind == B_MADE ? o.made == fr : o.made == fr - 1) ? f.bKind : 0;
             boolean reuse;
-            if (o != null) {
+            if (bk != 0) {
+                reuse = bk == B_REUSE;
+            } else if (o != null) {
                 // свой буфер хранит кадр машины, поэтому повтор работает при любом числе машин (с общими массивами оболочки
                 // он срывался, как только машин становилось две). Половина машин пересчитывается в чётные кадры, половина —
                 // в нечётные: цена кадров ровная. Машине, которой в этом кадре достаётся линза, нужны числа линзы этого
@@ -1478,7 +1786,7 @@ final class HoldField {
             } else {
                 reuse = f.destroy && f.alt && m.owner == f && (!lens || m.lensOk);
             }
-            if (!reuse) {
+            if (!reuse && bk == 0) {
                 m.owner = f;
                 if (lens) { // преломление: shade заодно отдаёт расстояния до кромок и рябь по вершинам
                     if (m.lens == null) {
@@ -1494,6 +1802,8 @@ final class HoldField {
                 if (o != null) {
                     dbgOwnReuse++;
                 }
+            } else if (bk == B_MADE) {
+                seen = o.seen;
             } else {
                 // цвета вершин и сдвиг модели — участками на нескольких ядрах (FieldPar); сдвиг — до полосы кромки: она
                 // режется по сдвинутой модели
@@ -1581,7 +1891,7 @@ final class HoldField {
             }
             shadeNs = System.nanoTime() - ts;
             if (lens) {
-                if (m.owner == f && m.lensOk) { // иначе это повтор кадра без места для линзы: запись не нужна
+                if (bk == 0 && m.owner == f && m.lensOk) { // иначе это повтор кадра без места для линзы или расчёт пачкой: запись не нужна
                     FieldLens.queue(s, m.lens, VIEW_M, k, now);
                 }
                 f.lensFrame = FieldOrder.frame();

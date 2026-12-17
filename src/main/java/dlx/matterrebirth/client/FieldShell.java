@@ -719,7 +719,21 @@ final class FieldShell {
 
     /** Волновое число и скорость фазы бегущих полос деструктора (раскадровка: sin(d2·16 − time·14), time в секундах). */
     private static final float STRIPE_K = 16, STRIPE_W = 14, STRIPE_FAR = 2.2F;
-    private final float[] lv = new float[40];
+    /**
+     * Уровни разреза и фаза полос одного расчёта полосы кромки (cutBegin) и запас на одну грань. У оболочки свой (cut0) —
+     * им считает поток отрисовки и участки одной машины (bandsBegin, bandsRange); расчёт машин пачкой (FieldBatch) даёт
+     * каждому потоку свой, чтобы потоки считали разные машины на одной оболочке.
+     */
+    static final class Cut {
+        final float[] lv = new float[40];
+        int nl;
+        float ph, far;
+        /** Свечение и доля слоя на уровнях разреза: ячейка 0 — сама кромка (d = 0), l + 1 — уровень lv[l]. */
+        final float[] lvD = new float[41], lvG = new float[41], lvBk = new float[41];
+        final float[] pa = new float[BAND_SCRATCH], pb = new float[BAND_SCRATCH], pc = new float[BAND_SCRATCH];
+    }
+
+    private final Cut cut0 = new Cut();
 
     /**
      * То же с бегущими полосами деструктора (stripe > 0): полосы уже грани оболочки, поэтому грани перед фронтом
@@ -733,12 +747,12 @@ final class FieldShell {
     }
 
     /** Уровни разреза и фаза полос этого кадра — общие для всех участков bandsRange (считает поток отрисовки до них). */
-    private int bNl;
-    private float bPh, bFar;
-    /** Свечение и доля слоя на уровнях разреза этого кадра: ячейка 0 — сама кромка (d = 0), l + 1 — уровень lv[l]. */
-    private final float[] lvD = new float[41], lvG = new float[41], lvBk = new float[41];
-
     void bandsBegin(float w, float stripe, float time, float band, int passes) {
+        cutBegin(cut0, w, stripe, time, band, passes);
+    }
+
+    static void cutBegin(Cut c, float w, float stripe, float time, float band, int passes) {
+        float[] lv = c.lv, lvD = c.lvD, lvG = c.lvG, lvBk = c.lvBk;
         float sw = (float) Math.sqrt(w), ph = 0;
         int nl = 0;
         if (stripe > 0) {
@@ -759,15 +773,15 @@ final class FieldShell {
                 lv[nl++] = l * sw;
             }
         }
-        bNl = nl;
-        bPh = ph;
+        c.nl = nl;
+        c.ph = ph;
         // граница полосы постоянна: раньше она ехала с фазой полос (2,10–2,20), и грани у края переключались туда-обратно
-        bFar = stripe > 0 ? STRIPE_FAR : lv[nl - 1];
+        float far = c.far = stripe > 0 ? STRIPE_FAR : lv[nl - 1];
         for (int i = 0; i <= nl; i++) {
             float d = i == 0 ? 0 : lv[i - 1];
             lvD[i] = d;
             lvG[i] = glowAt(d, w, stripe, ph, band);
-            lvBk[i] = layerAt(d, passes, bFar);
+            lvBk[i] = layerAt(d, passes, far);
         }
     }
 
@@ -782,8 +796,15 @@ final class FieldShell {
      */
     int bandsRange(float[] at3, float[] sd, int[] vcol, int[] vglow, int[] qcol, float[] ePos, int[] eCol, float w, float stripe, float band, int passes,
             int q0, int q1, int from, int to, float[] pa, float[] pb, float[] pc) {
-        int nl = bNl;
-        float ph = bPh, far = bFar;
+        return bandsCut(at3, sd, vcol, vglow, qcol, ePos, eCol, w, stripe, band, passes, q0, q1, from, to, pa, pb, pc, cut0);
+    }
+
+    /** То же по уровням lc (cutBegin): расчёт машин пачкой — у каждого потока свои уровни и свой запас. */
+    int bandsCut(float[] at3, float[] sd, int[] vcol, int[] vglow, int[] qcol, float[] ePos, int[] eCol, float w, float stripe, float band, int passes,
+            int q0, int q1, int from, int to, float[] pa, float[] pb, float[] pc, Cut lc) {
+        float[] lv = lc.lv, lvD = lc.lvD, lvG = lc.lvG, lvBk = lc.lvBk;
+        int nl = lc.nl;
+        float ph = lc.ph, far = lc.far;
         boolean full = false;
         int at = from, cap = to - 4 * 6 * (nl + 1);
         for (int q = q0 * 4, qe = q1 * 4; q < qe; q += 4) {
@@ -937,6 +958,8 @@ final class FieldShell {
             int[] out = new int[nv], glow = new int[nv], qcol = new int[nq * 4], eCol = new int[cap];
             float[] ePos = new float[cap * 3], pa = new float[BAND_SCRATCH], pb = new float[BAND_SCRATCH], pc = new float[BAND_SCRATCH];
             java.nio.IntBuffer pack = java.nio.ByteBuffer.allocateDirect((nq * 4 + cap) * 16).order(java.nio.ByteOrder.nativeOrder()).asIntBuffer();
+            FieldBatch.Task wt = new FieldBatch.Task();
+            java.util.concurrent.atomic.AtomicInteger wnext = new java.util.concurrent.atomic.AtomicInteger();
             while ((calls < 3000 || System.nanoTime() - t0 < 3000000000L) && System.nanoTime() - t0 < 20000000000L) {
                 Look k = new Look();
                 k.r = r.nextFloat();
@@ -1023,6 +1046,17 @@ final class FieldShell {
                         throw new IllegalStateException("visible faces: counted and written differ");
                     }
                     packEdge(ePos, eCol, 0, ne < 0 ? -1 - ne : ne, pack, body);
+                    if (calls % 3 == 0) { // та же машина целиком одним вызовом (расчёт пачкой, FieldBatch): прогреть и его
+                        wt.shell = s;
+                        wt.k = k;
+                        wt.camX = cx;
+                        wt.camY = cy;
+                        wt.camZ = cz;
+                        wt.wave = calls % 12 != 0;
+                        wt.passes = 1 + calls % 3;
+                        wnext.set(0);
+                        FieldBatch.compute(wt, pack, wnext, nq * 4 + cap);
+                    }
                 } else {
                     s.shade(k, cx, cy, cz, out, null, null, i0, nv);
                     s.shade(k, cx, cy, cz, out, null, null, 0, i0);
