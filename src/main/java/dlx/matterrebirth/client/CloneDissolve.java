@@ -239,16 +239,22 @@ public final class CloneDissolve {
         }
         MESHES.clear();
         SLUMP.clear();
-        if (flowFu != null) {
-            try {
-                flowFu.get(); // читает вещество слоёв дерева печати: дождаться до его сброса
-            } catch (Exception ignored) {
-                // прежнее поколение
+        for (int i = -1; i < FLOW_FU.length; i++) {
+            java.util.concurrent.Future<Flow> fu = i < 0 ? flowFu : FLOW_FU[i];
+            if (fu != null) {
+                try {
+                    fu.get(); // читает вещество слоёв дерева печати: дождаться до его сброса
+                } catch (Exception ignored) {
+                    // прежнее поколение
+                }
             }
-            flowFu = null;
         }
+        flowFu = null;
         flowCur = null;
         flowBad = -1;
+        Arrays.fill(FLOWS, null);
+        Arrays.fill(FLOW_FU, null);
+        Arrays.fill(FLOW_BAD, false);
     }
 
     /** Наборы сетки: кожа (с текстурой скина), свечение фронта (сложением), объём погибшего по сторонам (цветом). */
@@ -1732,20 +1738,25 @@ public final class CloneDissolve {
         if (qn == 0) {
             return;
         }
+        put(buf, qn == QV.length ? QV : Arrays.copyOf(QV, qn));
+        qn = 0;
+    }
+
+    /** Готовые вершины (место 3 числа и цвет одним числом, массив ровно по длине данных) — в буфер отрисовки. */
+    private static void put(BufferBuilder buf, int[] v) {
         if (buf.getVertexFormat().getIntegerSize() == 4) {
-            buf.addVertexData(qn == QV.length ? QV : Arrays.copyOf(QV, qn));
+            buf.addVertexData(v);
         } else { // формат вершины расширен (шейдеры): пачкой нельзя — по вершине, как раньше
             if (!qSlow) {
                 qSlow = true;
                 RenderDebug.always(null, "dissolve particles: vertex format is " + buf.getVertexFormat().getIntegerSize() + " ints per vertex, writing vertex by vertex");
             }
-            for (int i = 0; i < qn; i += 4) {
-                int c = QV[i + 3];
-                buf.pos(Float.intBitsToFloat(QV[i]), Float.intBitsToFloat(QV[i + 1]), Float.intBitsToFloat(QV[i + 2]))
+            for (int i = 0; i < v.length; i += 4) {
+                int c = v[i + 3];
+                buf.pos(Float.intBitsToFloat(v[i]), Float.intBitsToFloat(v[i + 1]), Float.intBitsToFloat(v[i + 2]))
                         .color(LE ? c & 255 : c >>> 24, LE ? c >> 8 & 255 : c >> 16 & 255, LE ? c >> 16 & 255 : c >> 8 & 255, LE ? c >>> 24 : c & 255).endVertex();
             }
         }
-        qn = 0;
     }
 
     /**
@@ -1826,8 +1837,72 @@ public final class CloneDissolve {
     /** Для /mrtest: сколько полей путей посчитано. */
     static int dbgFlows;
 
+    /**
+     * Поля путей по стадиям (17.12, прогон 51: «dust flows built 2771»). Раньше хранилось одно поле — последней спрошенной
+     * стадии: у машин на разных стадиях каждая вытесняла поле соседки, поля пересчитывались в фоне по 18 раз в секунду, а
+     * частицы роста вылетали только у тех машин, чья стадия сейчас в запасе. Теперь поле своё у каждой стадии; поле, которое
+     * не спрашивали FLOW_KEEP_NS, отпускается (7 МБ на стадию).
+     */
+    private static final Flow[] FLOWS = new Flow[6];
+    @SuppressWarnings("unchecked")
+    private static final java.util.concurrent.Future<Flow>[] FLOW_FU = new java.util.concurrent.Future[6];
+    private static final boolean[] FLOW_BAD = new boolean[6];
+    private static final long[] FLOW_T = new long[6];
+    private static final long FLOW_KEEP_NS = 60_000_000_000L;
+    /** Только /mrtest load, окно сравнения: одно поле путей на все стадии, как было до 17.12. */
+    static boolean flowSingle;
+
     /** Поле путей стадии st: готовое или null — считается в фоне (поток сеток), пыль появится, когда будет готово. */
     private static Flow flow(int st) {
+        if (flowSingle || st < 0 || st >= FLOWS.length) {
+            return flowOne(st);
+        }
+        long now = System.nanoTime();
+        FLOW_T[st] = now;
+        for (int i = 0; i < FLOWS.length; i++) {
+            if (i != st && FLOWS[i] != null && now - FLOW_T[i] > FLOW_KEEP_NS) {
+                FLOWS[i] = null; // стадию давно никто не растит и не откатывает
+            }
+        }
+        if (FLOWS[st] != null) {
+            return FLOWS[st];
+        }
+        java.util.concurrent.Future<Flow> fu = FLOW_FU[st];
+        if (fu != null) {
+            if (!fu.isDone()) {
+                return null;
+            }
+            FLOW_FU[st] = null;
+            Flow r = null;
+            try {
+                r = fu.get();
+            } catch (Exception e) {
+                FLOW_BAD[st] = true;
+                dlx.matterrebirth.MatterRebirth.LOG.warn("rollback dust flow of stage {} failed: {}", st, e.toString());
+            }
+            if (r != null) {
+                FLOWS[st] = r;
+                dbgFlows++;
+                RenderDebug.always(null, String.format("built rollback dust flow of stage %d: %d layer cells (%d with no way out, %d of them "
+                        + "near tissue with a way), %d cells of lower stages, background cpu %.1f ms", r.st, r.cells, r.noPath, r.via.size(),
+                        r.lower, r.cpuNs / 1e6));
+                return r;
+            }
+        }
+        if (FLOW_BAD[st]) {
+            return null;
+        }
+        Object[] in = CloneRenderer.dustInput(st);
+        if (in == null) {
+            return null;
+        }
+        int g = gen;
+        FLOW_FU[st] = CloneRenderer.PRE.submit(() -> g != gen ? null : computeFlow(st, in));
+        return null;
+    }
+
+    /** Прежний путь: одно поле на все стадии (окно сравнения теста). */
+    private static Flow flowOne(int st) {
         if (flowCur != null && flowCur.st == st) {
             return flowCur;
         }
@@ -2299,6 +2374,8 @@ public final class CloneDissolve {
         /** Кожа: место вокселя на поверхности (последний отрезок пути — от центра последней клетки к нему), длина отрезка в клетках. */
         float[] end;
         float endLen;
+        /** Косинусы и синусы направлений трёх крошек (угол от r), считаются при первом показе крошек. */
+        float[] kid;
     }
 
     private static final float WAIT = 0.3F;
@@ -2869,9 +2946,61 @@ public final class CloneDissolve {
         return n;
     }
 
+    /** Участок частиц роста (до SEED_CHUNK штук) — своему потоку FieldPar: свой запас граней, свои счётчики и удары по полю. */
+    private static final class SeedChunk {
+        final int[] q = new int[SEED_CHUNK * 64]; // до 4 граней на частицу, 16 чисел на грань
+        final float[] hit = new float[FIELD_HITS * 3];
+        int n, inside, quads, hitN;
+    }
+
+    private static final int SEED_CHUNK = 32;
+    private static final SeedChunk[] SEED_CHUNKS = new SeedChunk[(MAX_SEEDS + SEED_CHUNK - 1) / SEED_CHUNK];
+    /** С какого числа частиц машины участки раздаются потокам (меньше — передача работы дороже самой работы). */
+    private static final int SEED_PAR_MIN = 128;
+    /** /mrtest load: кадров частиц всего и из них на нескольких потоках. */
+    static int dbgSeedRuns, dbgSeedPar;
+    private static int seedWarm;
+    private static long seedWarmNs;
+
+    /**
+     * Можно ли раздавать участки потокам. Первые 40 тысяч частиц-кадров с запуска игры (секунда-две первого роста) и ещё
+     * 2 с считает один поток: тот же код на нескольких потоках, пока виртуальная машина его не собрала, в 3–5 раз
+     * медленнее одного (прогон 47, поле удержания).
+     */
+    private static boolean seedsPar(int n) {
+        if (seedWarmNs == 0) {
+            seedWarm += n;
+            if (seedWarm >= 40_000) {
+                seedWarmNs = System.nanoTime();
+            }
+            return false;
+        }
+        return n >= SEED_PAR_MIN && System.nanoTime() - seedWarmNs > 2_000_000_000L;
+    }
+
+    private static final class SeedJob implements FieldPar.Job {
+        State s;
+        int count, alpha;
+        float dt, feet, t;
+        boolean rippleOn;
+
+        @Override
+        public void run(int c, int n) {
+            // частицы идут от последней к первой, как на одном потоке: участок 0 — конец списка
+            int hi = count - 1 - c * SEED_CHUNK;
+            seedsRange(s, Math.max(0, hi - SEED_CHUNK + 1), hi, SEED_CHUNKS[c], dt, feet, t, rippleOn, alpha);
+        }
+    }
+
+    private static final SeedJob SEED_JOB = new SeedJob();
+
+    /**
+     * Шаг и отрисовка частиц роста. 17.12 (5н-Т): счёт частиц — участками на потоках FieldPar; поток вершин, счётчики и
+     * удары по полю — те же и в том же порядке, что на одном потоке (сверено вне игры, fieldtest/seeds).
+     */
     private static void drawSeeds(State s, BufferBuilder buf, float dt, float feet, long now, float[] cam) {
         float t = (now % 100_000_000_000L) / 1e9F;
-        boolean rippleOn = MRConfig.PERFORMANCE.hologram && MRConfig.PERFORMANCE.fieldVolume && MRConfig.PERFORMANCE.fieldRipple;
+        // частицы, чей воксель напечатан или которые вошли в ткань, — долой (это меняет список: одним потоком, заранее)
         for (int i = s.seeds.size() - 1; i >= 0; i--) {
             Seed sd = s.seeds.get(i);
             if (s.grKey >= sd.key) { // воксель напечатан
@@ -2888,22 +3017,81 @@ public final class CloneDissolve {
             if (sd.sink && u >= 1) { // вошла в ткань
                 s.grArrived++;
                 s.seeds.remove(i);
-                continue;
             }
+        }
+        int count = s.seeds.size(), chunks = (count + SEED_CHUNK - 1) / SEED_CHUNK;
+        if (chunks == 0) {
+            return;
+        }
+        for (int c = 0; c < chunks; c++) {
+            if (SEED_CHUNKS[c] == null) {
+                SEED_CHUNKS[c] = new SeedChunk();
+            }
+        }
+        SeedJob j = SEED_JOB;
+        j.s = s;
+        j.count = count;
+        j.alpha = qAlpha;
+        j.dt = dt;
+        j.feet = feet;
+        j.t = t;
+        j.rippleOn = MRConfig.PERFORMANCE.hologram && MRConfig.PERFORMANCE.fieldVolume && MRConfig.PERFORMANCE.fieldRipple;
+        boolean par = seedsPar(count);
+        dbgSeedRuns++;
+        if (par && FieldPar.on()) {
+            dbgSeedPar++;
+        }
+        try {
+            FieldPar.run(j, chunks, par);
+        } finally {
+            j.s = null;
+        }
+        int total = 0;
+        for (int c = 0; c < chunks; c++) {
+            SeedChunk ch = SEED_CHUNKS[c];
+            s.grInside += ch.inside;
+            dbgQuads += ch.quads;
+            for (int h = 0; h < ch.hitN && s.fhN < FIELD_HITS; h++) {
+                System.arraycopy(ch.hit, h * 3, s.fh, s.fhN * 3, 3);
+                s.fhN++;
+            }
+            total += ch.n;
+        }
+        if (total == 0) {
+            return;
+        }
+        qFlush(buf); // запас общих граней пуст (частицы рисуются первыми), но порядок с ним — как раньше
+        int[] all = new int[total];
+        for (int c = 0, at = 0; c < chunks; c++) {
+            System.arraycopy(SEED_CHUNKS[c].q, 0, all, at, SEED_CHUNKS[c].n);
+            at += SEED_CHUNKS[c].n;
+        }
+        put(buf, all);
+    }
+
+    /** Частицы i1…i0 (по убыванию) — в запас участка out. Список частиц здесь не меняется; каждая частица — в одном участке. */
+    private static void seedsRange(State s, int i0, int i1, SeedChunk out, float dt, float feet, float t, boolean rippleOn, int alpha) {
+        int[] q = out.q;
+        int n = 0, quads = 0, inside = 0, hitN = 0;
+        float[] cam = s.cam, camR = s.camR, camU = s.camU;
+        int front = s.grKey;
+        for (int i = i1; i >= i0; i--) {
+            Seed sd = s.seeds.get(i);
+            float u = sd.u;
             sd.age += dt;
-            place(sd, u, s.grKey);
+            place(sd, u, front);
             if (rippleOn) { // частица входит в поле удержания — по полю идёт кольцо ряби
-                byte in = HoldField.dist(sd.px * S, sd.py * S, sd.pz * S) < 0 ? (byte) 2 : 1;
-                if (sd.fld == 1 && in == 2 && s.fhN < FIELD_HITS) {
-                    s.fh[s.fhN * 3] = sd.px * S;
-                    s.fh[s.fhN * 3 + 1] = sd.py * S;
-                    s.fh[s.fhN * 3 + 2] = sd.pz * S;
-                    s.fhN++;
+                byte in = HoldField.inside(sd.px * S, sd.py * S, sd.pz * S) ? (byte) 2 : 1;
+                if (sd.fld == 1 && in == 2 && hitN < FIELD_HITS) {
+                    out.hit[hitN * 3] = sd.px * S;
+                    out.hit[hitN * 3 + 1] = sd.py * S;
+                    out.hit[hitN * 3 + 2] = sd.pz * S;
+                    hitN++;
                 }
                 sd.fld = in;
             }
-            if (!sd.fl.open(sd.px, sd.py, sd.pz, s.grKey)) {
-                s.grInside++;
+            if (!sd.fl.open(sd.px, sd.py, sd.pz, front)) {
+                inside++;
             }
             float ag = (1 - u) * sd.tf; // секунд полёта до места
             // размер по времени до места — как в раскадровке (от LIFE, не от длины своего пути: иначе частица мельчала до
@@ -2931,12 +3119,21 @@ public final class CloneDissolve {
             int kids = ag > 0.2F ? 4 : 1;
             // у места частица сжимается до своей клетки: крупные ждущие кубики сливались в сплошные пятна у кромки печати
             float pw = (float) Math.pow(fade, 0.7) * (sd.szPlace + (1 - sd.szPlace) * smooth(ag / 0.3F));
+            if (kids > 1 && sd.kid == null) { // направления трёх крошек у частицы свои и не меняются: косинусы — один раз
+                float[] kd = new float[6];
+                for (int ch = 1; ch < 4; ch++) {
+                    float ang = sd.r * 6.283F + ch * 1.571F;
+                    kd[ch * 2 - 2] = (float) Math.cos(ang);
+                    kd[ch * 2 - 1] = (float) Math.sin(ang);
+                }
+                sd.kid = kd;
+            }
             for (int ch = 0; ch < kids; ch++) {
                 float ox = x, oy = y, oz = z;
                 if (ch > 0) { // крошка — не дальше препятствия: занято — остаётся у частицы
-                    float k = ag - 0.2F, ang = sd.r * 6.283F + ch * 1.571F;
-                    float ex = (float) Math.cos(ang) * 0.55F * k, ez = (float) Math.sin(ang) * 0.55F * k, ey = (ch - 1.5F) * 0.25F * k;
-                    if (sd.fl.open(sd.px - ex / S, sd.py + ey / S, sd.pz - ez / S, s.grKey)) {
+                    float k = ag - 0.2F;
+                    float ex = sd.kid[ch * 2 - 2] * 0.55F * k, ez = sd.kid[ch * 2 - 1] * 0.55F * k, ey = (ch - 1.5F) * 0.25F * k;
+                    if (sd.fl.open(sd.px - ex / S, sd.py + ey / S, sd.pz - ez / S, front)) {
                         ox += ex;
                         oy += ey;
                         oz += ez;
@@ -2949,14 +3146,57 @@ public final class CloneDissolve {
                 if (size < 0.02F) {
                     continue;
                 }
+                float h = size / 2;
                 if (kids == 1) {
-                    cube3(buf, ox, oy, oz, size / 2, cr, cg, cb, cam);
+                    // три грани кубика, обращённые к камере (как cube3)
+                    float x0 = ox - h, x1 = ox + h, y0 = oy - h, y1 = oy + h, z0 = oz - h, z1 = oz + h;
+                    float fx = cam[0] > ox ? x1 : x0, fy = cam[1] > oy ? y1 : y0, fz = cam[2] > oz ? z1 : z0;
+                    n = quadTo(q, n, fx, y0, z0, fx, y0, z1, fx, y1, z1, fx, y1, z0, rgbA(cr * 0.8F, cg * 0.8F, cb * 0.8F, alpha));
+                    n = quadTo(q, n, x0, fy, z0, x1, fy, z0, x1, fy, z1, x0, fy, z1, rgbA(cr, cg, cb, alpha));
+                    n = quadTo(q, n, x0, y0, fz, x1, y0, fz, x1, y1, fz, x0, y1, fz, rgbA(cr * 0.9F, cg * 0.9F, cb * 0.9F, alpha));
+                    quads += 3;
                 } else {
                     float sh = FLAT_SHADE[ch]; // у куба три грани разной яркости: без этого крошки рядом сливались в плоское пятно
-                    flat(buf, ox, oy, oz, size / 2, cr * sh, cg * sh, cb * sh, s.camR, s.camU);
+                    // одна грань к камере (как flat)
+                    float k = h * 1.15F, rx = camR[0] * k, ry = camR[1] * k, rz = camR[2] * k, ux = camU[0] * k, uy = camU[1] * k, uz = camU[2] * k;
+                    n = quadTo(q, n, ox - rx - ux, oy - ry - uy, oz - rz - uz, ox + rx - ux, oy + ry - uy, oz + rz - uz, ox + rx + ux, oy + ry + uy, oz + rz + uz,
+                            ox - rx + ux, oy - ry + uy, oz - rz + uz, rgbA(cr * sh, cg * sh, cb * sh, alpha));
+                    quads++;
                 }
             }
         }
+        out.n = n;
+        out.quads = quads;
+        out.inside = inside;
+        out.hitN = hitN;
+    }
+
+    /** Цвет вершины одним числом, как rgb(), но с прозрачностью из вызова (для потоков: общего qAlpha не читает). */
+    private static int rgbA(float r, float g, float b, int alpha) {
+        int ir = (int) (Math.min(1, Math.max(0, r)) * 255), ig = (int) (Math.min(1, Math.max(0, g)) * 255), ib = (int) (Math.min(1, Math.max(0, b)) * 255);
+        return LE ? alpha << 24 | ib << 16 | ig << 8 | ir : ir << 24 | ig << 16 | ib << 8 | alpha;
+    }
+
+    /** Грань — в запас q с места n (те же 16 чисел, что пишет quad()); возвращает новое n. */
+    private static int quadTo(int[] q, int n, float ax, float ay, float az, float bx, float by, float bz, float cx, float cy,
+                              float cz, float dx, float dy, float dz, int c) {
+        q[n] = Float.floatToRawIntBits(ax);
+        q[n + 1] = Float.floatToRawIntBits(ay);
+        q[n + 2] = Float.floatToRawIntBits(az);
+        q[n + 3] = c;
+        q[n + 4] = Float.floatToRawIntBits(bx);
+        q[n + 5] = Float.floatToRawIntBits(by);
+        q[n + 6] = Float.floatToRawIntBits(bz);
+        q[n + 7] = c;
+        q[n + 8] = Float.floatToRawIntBits(cx);
+        q[n + 9] = Float.floatToRawIntBits(cy);
+        q[n + 10] = Float.floatToRawIntBits(cz);
+        q[n + 11] = c;
+        q[n + 12] = Float.floatToRawIntBits(dx);
+        q[n + 13] = Float.floatToRawIntBits(dy);
+        q[n + 14] = Float.floatToRawIntBits(dz);
+        q[n + 15] = c;
+        return n + 16;
     }
 
     /** Три грани кубика, обращённые к камере cam (модель машины). */

@@ -349,6 +349,38 @@ final class FieldShell {
         return sdf(box, x, y, z);
     }
 
+    /**
+     * Внутри ли поля точка: ровно то же, что sdf(x, y, z) < 0. Расстояние по коробкам только убывает (плавный минимум:
+     * d = min(d, e) − неотрицательное), поэтому, как только оно стало меньше OFF, ответ известен и остальные коробки не нужны.
+     */
+    boolean inside(float x, float y, float z) {
+        float[][] b = box;
+        float d = 1e9F;
+        for (float[] o : b) {
+            float hx = (o[3] - o[0]) / 2, hy = (o[4] - o[1]) / 2, hz = (o[5] - o[2]) / 2;
+            float lx = x, ly = y, lz = z;
+            if (o.length > 6) {
+                float dx = x - o[15], dy = y - o[16], dz = z - o[17];
+                lx = o[6] * dx + o[7] * dy + o[8] * dz;
+                ly = o[9] * dx + o[10] * dy + o[11] * dz;
+                lz = o[12] * dx + o[13] * dy + o[14] * dz;
+            }
+            float cx = lx - (o[0] + o[3]) / 2, cy = ly - (o[1] + o[4]) / 2, cz = lz - (o[2] + o[5]) / 2;
+            float qx = Math.abs(cx) - hx, qy = Math.abs(cy) - hy, qz = Math.abs(cz) - hz;
+            float nx = cx / hx, ny = cy / hy, nz = cz / hz, ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
+            float pil = ax >= ay && ax >= az ? Math.max(0, 1 - ny * ny) * Math.max(0, 1 - nz * nz)
+                    : ay >= az ? Math.max(0, 1 - nx * nx) * Math.max(0, 1 - nz * nz) : Math.max(0, 1 - nx * nx) * Math.max(0, 1 - ny * ny);
+            float mx = Math.max(qx, 0), my = Math.max(qy, 0), mz = Math.max(qz, 0);
+            float e = (float) Math.sqrt(mx * mx + my * my + mz * mz) + Math.min(Math.max(qx, Math.max(qy, qz)), 0) - BULGE * pil;
+            float h = Math.max(K - Math.abs(d - e), 0) / K;
+            d = Math.min(d, e) - h * h * K * 0.25F;
+            if (d < OFF) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // --- цвет по вершинам ---
 
     /** Вид поля в кадре: цвет состояния, сила, время (с), кромка формирования, кромка срыва/отпускания. */

@@ -43,6 +43,12 @@ final class HoldField {
         return m == null ? 1 : m.shell.sdf(x, y, z);
     }
 
+    /** Внутри ли поля точка: то же, что dist(x, y, z) < 0, но без лишнего счёта (частицы материи спрашивают это каждый кадр). */
+    static boolean inside(float x, float y, float z) {
+        Mesh m = MESH[1] != null ? MESH[1] : MESH[0];
+        return m != null && m.shell.inside(x, y, z);
+    }
+
     /** Рябь: убрать отжившие удары, добавить новые от лучей (раз в HIT_DT) и вошедших частиц, посчитать силу в вершинах. */
     private static float[] ripples(TileReplicator te, Field f, FieldShell s, double now, float feet) {
         long t0 = System.nanoTime();

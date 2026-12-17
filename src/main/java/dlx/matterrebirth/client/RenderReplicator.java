@@ -492,8 +492,16 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             long all = System.nanoTime() - p0;
             PART[tmShadow ? P_SHADOW : MinecraftForgeClient.getRenderPass() == 1 ? P_PASS1 : P_REST] += tmShadow ? all : all - pParts;
         }
+        if (dbgProbe != null && MinecraftForgeClient.getRenderPass() == 0 && !shadowPass()) {
+            Runnable probe = dbgProbe; // /mrtest load: замер цены вызовов OpenGL — один раз, в обычном проходе, на матрицах машины
+            dbgProbe = null;
+            probe.run();
+        }
         GlStateManager.popMatrix();
     }
+
+    /** /mrtest load: работа, которую отрисовщик выполнит один раз в конце обычного прохода ближайшей машины (TestRun.glProbe). */
+    static Runnable dbgProbe;
 
     /** Язык, для которого уже проверены подписи настроек (журнал). */
     private static String langChecked;

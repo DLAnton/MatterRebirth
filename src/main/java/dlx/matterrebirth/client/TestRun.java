@@ -9,7 +9,12 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiIngameMenu;
+import net.minecraft.client.renderer.BufferBuilder;
+import net.minecraft.client.renderer.GLAllocation;
 import net.minecraft.client.renderer.GlStateManager;
+import net.minecraft.client.renderer.OpenGlHelper;
+import net.minecraft.client.renderer.Tessellator;
+import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
 import net.minecraft.command.CommandBase;
 import net.minecraft.command.ICommandSender;
 import net.minecraft.entity.player.EntityPlayerMP;
@@ -24,6 +29,8 @@ import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL15;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -1171,6 +1178,20 @@ public final class TestRun {
     private static long lGpuNs0, lLists0, lDraws0, lQuads0;
     private static final long[] L_LISTS0 = new long[RenderReplicator.PART_LISTS.length], L_DRAWS0 = new long[RenderReplicator.PART_DRAWS.length];
     private static final long[] L_SRC0 = new long[RenderDebug.SRC_SUM.length];
+    /** Худший кадр окна по частям: счётчики частей на конец прошлого кадра, части худшего кадра, сборщик мусора. */
+    private static long[] lPrev = new long[L_PART0.length], lCur = new long[L_PART0.length];
+    private static final long[] L_WORST = new long[L_PART0.length];
+    private static long lWorstMod, lWorstFrame, lGcPrev, lWorstGc;
+    private static int lWorstAt, lSeedRuns0, lSeedPar0;
+
+    /** Сколько всего миллисекунд работал сборщик мусора с запуска игры. */
+    private static long gcMs() {
+        long ms = 0;
+        for (java.lang.management.GarbageCollectorMXBean b : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+            ms += Math.max(0, b.getCollectionTime());
+        }
+        return ms;
+    }
 
     /** Счётчики частей: части отрисовщика, затем воксели и пыль (CloneDissolve), поле (HoldField), голограмма, точка линзы. */
     private static void loadParts(long[] to) {
@@ -1199,11 +1220,26 @@ public final class TestRun {
             return;
         }
         long t = System.nanoTime(), m = RenderReplicator.dbgNs + FieldOrder.dbgNs;
+        loadParts(lCur);
+        long gc = gcMs();
         if (lLastT != 0 && lN < L_MOD.length) {
             L_MOD[lN] = (int) Math.max(0, Math.min(m - lLastMod, Integer.MAX_VALUE));
             L_FRAME[lN] = (int) Math.max(0, Math.min(t - lLastT, Integer.MAX_VALUE));
+            if (m - lLastMod > lWorstMod) { // худший кадр окна: что именно в нём стоило время (прогон 51: одиночные кадры 45–60 мс)
+                lWorstMod = m - lLastMod;
+                lWorstFrame = t - lLastT;
+                lWorstAt = lN;
+                lWorstGc = gc - lGcPrev;
+                for (int i = 0; i < lCur.length; i++) {
+                    L_WORST[i] = lCur[i] - lPrev[i];
+                }
+            }
             lN++;
         }
+        long[] swap = lPrev;
+        lPrev = lCur;
+        lCur = swap;
+        lGcPrev = gc;
         lLastT = t;
         lLastMod = m;
     }
@@ -1230,6 +1266,8 @@ public final class TestRun {
         FieldPar.enabled = true;
         FieldGpu.enabled = true;
         HoldField.dbgGpuCheck = 0;
+        CloneDissolve.flowSingle = false;
+        RenderReplicator.dbgProbe = null;
         if (wasFps >= 0) {
             net.minecraft.client.settings.GameSettings g = Minecraft.getMinecraft().gameSettings;
             g.limitFramerate = wasFps;
@@ -1264,6 +1302,9 @@ public final class TestRun {
         System.arraycopy(RenderReplicator.PART_LISTS, 0, L_LISTS0, 0, L_LISTS0.length);
         System.arraycopy(RenderReplicator.PART_DRAWS, 0, L_DRAWS0, 0, L_DRAWS0.length);
         System.arraycopy(RenderDebug.SRC_SUM, 0, L_SRC0, 0, L_SRC0.length);
+        lWorstMod = -1;
+        lSeedRuns0 = CloneDissolve.dbgSeedRuns;
+        lSeedPar0 = CloneDissolve.dbgSeedPar;
         MRConfig.DEBUG.debugLog = false;
         RenderReplicator.dbgTiming = true;
         lSampling = true;
@@ -1334,10 +1375,210 @@ public final class TestRun {
         long lists = RenderDebug.dbgLists - lLists0, draws = RenderDebug.dbgDraws - lDraws0;
         RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load calls %s (%s), drawing calls per screen frame for all machines (display lists + direct): %s, "
                         + "lens and the rest %.1f; in all %.1f lists and %.1f direct calls (%.1f per machine); faces of matter particles and dust per frame %.0f; "
-                        + "clone layer calls by source, both passes: %s",
+                        + "clone layer calls by source, both passes: %s; matter particles counted on several threads in %d of %d machine frames",
                 what, mode, cs, (lists + draws - partSum) / (double) fr, lists / (double) fr, draws / (double) fr, (lists + draws) / (double) fr / machines,
-                (CloneDissolve.dbgQuads - lQuads0) / (double) fr, RenderDebug.srcLine(L_SRC0, fr)));
+                (CloneDissolve.dbgQuads - lQuads0) / (double) fr, RenderDebug.srcLine(L_SRC0, fr), CloneDissolve.dbgSeedPar - lSeedPar0, CloneDissolve.dbgSeedRuns - lSeedRuns0));
+        if (lWorstMod >= 0) {
+            long[] w = L_WORST;
+            double lens = Math.max(0, w[b + 8] - w[RenderReplicator.P_GLOW] - w[RenderReplicator.P_FIELD] - w[RenderReplicator.P_BEAMS]) / 1e6;
+            RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load worst frame %s (%s): frame %d of %d, mod drawing %.2f ms of the whole frame %.2f ms; "
+                            + "garbage collector %d ms in this frame; parts of this frame, ms: clone %.2f (voxel body %.2f, meshes and lists %.2f, new matter particles %.2f), "
+                            + "solid particles %.2f (step %.2f, drawing %.2f), projectors %.2f, screen %.2f, ring lights %.2f, the rest of the main pass %.2f, pass 1 %.2f, "
+                            + "shadow pass %.2f (clone %.2f, particles %.2f, projectors %.2f), dust glow %.2f, field %.2f (vertex colours %.2f, ripple %.2f, drawing calls %.2f), "
+                            + "beams %.2f, lens and the rest %.2f",
+                    what, mode, lWorstAt + 1, n, lWorstMod / 1e6, lWorstFrame / 1e6, lWorstGc,
+                    w[RenderReplicator.P_CLONE] / 1e6, w[b + 1] / 1e6, w[b + 2] / 1e6, w[b + 3] / 1e6,
+                    w[RenderReplicator.P_DUST] / 1e6, w[b + 4] / 1e6, w[b + 5] / 1e6, w[RenderReplicator.P_PROJ] / 1e6, w[RenderReplicator.P_SCREEN] / 1e6,
+                    w[RenderReplicator.P_RING] / 1e6, Math.max(0, w[RenderReplicator.P_REST] - w[RenderReplicator.P_SCREEN] - w[RenderReplicator.P_RING]) / 1e6,
+                    w[RenderReplicator.P_PASS1] / 1e6, w[RenderReplicator.P_SHADOW] / 1e6, w[RenderReplicator.P_SH_CLONE] / 1e6, w[RenderReplicator.P_SH_DUST] / 1e6,
+                    w[RenderReplicator.P_SH_PROJ] / 1e6, w[RenderReplicator.P_GLOW] / 1e6, w[RenderReplicator.P_FIELD] / 1e6, w[b + 7] / 1e6, w[b + 9] / 1e6, w[b + 10] / 1e6,
+                    w[RenderReplicator.P_BEAMS] / 1e6, lens));
+        }
         expect(n > 0, "load: no screen frames were measured in the window (" + what + ", " + mode + ")");
+    }
+
+    private static final int[] PROBE_4 = new int[4 * 4], PROBE_400 = new int[400 * 4], PROBE_4000 = new int[4000 * 4];
+
+    /** Вырожденные грани (все вершины в начале модели машины, цвет 0): весь путь вызова отрисовки, на экране ничего. */
+    private static void probeDraw(int[] v) {
+        Tessellator tess = Tessellator.getInstance();
+        BufferBuilder buf = tess.getBuffer();
+        buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
+        if (buf.getVertexFormat().getIntegerSize() == 4) {
+            buf.addVertexData(v);
+        } else {
+            for (int i = 0; i < v.length; i += 4) {
+                buf.pos(0, 0, 0).color(0, 0, 0, 0).endVertex();
+            }
+        }
+        tess.draw();
+    }
+
+    private static double probe(int reps, Runnable r) {
+        for (int i = 0; i < 20; i++) {
+            r.run();
+        }
+        long t0 = System.nanoTime();
+        for (int i = 0; i < reps; i++) {
+            r.run();
+        }
+        return (System.nanoTime() - t0) / 1e3 / reps;
+    }
+
+    /**
+     * Цена вызовов OpenGL на стороне процессора в этой игре (мкс): вызов отрисовки по числу вершин, список отображения,
+     * диапазон из своего буфера и пары «переключение состояния → вызов → возврат → вызов» за вычетом двух простых вызовов.
+     * Зовёт отрисовщик машины в конце обычного прохода (RenderReplicator.dbgProbe); состояние возвращается как было.
+     */
+    static void glProbe(String mode) {
+        float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
+        int list = -1, vbo = 0;
+        try {
+            Runnable d = () -> probeDraw(PROBE_4);
+            double d4 = probe(200, d), d400 = probe(100, () -> probeDraw(PROBE_400)), d4000 = probe(40, () -> probeDraw(PROBE_4000));
+            double two = probe(200, () -> {
+                d.run();
+                d.run();
+            });
+            double tex = probe(200, () -> {
+                GlStateManager.disableTexture2D();
+                d.run();
+                GlStateManager.enableTexture2D();
+                d.run();
+            }) - two;
+            double blend = probe(200, () -> {
+                GlStateManager.enableBlend();
+                GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+                GlStateManager.depthMask(false);
+                d.run();
+                GlStateManager.depthMask(true);
+                GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
+                GlStateManager.disableBlend();
+                d.run();
+            }) - two;
+            GlStateManager.enableBlend();
+            double func = probe(200, () -> {
+                GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+                d.run();
+                GlStateManager.blendFunc(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE);
+                d.run();
+            }) - two;
+            GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
+            GlStateManager.disableBlend();
+            double depth = probe(200, () -> {
+                GlStateManager.depthMask(false);
+                d.run();
+                GlStateManager.depthMask(true);
+                d.run();
+            }) - two;
+            double lighting = probe(200, () -> {
+                GlStateManager.disableLighting();
+                d.run();
+                GlStateManager.enableLighting();
+                d.run();
+            }) - two;
+            double alpha = probe(200, () -> {
+                GlStateManager.disableAlpha();
+                d.run();
+                GlStateManager.enableAlpha();
+                d.run();
+            }) - two;
+            double cull = probe(200, () -> {
+                GlStateManager.disableCull();
+                d.run();
+                GlStateManager.enableCull();
+                d.run();
+            }) - two;
+            double shade = probe(200, () -> {
+                GlStateManager.shadeModel(GL11.GL_SMOOTH);
+                d.run();
+                GlStateManager.shadeModel(GL11.GL_FLAT);
+                d.run();
+            }) - two;
+            double colour = probe(200, () -> {
+                GlStateManager.color(0.5F, 0.5F, 0.5F, 1);
+                d.run();
+                GlStateManager.color(1, 1, 1, 1);
+                d.run();
+            }) - two;
+            double lightmap = probe(200, () -> {
+                OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240, 240);
+                d.run();
+                OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
+                d.run();
+            }) - two;
+            double offset = probe(200, () -> {
+                GlStateManager.enablePolygonOffset();
+                GlStateManager.doPolygonOffset(-1, -2);
+                d.run();
+                GlStateManager.disablePolygonOffset();
+                d.run();
+            }) - two;
+            // как у светодиодов печати: текстура выключена, свет полный
+            OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240, 240);
+            GlStateManager.disableTexture2D();
+            double d4off = probe(200, d);
+            list = GLAllocation.generateDisplayLists(1);
+            GlStateManager.glNewList(list, GL11.GL_COMPILE);
+            d.run();
+            GlStateManager.glEndList();
+            int l = list;
+            double dl = probe(200, () -> GlStateManager.callList(l));
+            vbo = OpenGlHelper.glGenBuffers();
+            OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, vbo);
+            OpenGlHelper.glBufferData(OpenGlHelper.GL_ARRAY_BUFFER, org.lwjgl.BufferUtils.createByteBuffer(48), GL15.GL_STATIC_DRAW);
+            OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
+            int v = vbo;
+            double range1 = probe(200, () -> {
+                OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, v);
+                GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 12, 0);
+                GlStateManager.glEnableClientState(GL11.GL_VERTEX_ARRAY);
+                GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, 4);
+                GlStateManager.glDisableClientState(GL11.GL_VERTEX_ARRAY);
+                OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
+            });
+            double range12 = probe(100, () -> {
+                OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, v);
+                GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 12, 0);
+                GlStateManager.glEnableClientState(GL11.GL_VERTEX_ARRAY);
+                for (int i = 0; i < 12; i++) { // как 12 наборов светодиодов подряд: свой цвет на каждый вызов
+                    GlStateManager.resetColor();
+                    GlStateManager.color(0.5F + i * 0.01F, 0.5F, 0.5F, 1);
+                    GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, 4);
+                }
+                GlStateManager.glDisableClientState(GL11.GL_VERTEX_ARRAY);
+                OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
+            }) / 12;
+            RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load gl cost (%s), microseconds on the processor side: drawing call of 4 vertices %.2f, of 400 vertices %.2f, "
+                            + "of 4000 vertices %.2f; with the texture off: drawing call of 4 vertices %.2f, display list %.2f, range from an own buffer %.2f, the same 12 in a row with a colour each %.2f per call; "
+                            + "a state change before one drawing call and back before the next one, over two plain calls: texture off and on %.2f, additive blending with no depth writing %.2f, "
+                            + "blending function only %.2f, depth writing only %.2f, lighting %.2f, alpha test %.2f, face culling %.2f, smooth shading %.2f, colour %.2f, "
+                            + "light map coordinates %.2f, polygon offset %.2f",
+                    mode, d4, d400, d4000, d4off, dl, range1, range12, tex, blend, func, depth, lighting, alpha, cull, shade, colour, lightmap, offset));
+        } catch (Throwable e) {
+            RenderDebug.always(machine(), "mrtest load gl cost (" + mode + "): failed - " + e);
+        } finally {
+            if (vbo != 0) {
+                GlStateManager.glDisableClientState(GL11.GL_VERTEX_ARRAY);
+                OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
+                OpenGlHelper.glDeleteBuffers(vbo);
+            }
+            if (list >= 0) {
+                GLAllocation.deleteDisplayLists(list, 1);
+            }
+            GlStateManager.disablePolygonOffset();
+            GlStateManager.shadeModel(GL11.GL_FLAT);
+            GlStateManager.enableCull();
+            GlStateManager.enableAlpha();
+            GlStateManager.enableLighting();
+            GlStateManager.depthMask(true);
+            GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
+            GlStateManager.disableBlend();
+            GlStateManager.enableTexture2D();
+            GlStateManager.resetColor();
+            GlStateManager.color(1, 1, 1, 1);
+            OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
+        }
     }
 
     /** Все машины растут: стадии 0–5 с 40 % по кругу; машина теста — мышцы. */
@@ -1400,20 +1641,25 @@ public final class TestRun {
         };
         MRConfig.EffectsQuality[] presets = {MRConfig.EffectsQuality.HIGH, MRConfig.EffectsQuality.MEDIUM, MRConfig.EffectsQuality.LOW, MRConfig.EffectsQuality.POTATO};
         for (MRConfig.EffectsQuality q : presets) {
-            if (q == MRConfig.EffectsQuality.HIGH) { // «было»: тот же рост, спокойное поле считает процессор (как в прогоне 49)
-                s.add(new Step("load (" + mode + ") HIGH: all machines grow, the calm field is computed by the processor (for comparison), 4 s", () -> true, () -> {
+            if (q == MRConfig.EffectsQuality.HIGH) {
+                // цена вызовов OpenGL в этой игре (Actinium, шейдерпак или без него): по ней выбираются следующие правки
+                s.add(new Step("load (" + mode + "): cost of OpenGL calls, 0.8 s", () -> true, () -> RenderReplicator.dbgProbe = () -> glProbe(mode), 800, () -> {
+                    if (RenderReplicator.dbgProbe != null) {
+                        RenderReplicator.dbgProbe = null;
+                        RenderDebug.always(machine(), "mrtest load gl cost (" + mode + "): not measured, no machine was drawn in the main pass");
+                    }
+                }));
+                // «было»: тот же рост, поле путей частиц одно на все стадии (до 17.12 частицы летели только у части машин)
+                s.add(new Step("load (" + mode + ") HIGH: all machines grow, one particle path field for all stages as before (for comparison), 5 s", () -> true, () -> {
                     quality(q);
-                    FieldGpu.enabled = false;
+                    CloneDissolve.flowSingle = true;
                     loadGrow();
                     loadMark();
-                }, 4000, () -> loadLine("growth, HIGH, field on the processor", mode)));
-                if (shots) { // общий кадр «было» — вне окна замера, для сравнения вида с расчётом видеокарты
-                    s.add(new Step("load (" + mode + "): overview shot, growth, field on the processor", () -> true, none, 600, () -> FieldGpu.enabled = true).shots("load_growth_cpu" + tag, 0.5F));
+                }, 5000, () -> loadLine("growth, HIGH, one path field as before", mode)));
+                if (shots) { // общий кадр «было» — вне окна замера, для сравнения вида: частицы материи у машин
+                    s.add(new Step("load (" + mode + "): overview shot, growth, one path field", () -> true, none, 600, () -> CloneDissolve.flowSingle = false).shots("load_growth_old" + tag, 0.5F));
                 } else {
-                    s.add(new Step("load (" + mode + "): the calm field is back on the video card, check against the processor", () -> true, () -> {
-                        FieldGpu.enabled = true;
-                        HoldField.dbgGpuCheck = 3;
-                    }, 400, none));
+                    s.add(new Step("load (" + mode + "): every stage has its path field again", () -> true, () -> CloneDissolve.flowSingle = false, 400, none));
                 }
             }
             s.add(new Step("load (" + mode + ") " + q + ": all machines grow, stages 0-5 from 40%, 5 s", () -> true, () -> {
