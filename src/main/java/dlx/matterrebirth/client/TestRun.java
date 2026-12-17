@@ -1215,7 +1215,7 @@ public final class TestRun {
             lTickT0 = 0;
         }
     }
-    private static int lWorstAt, lSeedRuns0, lSeedPar0, lSpawnRuns0, lSpawnPar0, lSpawnSeeds0, lSeedOwn0, lSolidBuilt0, lSolidKept0;
+    private static int lWorstAt, lSeedRuns0, lSeedPar0, lSpawnRuns0, lSpawnPar0, lSpawnSeeds0, lSeedOwn0, lSolidBuilt0, lSolidKept0, lDustOwn0, lDustGame0;
 
     /**
      * Сторож долгих кадров (прогоны 54 и 56: одиночный кадр ~270 мс вне отрисовки мода, в «остатке кадра»): отдельный
@@ -1409,8 +1409,8 @@ public final class TestRun {
     private static final long[] lAbNs = new long[3];
     private static final int[] lAbFrames = new int[3];
     private static long lAbLast = -1;
-    private static int lBatchFrames0, lBatchTasks0, lBatchMiss0;
-    private static long lBatchNs0, lBatchCalcNs0;
+    private static int lBatchFrames0, lBatchTasks0, lBatchMiss0, lRingTasks0, lRingMade0;
+    private static long lBatchNs0, lBatchCalcNs0, lRingWait0;
 
     /**
      * Начало окна замера; ab — кадры окна по два считают поля тремя способами (по одной машине, пачкой на прежнем числе
@@ -1432,6 +1432,9 @@ public final class TestRun {
         lBatchMiss0 = HoldField.dbgBatchMiss;
         lBatchNs0 = HoldField.dbgBatchNs;
         lBatchCalcNs0 = HoldField.dbgBatchCalcNs;
+        lRingTasks0 = HoldField.dbgRingTasks;
+        lRingMade0 = FieldRing.dbgMade;
+        lRingWait0 = FieldRing.dbgWaitNs;
         lN = 0;
         lLastT = 0;
         lPasses0 = RenderReplicator.dbgFrames;
@@ -1461,6 +1464,8 @@ public final class TestRun {
         lOwnNs0 = HoldField.dbgOwnNs;
         lSeedRuns0 = CloneDissolve.dbgSeedRuns;
         lSeedOwn0 = CloneDissolve.dbgSeedOwn;
+        lDustOwn0 = CloneDissolve.dbgDustOwn;
+        lDustGame0 = CloneDissolve.dbgDustGame;
         lSolidBuilt0 = LaserProjectors.dbgSolidBuilt;
         lSolidKept0 = LaserProjectors.dbgSolidKept;
         lEndWall = 0;
@@ -1577,20 +1582,27 @@ public final class TestRun {
         RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load field buffers %s (%s): fields computed by the processor into their own buffer %.1f per screen frame, "
                         + "frames repeated from the buffer %.1f per screen frame, %.0f KB of vertices to the video card per screen frame, writing and handing over %.3f ms per screen frame; %s | "
                         + "matter particles from their own buffer in %d of %d machine frames (%s) | vertices of moved-out projectors: built %.1f and taken ready %.1f times per screen frame (%s) | "
-                        + "fast writers of glow quads: beams of the projectors - %s, glow of the rings - %s; %s",
+                        + "fast writers of glow quads: beams of the projectors - %s, glow of the rings - %s; %s | "
+                        + "dust glow from its own buffer in %d machine frames, through the game's vertex builder in %d (%s)",
                 what, mode, own / (double) fr, ownRe / (double) fr, (HoldField.dbgOwnVerts - lOwnVerts0) * 16 / 1024.0 / fr, (HoldField.dbgOwnNs - lOwnNs0) / 1e6 / fr,
                 HoldField.ownStatus(), CloneDissolve.dbgSeedOwn - lSeedOwn0, CloneDissolve.dbgSeedRuns - lSeedRuns0, CloneDissolve.seedOwnStatus(),
                 (LaserProjectors.dbgSolidBuilt - lSolidBuilt0) / (double) fr, (LaserProjectors.dbgSolidKept - lSolidKept0) / (double) fr, LaserProjectors.fastStatus(),
-                LaserProjectors.beamStatus(), RenderReplicator.lightsStatus(), OwnQuads.status()));
+                LaserProjectors.beamStatus(), RenderReplicator.lightsStatus(), OwnQuads.status(),
+                CloneDissolve.dbgDustOwn - lDustOwn0, CloneDissolve.dbgDustGame - lDustGame0, CloneDissolve.dustOwnStatus()));
         int bt = HoldField.dbgBatchTasks - lBatchTasks0;
+        int few = Math.min(FieldPar.HELPERS, FieldPar.LIMIT_DEFAULT) + 1;
         String by = !ab ? "" : String.format(Locale.ROOT, " | frames of this window took turns in three ways, field calculation in ms per screen frame: "
-                        + "one machine at a time %.3f (%d frames), batch on %d threads %.3f (%d frames), batch on %d threads %.3f (%d frames)",
-                lAbFrames[0] == 0 ? 0 : lAbNs[0] / 1e6 / lAbFrames[0], lAbFrames[0], Math.min(FieldPar.HELPERS, FieldPar.LIMIT_DEFAULT) + 1,
+                        + "batch on %d threads with glBufferData per machine %.3f (%d frames), batch on %d threads into the shared mapped buffer %.3f (%d frames), "
+                        + "batch on %d threads into the shared mapped buffer %.3f (%d frames)",
+                few, lAbFrames[0] == 0 ? 0 : lAbNs[0] / 1e6 / lAbFrames[0], lAbFrames[0], few,
                 lAbFrames[1] == 0 ? 0 : lAbNs[1] / 1e6 / lAbFrames[1], lAbFrames[1], FieldPar.HELPERS + 1, lAbFrames[2] == 0 ? 0 : lAbNs[2] / 1e6 / lAbFrames[2], lAbFrames[2]);
         RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load field batch %s (%s): machines with an edge computed in a batch %.1f per screen frame (%d batches), "
-                        + "the batch %.3f ms per screen frame, of it on the threads %.3f; machines that did not fit %d; %s%s",
+                        + "the batch %.3f ms per screen frame, of it on the threads %.3f; machines that did not fit %d; %s; "
+                        + "machines written straight into the shared mapped buffer %.1f per screen frame, waiting for the video card before writing %.3f ms per screen frame, "
+                        + "the buffer made %d time(s) (%s)%s",
                 what, mode, bt / (double) fr, HoldField.dbgBatchFrames - lBatchFrames0, (HoldField.dbgBatchNs - lBatchNs0) / 1e6 / fr,
-                (HoldField.dbgBatchCalcNs - lBatchCalcNs0) / 1e6 / fr, HoldField.dbgBatchMiss - lBatchMiss0, HoldField.batchStatus(), by));
+                (HoldField.dbgBatchCalcNs - lBatchCalcNs0) / 1e6 / fr, HoldField.dbgBatchMiss - lBatchMiss0, HoldField.batchStatus(),
+                (HoldField.dbgRingTasks - lRingTasks0) / (double) fr, (FieldRing.dbgWaitNs - lRingWait0) / 1e6 / fr, FieldRing.dbgMade - lRingMade0, FieldRing.status(), by));
         expect(n > 0, "load: no screen frames were measured in the window (" + what + ", " + mode + ")");
     }
 

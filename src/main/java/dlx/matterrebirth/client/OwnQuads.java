@@ -72,6 +72,16 @@ final class OwnQuads {
         wn = n + 4;
     }
 
+    /** Готовые вершины (4 числа на вершину: место и цвет, как пишет v) — в запас; n — чисел. */
+    static void add(int[] q, int n) {
+        int at = wn;
+        if (at + n > w.length) {
+            w = java.util.Arrays.copyOf(w, Math.max(w.length * 2, at + n));
+        }
+        System.arraycopy(q, 0, w, at, n);
+        wn = at + n;
+    }
+
     /**
      * Запас — в свой буфер и на экран (GL_QUADS). Состояние OpenGL — то, что стояло бы перед tess.draw(). false — не вышло
      * (тогда запас надо отдать буферу игры: toGame).

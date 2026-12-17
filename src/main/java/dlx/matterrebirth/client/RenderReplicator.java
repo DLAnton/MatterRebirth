@@ -448,7 +448,20 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         GlStateManager.disableLighting();
         GlStateManager.disableCull();
 
+        // плотные частицы роста (посчитаны в renderDust) — здесь: текстура уже выключена для экранчика и ореола
+        long q0 = tm && !tmShadow ? System.nanoTime() : 0;
+        if (tm) {
+            cnt(-1);
+        }
+        CloneDissolve.drawSeedsLate(te);
+        if (tm) {
+            cnt(tmShadow ? P_SH_DUST : P_DUST);
+        }
         long s0 = tm && !tmShadow ? System.nanoTime() : 0;
+        if (tm && !tmShadow) {
+            PART[P_DUST] += s0 - q0;
+            pParts += s0 - q0;
+        }
         if (tm) {
             cnt(-1);
         }

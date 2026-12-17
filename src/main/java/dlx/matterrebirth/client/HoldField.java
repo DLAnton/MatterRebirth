@@ -711,6 +711,7 @@ final class HoldField {
     static final int B_MADE = 1, B_REUSE = 2;
     private static final FieldBatch BATCH = new FieldBatch();
     private static ByteBuffer stage;
+    private static IntBuffer stageInts;
     private static Field[] bF = new Field[64];
     private static TileReplicator[] bTe = new TileReplicator[64];
     private static boolean[] bEdge = new boolean[64];
@@ -720,27 +721,30 @@ final class HoldField {
     /** Выключатель для замера (/mrtest load): false — каждая машина считается по очереди, как до оптимизации 11. */
     static boolean batchEnabled = true;
     /**
-     * /mrtest load, проход без шейдеров: кадры по два идут тремя способами — по одной машине, пачкой на прежнем числе
-     * потоков, пачкой на всех помощниках FieldPar; время расчёта полей копится по способам (dbgAbNs, dbgAbFrames).
+     * /mrtest load, проход без шейдеров: кадры по два идут тремя способами (abMode) — время расчёта полей копится в
+     * TestRun по способам. Вне замера — всегда способ AB_DEFAULT.
      */
     static boolean dbgAb;
-    static final long[] dbgAbNs = new long[3];
-    static final int[] dbgAbFrames = new int[3];
+    private static final int AB_DEFAULT = 2;
     private static long abFrame = -1;
-    private static int abMode = 1;
+    private static int abMode = AB_DEFAULT;
     /** Замер: кадров с пачкой, машин в пачках, не поместившихся машин, время пачки и её расчёта на потоках. */
     static int dbgBatchFrames, dbgBatchTasks, dbgBatchMiss;
     static long dbgBatchNs, dbgBatchCalcNs;
     /** /mrtest load: столько ближайших машин пачки сверить с расчётом по одной машине (строка в журнал на каждую). */
     static int dbgBatchCheck;
 
-    /** Способ расчёта этого кадра: 0 — по одной машине, 1 — пачкой, 2 — пачкой на всех помощниках (только в замере dbgAb). */
+    /**
+     * Способ пачки этого кадра: 0 — на прежнем числе потоков, запас в памяти и glBufferData в буфер каждой машины (как в
+     * прогоне 59); 1 — на прежнем числе потоков, вершины прямо в общий отображённый буфер (FieldRing); 2 — то же на всех
+     * помощниках FieldPar. Прогон 59 (без шейдеров, расчёт полей за кадр): пачка на всех помощниках быстрее пачки на 8
+     * потоках на 11–14 % во всех окнах (4,50 против 5,05 мс у деструктора) — способ 2 и есть обычный.
+     */
     private static int abMode() {
         long fr = FieldOrder.frame();
         if (fr != abFrame) {
             abFrame = fr;
-            abMode = dbgAb ? (int) ((fr >> 1) % 3) : 1;
-            FieldPar.limit = abMode == 2 ? FieldPar.HELPERS : FieldPar.LIMIT_DEFAULT;
+            abMode = dbgAb ? (int) ((fr >> 1) % 3) : AB_DEFAULT;
         }
         return abMode;
     }
@@ -750,12 +754,19 @@ final class HoldField {
         return abMode();
     }
 
+    /** Запас пачки, вершин: растёт, когда машине не хватило места. */
+    private static int bWant;
+    /** Общий отображённый буфер пачки (FieldRing) разрешён; /mrtest load выключает его в части кадров для сравнения. */
+    static boolean ringEnabled = true;
+    /** /mrtest load: машин пачки, чьи вершины ушли через общий отображённый буфер. */
+    static int dbgRingTasks;
+
     static String batchStatus() {
         return batchBad ? "batch is OFF after a failure, one machine at a time as before" : "batch ok";
     }
 
     private static boolean batchOn() {
-        return batchReady() && abMode() != 0;
+        return batchReady();
     }
 
     /** Может ли расчёт пачкой работать вообще (FieldOrder: планы всех машин кадра нужны до отрисовки). */
@@ -848,17 +859,36 @@ final class HoldField {
         long tc = 0, tu = 0;
         try {
             // запас: по 64 тыс. вершин на машину (в замерах в среднем 44 тыс.); кому не хватило — считает draw, запас растёт
-            int want = nt * 64000;
-            if (stage == null || stage.capacity() < want * 16) {
-                stage = null;
-                b.stage = null;
-                stage = BufferUtils.createByteBuffer(want * 16);
-                b.stage = stage.asIntBuffer();
-                b.cap = want;
+            int want = Math.max(nt * 64000, bWant);
+            // общий буфер видеокарты, отображённый в память: потоки пишут вершины прямо в него, передачи нет (FieldRing)
+            int mode = abMode();
+            int ringAt = ringEnabled && mode != 0 ? FieldRing.begin(want) : -1;
+            boolean ring = ringAt >= 0;
+            if (ring) {
+                b.stage = FieldRing.ints();
+                b.cap = ringAt + FieldRing.segment();
+            } else {
+                if (stage == null || stage.capacity() < want * 16) {
+                    stage = null;
+                    stageInts = null;
+                    b.stage = null;
+                    stage = BufferUtils.createByteBuffer(want * 16);
+                    stageInts = stage.asIntBuffer();
+                }
+                stage.clear();
+                b.stage = stageInts;
+                b.cap = stage.capacity() / 16;
             }
-            b.next.set(0);
+            int first = ring ? ringAt : 0;
+            b.next.set(first);
             tc = System.nanoTime();
-            FieldPar.run(b, nt, true);
+            // машина целиком на поток: чем больше потоков, тем меньше машин ждёт своей очереди — здесь все помощники
+            FieldPar.limit = mode == 2 ? FieldPar.HELPERS : FieldPar.LIMIT_DEFAULT;
+            try {
+                FieldPar.run(b, nt, true);
+            } finally {
+                FieldPar.limit = FieldPar.LIMIT_DEFAULT;
+            }
             tu = System.nanoTime();
             dbgBatchCalcNs += tu - tc;
             int miss = 0, noRoom = 0;
@@ -883,12 +913,18 @@ final class HoldField {
                     continue;
                 }
                 int total = t.body + t.edge;
-                if (total > 0) {
-                    stage.clear();
-                    stage.limit((t.base + total) * 16);
-                    stage.position(t.base * 16);
-                    OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, o.buf);
-                    OpenGlHelper.glBufferData(OpenGlHelper.GL_ARRAY_BUFFER, stage, GL15.GL_STREAM_DRAW);
+                if (ring) {
+                    o.src = FieldRing.buffer();
+                    o.off = t.base * 16;
+                } else {
+                    o.src = o.off = 0;
+                    if (total > 0) {
+                        stage.clear();
+                        stage.limit((t.base + total) * 16);
+                        stage.position(t.base * 16);
+                        OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, o.buf);
+                        OpenGlHelper.glBufferData(OpenGlHelper.GL_ARRAY_BUFFER, stage, GL15.GL_STREAM_DRAW);
+                    }
                 }
                 o.body = t.body;
                 o.edge = t.edge;
@@ -904,19 +940,20 @@ final class HoldField {
                 dbgMoved += t.moved;
                 if (dbgBatchCheck > 0) {
                     dbgBatchCheck--;
-                    batchCheck(te, f, t);
+                    batchCheck(te, f, t, ring);
                 }
             }
             OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
-            stage.clear();
+            if (!ring) {
+                stage.clear();
+            }
+            b.stage = null;
             dbgBatchMiss += miss;
-            int more = Math.min(64 * 130000, Math.max(b.next.get(), nt * 64000) / 2 * 3);
-            if (noRoom > 0 && more > b.cap) { // запаса не хватило: со следующего кадра он больше
-                stage = null;
-                b.stage = null;
-                stage = BufferUtils.createByteBuffer(more * 16);
-                b.stage = stage.asIntBuffer();
-                b.cap = more;
+            if (noRoom > 0) { // запаса не хватило: со следующего кадра он больше
+                bWant = Math.max(bWant, Math.min(64 * 130000, Math.max(b.next.get() - first, nt * 64000) / 2 * 3));
+            }
+            if (ring) {
+                dbgRingTasks += nt - miss;
             }
             dbgBatchFrames++;
             dbgBatchTasks += nt;
@@ -927,6 +964,7 @@ final class HoldField {
                 OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
             } catch (Throwable ignored) {
             }
+            BATCH.stage = null;
             RenderDebug.must(null, "holding field: the batch of a frame failed, one machine at a time as before from now on: " + e);
         }
         long t1 = System.nanoTime();
@@ -941,7 +979,7 @@ final class HoldField {
      * массивы оболочки (цвета вершин, сдвиг модели, полоса кромки одним потоком) и сравнивается с её отрезком запаса —
      * видимые грани, за ними полоса, число в число.
      */
-    private static void batchCheck(TileReplicator te, Field f, FieldBatch.Task t) {
+    private static void batchCheck(TileReplicator te, Field f, FieldBatch.Task t, boolean ring) {
         try {
             Mesh m = f.pMesh;
             FieldShell s = m.shell;
@@ -982,9 +1020,27 @@ final class HoldField {
                 diff += (st.get(at) != Float.floatToRawIntBits(m.ep[i * 3]) ? 1 : 0) + (st.get(at + 1) != Float.floatToRawIntBits(m.ep[i * 3 + 1]) ? 1 : 0)
                         + (st.get(at + 2) != Float.floatToRawIntBits(m.ep[i * 3 + 2]) ? 1 : 0) + (st.get(at + 3) != m.ec[i] ? 1 : 0);
             }
+            String card = "";
+            if (ring) {
+                // общий отображённый буфер: то, что видеокарта отдаёт из него обратно, против записанного потоками
+                int n = (t.body + t.edge) * 4, cd = 0;
+                if (n > 0) {
+                    ByteBuffer back = BufferUtils.createByteBuffer(n * 4);
+                    OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, FieldRing.buffer());
+                    GL15.glGetBufferSubData(GL15.GL_ARRAY_BUFFER, (long) t.base * 16, back);
+                    OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
+                    IntBuffer bi = back.asIntBuffer();
+                    for (int i = 0; i < n; i++) {
+                        if (bi.get(i) != st.get(t.base * 4 + i)) {
+                            cd++;
+                        }
+                    }
+                }
+                card = "; shared mapped buffer read back from the video card: " + cd + " numbers differ";
+            }
             RenderDebug.must(te, String.format(java.util.Locale.ROOT, "holding field computed in a batch, check against the one-machine path: "
-                            + "%d vertices of faces (one-machine path %d), %d of the edge strip (%d), seen %d (%d): %d numbers differ",
-                    t.body, body, t.edge, edgeN, t.seen, seen, diff + (body != t.body ? 1 : 0) + (edgeN != t.edge ? 1 : 0) + (seen != t.seen ? 1 : 0)));
+                            + "%d vertices of faces (one-machine path %d), %d of the edge strip (%d), seen %d (%d): %d numbers differ%s",
+                    t.body, body, t.edge, edgeN, t.seen, seen, diff + (body != t.body ? 1 : 0) + (edgeN != t.edge ? 1 : 0) + (seen != t.seen ? 1 : 0), card));
         } catch (Throwable e) {
             RenderDebug.must(te, "holding field computed in a batch: check failed: " + e);
         }
@@ -1013,6 +1069,11 @@ final class HoldField {
         long frame = -1, made = -1;
         /** Вершин граней и полосы кромки в буфере, слоёв полосы, видимых вершин оболочки (для замера). */
         int body, edge, passes, seen;
+        /**
+         * Где лежат вершины этого кадра машины: src = 0 — в её буфере buf с начала; иначе src — общий отображённый буфер
+         * пачки (FieldRing), off — место первой вершины в нём, байт.
+         */
+        int src, off;
     }
 
     private static final int OWN_MAX = 64, OWN_IDLE = 200;
@@ -1063,6 +1124,7 @@ final class HoldField {
         pick.frame = fr;
         pick.made = -1;
         pick.body = pick.edge = 0;
+        pick.src = pick.off = 0;
         f.own = pick;
         return pick;
     }
@@ -1084,6 +1146,7 @@ final class HoldField {
     private static void ownFill(Mesh m, Own o, boolean edge, int edgeN, boolean par) {
         Calc j = CALC;
         int body = 0;
+        o.src = o.off = 0; // вершины этого расчёта — в буфере машины
         if (edge) {
             for (int c = 0; c < CHUNKS; c++) {
                 j.bodyAt[c] = body;
@@ -1918,10 +1981,11 @@ final class HoldField {
                 if (o.body + o.edge > 0) {
                     // свой буфер машины: видимые грани, за ними полоса кромки; те же вызовы, что у FieldGpu.draw
                     try {
-                        OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, o.buf);
-                        GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 16, 0);
+                        // вершины — в буфере машины с начала либо в общем отображённом буфере пачки с места o.off
+                        OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, o.src != 0 ? o.src : o.buf);
+                        GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 16, o.off);
                         GlStateManager.glEnableClientState(GL11.GL_VERTEX_ARRAY);
-                        GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 16, 12);
+                        GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 16, o.off + 12);
                         GlStateManager.glEnableClientState(GL11.GL_COLOR_ARRAY);
                         if (o.body > 0) {
                             GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, o.body);

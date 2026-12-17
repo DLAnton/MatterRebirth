@@ -1157,6 +1157,8 @@ public final class CloneDissolve {
      */
     static void renderDust(TileReplicator te, float partialTicks) {
         State s = STATES.get(te);
+        seedLateTe = null;
+        seedLateS = null;
         if (shadow) {
             // проход теней шейдерпака идёт перед основным каждый кадр: не трогать часы пыли и итог кадра, иначе
             // основной проход шагает пыль только на промежуток между проходами и пыль почти не стареет (07.12)
@@ -1201,33 +1203,21 @@ public final class CloneDissolve {
         long tStep = System.nanoTime();
         s.stepNs += tStep - t0;
 
-        boolean later = !s.dust.isEmpty(); // замер видеокарты — там, где рисуется пыль
-        if (!later) {
-            gpuBegin();
-        }
-        float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
-        OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240, 240);
-        GlStateManager.disableTexture2D();
-        GlStateManager.disableLighting();
-        GlStateManager.disableCull();
-        Tessellator tess = Tessellator.getInstance();
-        BufferBuilder buf = tess.getBuffer();
         boolean seeds = !s.seeds.isEmpty();
         if (seeds || !s.dust.isEmpty()) {
             view(s);
         }
         if (seeds) { // 5н-4: частицы роста — плотные кубики, до пыли и ореолов
+            // смешивание и цвет — здесь, как раньше (проекторы и всё, что рисуется следом, застают то же состояние)
             GlStateManager.disableBlend();
             GlStateManager.color(1, 1, 1, 1);
-            buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
-            boolean own = drawSeeds(s, buf, dt, feet, now, s.cam);
-            if (own && qn == 0) { // частицы ушли своим буфером видеокарты, общих граней нет: буфер игры пуст
-                buf.finishDrawing();
-            } else {
-                qFlush(buf);
-                tess.draw();
+            // здесь частицы только считаются; рисует их drawSeedsLate — там, где отрисовщик машины уже выключил текстуру
+            // для экранчика и ореола (17.12: своя пара «текстура выкл/вкл» стоила с шейдерпаком ~11 мкс на машину)
+            if (seedsStep(s, dt, feet, now)) {
+                seedLateTe = te;
+                seedLateS = s;
+                seedLateGpu = s.dust.isEmpty(); // замер видеокарты — там, где рисуется пыль; без пыли — у частиц
             }
-            RenderDebug.drew();
         }
         // светящаяся пыль рисуется позже, в прозрачном проходе (renderDustGlow): в основном проходе шейдерпак клал облака
         // поверх пыли там, где за ней небо (видео Антона 13.12)
@@ -1236,17 +1226,59 @@ public final class CloneDissolve {
         s.glowShimmer = shimmer;
         s.glowBot = hBot;
         s.glowPending = !s.dust.isEmpty();
-        GlStateManager.enableCull();
-        GlStateManager.enableLighting();
-        GlStateManager.enableTexture2D();
-        OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
-        if (!later) {
-            gpuEnd();
-        }
         long tEnd = System.nanoTime();
         s.frameNs += tEnd - t0;
         s.dustDrawNs += tEnd - tStep;
         frameDone(te, s);
+    }
+
+    /** Частицы роста, посчитанные в renderDust этого вызова отрисовщика машины, ждут drawSeedsLate (участки SEED_CHUNKS). */
+    private static TileReplicator seedLateTe;
+    private static State seedLateS;
+    private static int seedLateChunks, seedLateTotal;
+    private static boolean seedLateGpu;
+
+    /**
+     * Плотные частицы роста этой машины — на экран. Зовёт отрисовщик машины в том же вызове, что и renderDust, когда
+     * текстура, освещение и отсечение граней уже выключены и карта света стоит на 240 (перед экранчиком и ореолом колец):
+     * то же состояние, в котором частицы рисовались раньше, но без своей пары переключений. Всё между прежним местом и
+     * этим (проекторы, детали развёртывания) непрозрачно и пишет глубину — итог кадра тот же. Время идёт в замер
+     * следующего кадра (как у renderDustGlow).
+     */
+    static void drawSeedsLate(TileReplicator te) {
+        if (seedLateTe != te || te == null) {
+            return;
+        }
+        State s = seedLateS;
+        seedLateTe = null;
+        seedLateS = null;
+        long t0 = System.nanoTime();
+        boolean gpu = seedLateGpu;
+        if (gpu) {
+            gpuBegin();
+        }
+        GlStateManager.disableBlend();
+        GlStateManager.color(1, 1, 1, 1);
+        int chunks = seedLateChunks, total = seedLateTotal;
+        if (!seedOwn(chunks, total)) {
+            Tessellator tess = Tessellator.getInstance();
+            BufferBuilder buf = tess.getBuffer();
+            buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
+            int[] all = new int[total];
+            for (int c = 0, at = 0; c < chunks; c++) {
+                System.arraycopy(SEED_CHUNKS[c].q, 0, all, at, SEED_CHUNKS[c].n);
+                at += SEED_CHUNKS[c].n;
+            }
+            put(buf, all);
+            tess.draw();
+        }
+        RenderDebug.drew();
+        if (gpu) {
+            gpuEnd();
+        }
+        long d = System.nanoTime() - t0;
+        s.frameNs += d;
+        s.dustDrawNs += d;
     }
 
     /**
@@ -1283,62 +1315,87 @@ public final class CloneDissolve {
         float coverK = pack ? 0 : DUST_COVER;
         FieldOrder.glowOn(GlStateManager.SourceFactor.ONE, pack ? GlStateManager.DestFactor.ONE : GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
         GlStateManager.depthMask(false);
-        buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
+        boolean own = !dustOwnBad && OwnQuads.on();
+        if (own) {
+            OwnQuads.begin();
+        } else {
+            buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
+        }
+        qOwn = own;
         float[] hot = mixWhite(shimmer, 0.4F), lsh = mixWhite(shimmer, 0.15F);
         float[] o = new float[3];
-        for (Dust d : s.dust) {
-            float a = d.age;
-            float fade, flare = 0;
-            if (d.ret) {
-                fade = 1 - smooth((a - (LIFE - 0.3F)) / 0.3F);
-            } else {
-                fade = 1 - smooth((a - d.b0) / 0.3F);
-                float q = (a - d.b0) / 0.1F;
-                flare = (float) Math.exp(-q * q);
-            }
-            float k = smooth(a / 0.5F);
-            float gain = (d.inner ? 0.45F : 0.75F) * (0.3F + 0.7F * fade) * (1 + 1.4F * flare); // как в раскадровке, у всех тел: кожа 0,75, ткань под кожей 0,45 (такая крошка идёт одной гранью — дешевле)
-            float cr = (hot[0] + (lsh[0] - hot[0]) * k) * gain, cg = (hot[1] + (lsh[1] - hot[1]) * k) * gain,
-                    cb = (hot[2] + (lsh[2] - hot[2]) * k) * gain;
-            int kids = a > 0.2F ? 4 : 1;
-            if (pack) { // как в раскадровке: каждый канал не больше 1
-                cr = Math.min(1, cr);
-                cg = Math.min(1, cg);
-                cb = Math.min(1, cb);
-            } else { // вспышка выгорания (яркость до 1,8) светлеет в свой оттенок: обрезка по каналам уводила её в белёсый
-                float top = Math.max(cr, Math.max(cg, cb));
-                if (top > 1) {
-                    cr /= top;
-                    cg /= top;
-                    cb /= top;
+        try {
+            for (Dust d : s.dust) {
+                float a = d.age;
+                float fade, flare = 0;
+                if (d.ret) {
+                    fade = 1 - smooth((a - (LIFE - 0.3F)) / 0.3F);
+                } else {
+                    fade = 1 - smooth((a - d.b0) / 0.3F);
+                    float q = (a - d.b0) / 0.1F;
+                    flare = (float) Math.exp(-q * q);
+                }
+                float k = smooth(a / 0.5F);
+                float gain = (d.inner ? 0.45F : 0.75F) * (0.3F + 0.7F * fade) * (1 + 1.4F * flare); // как в раскадровке, у всех тел: кожа 0,75, ткань под кожей 0,45 (такая крошка идёт одной гранью — дешевле)
+                float cr = (hot[0] + (lsh[0] - hot[0]) * k) * gain, cg = (hot[1] + (lsh[1] - hot[1]) * k) * gain,
+                        cb = (hot[2] + (lsh[2] - hot[2]) * k) * gain;
+                int kids = a > 0.2F ? 4 : 1;
+                if (pack) { // как в раскадровке: каждый канал не больше 1
+                    cr = Math.min(1, cr);
+                    cg = Math.min(1, cg);
+                    cb = Math.min(1, cb);
+                } else { // вспышка выгорания (яркость до 1,8) светлеет в свой оттенок: обрезка по каналам уводила её в белёсый
+                    float top = Math.max(cr, Math.max(cg, cb));
+                    if (top > 1) {
+                        cr /= top;
+                        cg /= top;
+                        cb /= top;
+                    }
+                }
+                // покрытие одного слоя; крошка — два слоя (куб: передняя и задняя грань; плоская — то же одной гранью)
+                float cover = coverK * Math.min(1, gain), both = 2 - cover;
+                float cr2 = cr * both, cg2 = cg * both, cb2 = cb * both;
+                int a1 = pack ? 255 : dustAlpha(cover), a2 = pack ? 255 : dustAlpha(1 - (1 - cover) * (1 - cover));
+                for (int ch = 0; ch < kids; ch++) {
+                    float w = crumb(d, ch, a, boxes, hT, o);
+                    float size = d.sz * (kids > 1 ? 0.55F : 1) * (float) Math.pow(Math.max(0, fade), 0.7) * w;
+                    if (size < 0.02F) {
+                        continue;
+                    }
+                    if (kids == 1) {
+                        qAlpha = a1;
+                        cubeColor(buf, o[0], o[1], o[2], size / 2, cr, cg, cb);
+                    } else if (cr2 <= 1 && cg2 <= 1 && cb2 <= 1) {
+                        qAlpha = a2;
+                        flat(buf, o[0], o[1], o[2], size / 2, cr2, cg2, cb2, s.camR, s.camU);
+                    } else { // яркая: два слоя не уместить в один цвет — две грани
+                        qAlpha = a1;
+                        flat(buf, o[0], o[1], o[2], size / 2, cr, cg, cb, s.camR, s.camU);
+                        flat(buf, o[0], o[1], o[2], size / 2, cr, cg, cb, s.camR, s.camU);
+                    }
                 }
             }
-            // покрытие одного слоя; крошка — два слоя (куб: передняя и задняя грань; плоская — то же одной гранью)
-            float cover = coverK * Math.min(1, gain), both = 2 - cover;
-            float cr2 = cr * both, cg2 = cg * both, cb2 = cb * both;
-            int a1 = pack ? 255 : dustAlpha(cover), a2 = pack ? 255 : dustAlpha(1 - (1 - cover) * (1 - cover));
-            for (int ch = 0; ch < kids; ch++) {
-                float w = crumb(d, ch, a, boxes, hT, o);
-                float size = d.sz * (kids > 1 ? 0.55F : 1) * (float) Math.pow(Math.max(0, fade), 0.7) * w;
-                if (size < 0.02F) {
-                    continue;
-                }
-                if (kids == 1) {
-                    qAlpha = a1;
-                    cubeColor(buf, o[0], o[1], o[2], size / 2, cr, cg, cb);
-                } else if (cr2 <= 1 && cg2 <= 1 && cb2 <= 1) {
-                    qAlpha = a2;
-                    flat(buf, o[0], o[1], o[2], size / 2, cr2, cg2, cb2, s.camR, s.camU);
-                } else { // яркая: два слоя не уместить в один цвет — две грани
-                    qAlpha = a1;
-                    flat(buf, o[0], o[1], o[2], size / 2, cr, cg, cb, s.camR, s.camU);
-                    flat(buf, o[0], o[1], o[2], size / 2, cr, cg, cb, s.camR, s.camU);
-                }
-            }
+            qAlpha = 255;
+            qFlush(buf);
+        } finally {
+            qOwn = false;
+            qAlpha = 255;
         }
-        qAlpha = 255;
-        qFlush(buf);
-        tess.draw();
+        if (own) {
+            if (OwnQuads.draw()) {
+                dbgDustOwn++;
+            } else { // свой буфер не вышел: эти же грани — буфером игры, дальше всегда им
+                dustOwnBad = true;
+                RenderDebug.must(te, "dissolve dust: its own buffer on the video card failed, the game's vertex builder as before from now on");
+                buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
+                OwnQuads.toGame(buf);
+                tess.draw();
+                dbgDustGame++;
+            }
+        } else {
+            tess.draw();
+            dbgDustGame++;
+        }
         RenderDebug.drew();
         GlStateManager.depthMask(true);
         FieldOrder.glowOff(); // в точке линзы смешивание, текстуру и освещение держит FieldOrder: один раз на все машины
@@ -1739,9 +1796,28 @@ public final class CloneDissolve {
         dbgQuads++;
     }
 
-    /** Накопленные грани — в буфер отрисовки (перед каждым tess.draw()). */
+    /**
+     * 5н-Т (17.12): грани светящейся пыли копятся в запасе OwnQuads и уходят своим буфером видеокарты одним вызовом
+     * (числа те же, что шли в буфер игры; с шейдерпаком буфер игры стоил копии Actinium и его обхода каждой вершины).
+     * Стоит только на время сборки граней в renderDustGlow.
+     */
+    private static boolean qOwn;
+    private static boolean dustOwnBad;
+    /** /mrtest load: кадров машин, где светящаяся пыль ушла своим буфером / буфером игры. */
+    static int dbgDustOwn, dbgDustGame;
+
+    static String dustOwnStatus() {
+        return dustOwnBad ? "own buffer is OFF after a failure, the game's vertex builder as before" : "own buffer ok";
+    }
+
+    /** Накопленные грани — в буфер отрисовки (перед каждым tess.draw()) или, при qOwn, в запас своего буфера. */
     private static void qFlush(BufferBuilder buf) {
         if (qn == 0) {
+            return;
+        }
+        if (qOwn) {
+            OwnQuads.add(QV, qn);
+            qn = 0;
             return;
         }
         put(buf, qn == QV.length ? QV : Arrays.copyOf(QV, qn));
@@ -3097,10 +3173,11 @@ public final class CloneDissolve {
     private static final SeedJob SEED_JOB = new SeedJob();
 
     /**
-     * Шаг и отрисовка частиц роста. 17.12 (5н-Т): счёт частиц — участками на потоках FieldPar; поток вершин, счётчики и
-     * удары по полю — те же и в том же порядке, что на одном потоке (сверено вне игры, fieldtest/seeds).
+     * Шаг частиц роста и их вершины — в участки SEED_CHUNKS (рисует drawSeedsLate). 17.12 (5н-Т): счёт частиц — участками
+     * на потоках FieldPar; поток вершин, счётчики и удары по полю — те же и в том же порядке, что на одном потоке (сверено
+     * вне игры, fieldtest/seeds). true — есть что рисовать (seedLateChunks, seedLateTotal).
      */
-    private static boolean drawSeeds(State s, BufferBuilder buf, float dt, float feet, long now, float[] cam) {
+    private static boolean seedsStep(State s, float dt, float feet, long now) {
         float t = (now % 100_000_000_000L) / 1e9F;
         // частицы, чей воксель напечатан или которые вошли в ткань, — долой (это меняет список: одним потоком, заранее)
         for (int i = s.seeds.size() - 1; i >= 0; i--) {
@@ -3162,17 +3239,9 @@ public final class CloneDissolve {
         if (total == 0) {
             return false;
         }
-        if (seedOwn(chunks, total)) {
-            return true;
-        }
-        qFlush(buf); // запас общих граней пуст (частицы рисуются первыми), но порядок с ним — как раньше
-        int[] all = new int[total];
-        for (int c = 0, at = 0; c < chunks; c++) {
-            System.arraycopy(SEED_CHUNKS[c].q, 0, all, at, SEED_CHUNKS[c].n);
-            at += SEED_CHUNKS[c].n;
-        }
-        put(buf, all);
-        return false;
+        seedLateChunks = chunks;
+        seedLateTotal = total;
+        return true;
     }
 
     /** Свой буфер видеокарты плотных частиц (один на все машины, данные кадра машины — заново), запас для передачи. */
