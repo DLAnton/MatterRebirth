@@ -733,8 +733,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
      * пол уходил в сплошной белый диск (Антон 22.11).
      */
     private void drawLights(boolean rings, int rgb, float flash, boolean charged, TileReplicator te, float partialTicks) {
-        GlStateManager.enableBlend();
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+        FieldOrder.glowOn(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
         GlStateManager.depthMask(false);
         GlStateManager.disableAlpha();
         GlStateManager.shadeModel(GL11.GL_SMOOTH);
@@ -758,8 +757,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         GlStateManager.shadeModel(GL11.GL_FLAT);
         GlStateManager.enableAlpha();
         GlStateManager.depthMask(true);
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
-        GlStateManager.disableBlend();
+        FieldOrder.glowOff();
     }
 
     /** Цвет «заряженных» излучателей: свечение цвета UU из раскадровки v5 (лампа UU #C05CD8, приглушённая). */

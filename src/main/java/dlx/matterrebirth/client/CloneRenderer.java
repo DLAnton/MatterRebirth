@@ -2455,8 +2455,7 @@ final class CloneRenderer {
             float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
             OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240, 240);
             GlStateManager.disableTexture2D();
-            GlStateManager.enableBlend();
-            GlStateManager.blendFunc(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE);
+            FieldOrder.glowOn(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE);
             GlStateManager.depthMask(false);
             GlStateManager.depthFunc(GL11.GL_LEQUAL);
             float[] front = lighten(Shimmer.color(te.getWorld()), 0.35F);

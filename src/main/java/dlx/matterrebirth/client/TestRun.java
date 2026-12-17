@@ -1317,7 +1317,6 @@ public final class TestRun {
         FieldGpu.enabled = true;
         HoldField.dbgGpuCheck = 0;
         HoldField.dbgOwnCheck = 0;
-        HoldField.dbgReuse = null;
         RenderReplicator.dbgProbe = null;
         if (wasFps >= 0) {
             net.minecraft.client.settings.GameSettings g = Minecraft.getMinecraft().gameSettings;
@@ -1533,6 +1532,22 @@ public final class TestRun {
                 GlStateManager.disableBlend();
                 d.run();
             }) - two;
+            double blendNew = probe(200, () -> { // как теперь у свечений мода (FieldOrder.glowOn / glowOff): функция до включения, возврат после выключения
+                GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+                GlStateManager.enableBlend();
+                GlStateManager.depthMask(false);
+                d.run();
+                GlStateManager.depthMask(true);
+                GlStateManager.disableBlend();
+                GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
+                d.run();
+            }) - two;
+            double blendAlpha = probe(200, () -> { // обычное смешивание по прозрачности (свечение кромки печати клона): у пака это другая программа
+                GlStateManager.enableBlend();
+                d.run();
+                GlStateManager.disableBlend();
+                d.run();
+            }) - two;
             GlStateManager.enableBlend();
             double func = probe(200, () -> {
                 GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
@@ -1637,10 +1652,10 @@ public final class TestRun {
             }) / 12;
             RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load gl cost (%s), microseconds on the processor side: drawing call of 4 vertices %.2f, of 400 vertices %.2f, "
                             + "of 4000 vertices %.2f; with the texture off: drawing call of 4 vertices %.2f, display list %.2f, range from an own buffer %.2f, the same 12 in a row with a colour each %.2f per call; "
-                            + "a state change before one drawing call and back before the next one, over two plain calls: texture off and on %.2f, additive blending with no depth writing %.2f, "
-                            + "blending function only %.2f, blending switched on again while it is on %.2f, depth writing only %.2f, lighting %.2f, alpha test %.2f, face culling %.2f, smooth shading %.2f, colour %.2f, "
+                            + "a state change before one drawing call and back before the next one, over two plain calls: texture off and on %.2f, additive blending with no depth writing %.2f "
+                            + "(the function set before switching on and restored after switching off, as the mod does now: %.2f), alpha blending %.2f, blending function only %.2f, blending switched on again while it is on %.2f, depth writing only %.2f, lighting %.2f, alpha test %.2f, face culling %.2f, smooth shading %.2f, colour %.2f, "
                             + "light map coordinates %.2f, polygon offset %.2f",
-                    mode, d4, d400, d4000, d4off, dl, range1, range12, tex, blend, func, again, depth, lighting, alpha, cull, shade, colour, lightmap, offset));
+                    mode, d4, d400, d4000, d4off, dl, range1, range12, tex, blend, blendNew, blendAlpha, func, again, depth, lighting, alpha, cull, shade, colour, lightmap, offset));
         } catch (Throwable e) {
             RenderDebug.always(machine(), "mrtest load gl cost (" + mode + "): failed - " + e);
         } finally {
@@ -1736,6 +1751,14 @@ public final class TestRun {
                     }
                 }));
             }
+            if (q == MRConfig.EffectsQuality.HIGH) {
+                // поля у машин формируются 1,6 с и в это время считаются на процессоре: окно роста начинается после них
+                // (прогон 55: окно шло сразу за развёртыванием, и в рост попадала цена формирования)
+                s.add(new Step("load (" + mode + ") HIGH: all machines start to grow, the fields form, 2.5 s (not measured)", () -> true, () -> {
+                    quality(q);
+                    loadGrow();
+                }, 2500, none));
+            }
             s.add(new Step("load (" + mode + ") " + q + ": all machines grow, stages 0-5 from 40%, 5 s", () -> true, () -> {
                 quality(q);
                 loadGrow();
@@ -1764,19 +1787,6 @@ public final class TestRun {
             if (shots) {
                 // заодно сверка своих буферов поля с массивами прежнего пути на четырёх машинах (строки «check against the vertex arrays»)
                 s.add(new Step("load (" + mode + "): overview shot, destructor", () -> true, () -> HoldField.dbgOwnCheck = 4, 600, none).shots("load_destructor" + tag, 0.5F));
-                // сравнение на глаз (и по цене): у машин в левой половине экрана волны деструктора обновляются через кадр, у
-                // остальных — каждый кадр, как было. Решение, включать ли повтор на долгих кадрах, — за Антоном
-                s.add(new Step("load (" + mode + "): destructor waves are redrawn every second frame on the LEFT half of the screen, every frame on the right (to compare by eye), 4 s", () -> true, () -> {
-                    TileReplicator te = machine();
-                    if (te != null && Minecraft.getMinecraft().player != null) {
-                        double yaw = Math.toRadians(Minecraft.getMinecraft().player.rotationYaw);
-                        HoldField.dbgReuse = new float[]{te.getPos().getX(), te.getPos().getZ(), (float) -Math.cos(yaw), (float) -Math.sin(yaw)};
-                    }
-                    loadMark();
-                }, 4000, () -> {
-                    HoldField.dbgReuse = null;
-                    loadLine("destructor, waves every second frame on the left half of the screen", mode);
-                }));
             }
             s.add(new Step("load (" + mode + "): the bodies are gone, the patterns are back, 1 s",
                     () -> machine() != null && !machine().isDecaying() && TestField.decaying() == 0 || System.currentTimeMillis() - waitStart > 25000, () -> {

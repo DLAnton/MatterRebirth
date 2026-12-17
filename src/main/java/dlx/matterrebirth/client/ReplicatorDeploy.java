@@ -254,8 +254,7 @@ public final class ReplicatorDeploy {
         // сложением: швы и вспышки загорающихся контактов
         GlStateManager.disableTexture2D();
         GlStateManager.disableCull();
-        GlStateManager.enableBlend();
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE);
+        FieldOrder.glowOn(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE);
         GlStateManager.depthMask(false);
         buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
         int n = 0;
@@ -269,8 +268,7 @@ public final class ReplicatorDeploy {
             buf.finishDrawing();
         }
         GlStateManager.depthMask(true);
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
-        GlStateManager.disableBlend();
+        FieldOrder.glowOff();
         GlStateManager.enableTexture2D();
         GlStateManager.enableCull();
         GlStateManager.enableLighting();
@@ -595,20 +593,18 @@ public final class ReplicatorDeploy {
         Tessellator tess = Tessellator.getInstance();
         BufferBuilder buf = tess.getBuffer();
         GlStateManager.disableLighting();
-        GlStateManager.enableBlend();
         GlStateManager.depthMask(false);
         GlStateManager.disableTexture2D();
         GlStateManager.disableCull();
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE);
+        FieldOrder.glowOn(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE);
         buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
         if (sweep(buf, t) > 0) {
             tess.draw();
         } else {
             buf.finishDrawing();
         }
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
         GlStateManager.depthMask(true);
-        GlStateManager.disableBlend();
+        FieldOrder.glowOff();
         GlStateManager.enableTexture2D();
         GlStateManager.enableCull();
         GlStateManager.enableLighting();

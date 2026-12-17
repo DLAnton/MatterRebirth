@@ -341,8 +341,7 @@ final class BirthEffects {
         GlStateManager.translate(CloneRenderer.CENTER_X, CloneRenderer.feetPx(te, partialTicks), CloneRenderer.CENTER_Z);
         GlStateManager.rotate(180, 0, 1, 0);
         GlStateManager.scale(CloneRenderer.SCALE, CloneRenderer.SCALE, CloneRenderer.SCALE);
-        GlStateManager.enableBlend();
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+        FieldOrder.glowOn(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
         GlStateManager.depthMask(false);
         GlStateManager.disableAlpha();
         // контур — массивами вершин из памяти, как свечение объёмного поля (HoldField): места постоянные, цвета этого кадра
@@ -371,8 +370,7 @@ final class BirthEffects {
         GlStateManager.color(1, 1, 1, 1);
         GlStateManager.enableAlpha();
         GlStateManager.depthMask(true);
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
-        FieldOrder.blendOff();
+        FieldOrder.glowOff();
         GlStateManager.popMatrix();
         dbgNs += System.nanoTime() - t0;
         dbgFrames++;
@@ -476,8 +474,7 @@ final class BirthEffects {
         if (f <= 0) {
             return;
         }
-        GlStateManager.enableBlend();
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+        FieldOrder.glowOn(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
         GlStateManager.depthMask(false);
         GlStateManager.disableAlpha();
         GlStateManager.shadeModel(GL11.GL_SMOOTH);
@@ -503,8 +500,7 @@ final class BirthEffects {
         GlStateManager.shadeModel(GL11.GL_FLAT);
         GlStateManager.enableAlpha();
         GlStateManager.depthMask(true);
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
-        GlStateManager.disableBlend();
+        FieldOrder.glowOff();
     }
 
     private static void wall(BufferBuilder buf, float[] w, float y0, float y1, float a0, float a1) {

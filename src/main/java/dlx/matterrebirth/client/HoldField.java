@@ -735,33 +735,6 @@ final class HoldField {
     static int dbgOwnFrames, dbgOwnReuse;
     static long dbgOwnVerts, dbgOwnNs;
 
-    /** Повтор кадра деструктора включается, когда кадр короче 10 мс, и выключается, когда длиннее 12,5 мс (без дёрганья у границы). */
-    private static final long QUICK_ON_NS = 10000000L, QUICK_OFF_NS = 12500000L;
-    private static long dtFrame = -1, dtLast;
-    private static boolean quickOn;
-
-    /** Короткие ли сейчас кадры: время прошлого кадра, в котором рисовалось поле (считается раз на кадр). */
-    private static boolean quick(long fr) {
-        if (fr != dtFrame) {
-            long now = System.nanoTime(), dt = dtFrame == fr - 1 ? now - dtLast : Long.MAX_VALUE;
-            quickOn = dt <= (quickOn ? QUICK_OFF_NS : QUICK_ON_NS);
-            dtFrame = fr;
-            dtLast = now;
-        }
-        return quickOn;
-    }
-
-    /**
-     * Только /mrtest load, сравнение на глаз: у машин в левой половине экрана (dbgReuse: середина x, z и вектор «вправо
-     * по экрану») волны деструктора обновляются через кадр при любой длине кадра; у остальных — по правилу quick.
-     */
-    static float[] dbgReuse;
-
-    private static boolean dbgReuseLeft(TileReplicator te) {
-        float[] d = dbgReuse;
-        return d != null && (te.getPos().getX() - d[0]) * d[2] + (te.getPos().getZ() - d[1]) * d[3] < -0.5F;
-    }
-
     /** Свой буфер машины; нет — берётся свободный или давно не показанный (OWN_IDLE кадров); null — нет и взять негде. */
     private static Own own(Field f) {
         if (ownBad) {
@@ -1498,10 +1471,10 @@ final class HoldField {
                 // он срывался, как только машин становилось две). Половина машин пересчитывается в чётные кадры, половина —
                 // в нечётные: цена кадров ровная. Машине, которой в этом кадре достаётся линза, нужны числа линзы этого
                 // кадра: она повторяет кадр, только если они ещё лежат в оболочке (последней на ней считалась она)
-                // Повтор — только пока кадры короткие (quick): тогда волны обновляются не реже ~45 раз в секунду, как у одной
-                // машины, по которой вид принят. На долгих кадрах волны считаются каждый кадр, как было при многих машинах
+                // Повтор — при любой длине кадра (Антон 17.12, прогон 55: волны через кадр и каждый кадр рядом на экране при
+                // 43 к/с — разницы не видно)
                 boolean turn = (fr + (te.getPos().hashCode() & 0x7FFF) & 1) != 0;
-                reuse = f.destroy && turn && o.made == fr - 1 && (quick(fr) || dbgReuseLeft(te)) && (!lens || !FieldLens.room() || m.owner == f && m.lensOk);
+                reuse = f.destroy && turn && o.made == fr - 1 && (!lens || !FieldLens.room() || m.owner == f && m.lensOk);
             } else {
                 reuse = f.destroy && f.alt && m.owner == f && (!lens || m.lensOk);
             }
@@ -1621,8 +1594,7 @@ final class HoldField {
         }
 
         long td = System.nanoTime();
-        GlStateManager.enableBlend();
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+        FieldOrder.glowOn(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
         GlStateManager.depthMask(false);
         GlStateManager.disableAlpha();
         GlStateManager.shadeModel(GL11.GL_SMOOTH);
@@ -1701,8 +1673,7 @@ final class HoldField {
         GlStateManager.shadeModel(GL11.GL_FLAT);
         GlStateManager.enableAlpha();
         GlStateManager.depthMask(true);
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
-        FieldOrder.blendOff();
+        FieldOrder.glowOff();
         GlStateManager.popMatrix();
         dbgDrawNs += System.nanoTime() - td;
 

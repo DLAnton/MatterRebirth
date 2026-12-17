@@ -93,10 +93,36 @@ public final class FieldOrder {
      * подбирает программу пака), и так у каждой машины по нескольку раз. Свечения всех машин в точке линзы идут подряд,
      * поэтому на время захода 0 общее состояние (смешивание включено, текстура и освещение выключены) ставится один раз:
      * отрисовщики свечений включают своё как раньше (повторное включение ничего не меняет), а возврат делают через
-     * blendOff / textureOn / lightingOn — они молчат, пока состояние держит точка линзы. Порядок вызовов отрисовки и всё
+     * glowOff / textureOn / lightingOn — они молчат, пока состояние держит точка линзы. Порядок вызовов отрисовки и всё
      * остальное состояние (функция смешивания, запись глубины, проверка прозрачности, цвет) — как было.
      */
-    private static boolean kept;
+    private static boolean kept, keptFunc;
+
+    /**
+     * Свечение сложением: включить смешивание. Функция ставится ДО включения, а в glowOff возвращается ПОСЛЕ выключения.
+     * Разбор Actinium (17.12): в фазах сущностей и блок-сущностей он подбирает программу пака заново, как только состояние
+     * становится «прозрачным» — смешивание включено и функция (SRC_ALPHA, ONE_MINUS_SRC_ALPHA), обычная у игры, — или
+     * перестаёт им быть; у пака для этого своя программа и свой кадровый буфер. Прежний порядок (включить, потом поставить
+     * сложение; вернуть обычную функцию, потом выключить) дважды на миг давал такое состояние без единой отрисовки — 4 смены
+     * программы на свечение (~21 мкс, замер «gl cost»). Состояние в момент каждой отрисовки и после свечения — то же.
+     */
+    static void glowOn(GlStateManager.SourceFactor src, GlStateManager.DestFactor dst) {
+        GlStateManager.blendFunc(src, dst);
+        GlStateManager.enableBlend();
+    }
+
+    /**
+     * Конец свечения: выключить смешивание и вернуть обычную функцию. Пока состояние держит точка линзы — ничего:
+     * смешивание остаётся включённым с функцией сложения (следующее свечение ставит свою), обычную вернёт keepEnd.
+     */
+    static void glowOff() {
+        if (kept) {
+            keptFunc = true;
+            return;
+        }
+        GlStateManager.disableBlend();
+        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
+    }
 
     private static void keepBegin() {
         GlStateManager.disableTexture2D();
@@ -111,17 +137,15 @@ public final class FieldOrder {
         }
         kept = false;
         GlStateManager.disableBlend();
+        if (keptFunc) { // свечения оставили функцию сложения: обычная — уже при выключенном смешивании
+            keptFunc = false;
+            GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
+        }
         GlStateManager.enableLighting();
         GlStateManager.enableTexture2D();
     }
 
-    /** Возврат состояния после свечения: выключить смешивание — если его не держит точка линзы. */
-    static void blendOff() {
-        if (!kept) {
-            GlStateManager.disableBlend();
-        }
-    }
-
+    /** Возврат состояния после свечения: включить текстуру и освещение — если их не держит точка линзы. */
     static void textureOn() {
         if (!kept) {
             GlStateManager.enableTexture2D();

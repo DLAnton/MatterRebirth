@@ -957,8 +957,7 @@ final class LaserProjectors {
         GlStateManager.disableLighting();
         GlStateManager.disableCull();
         GlStateManager.disableAlpha();
-        GlStateManager.enableBlend();
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+        FieldOrder.glowOn(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
         GlStateManager.depthMask(false);
         GlStateManager.shadeModel(GL11.GL_SMOOTH);
 
@@ -1011,8 +1010,7 @@ final class LaserProjectors {
 
         GlStateManager.shadeModel(GL11.GL_FLAT);
         GlStateManager.depthMask(true);
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
-        FieldOrder.blendOff(); // в точке линзы смешивание, текстуру и освещение держит FieldOrder: один раз на все машины
+        FieldOrder.glowOff(); // в точке линзы смешивание, текстуру и освещение держит FieldOrder: один раз на все машины
         GlStateManager.enableAlpha();
         GlStateManager.enableCull();
         FieldOrder.lightingOn();

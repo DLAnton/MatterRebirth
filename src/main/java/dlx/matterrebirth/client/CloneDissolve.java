@@ -890,8 +890,7 @@ public final class CloneDissolve {
         if (byVoxel ? edge > f : ke > kf) {
             OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240, 240);
             GlStateManager.disableTexture2D();
-            GlStateManager.enableBlend();
-            GlStateManager.blendFunc(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE);
+            FieldOrder.glowOn(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE);
             GlStateManager.depthMask(false);
             GlStateManager.depthFunc(GL11.GL_LEQUAL);
             float t = (now % 100_000_000_000L) / 1e9F;
@@ -1272,14 +1271,13 @@ public final class CloneDissolve {
         GlStateManager.disableCull();
         Tessellator tess = Tessellator.getInstance();
         BufferBuilder buf = tess.getBuffer();
-        GlStateManager.enableBlend();
         // Без шейдерпака крошка светится и частично закрывает то, что за ней (цвет + фон × (1 − покрытие)): яркость кадра
         // ограничена, и чистым сложением на светлом фоне (день) цвет отката терялся — красная фаза давала бледно-розовый,
         // фиолетовая — белый (Антон 15–16.12, прогон 41). Кадр шейдерпака держит яркость выше белого, сложение там цвет
         // не обрезает и даёт ореол; с покрытием пыль в нём гасла (прогон 43) — там всё как было (вид принят, прогон 26).
         boolean pack = RenderReplicator.shaderPackInUse();
         float coverK = pack ? 0 : DUST_COVER;
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.ONE, pack ? GlStateManager.DestFactor.ONE : GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
+        FieldOrder.glowOn(GlStateManager.SourceFactor.ONE, pack ? GlStateManager.DestFactor.ONE : GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
         GlStateManager.depthMask(false);
         buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
         float[] hot = mixWhite(shimmer, 0.4F), lsh = mixWhite(shimmer, 0.15F);
@@ -1339,8 +1337,7 @@ public final class CloneDissolve {
         tess.draw();
         RenderDebug.drew();
         GlStateManager.depthMask(true);
-        FieldOrder.blendOff(); // в точке линзы смешивание, текстуру и освещение держит FieldOrder: один раз на все машины
-        GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
+        FieldOrder.glowOff(); // в точке линзы смешивание, текстуру и освещение держит FieldOrder: один раз на все машины
         GlStateManager.enableCull();
         FieldOrder.lightingOn();
         FieldOrder.textureOn();
