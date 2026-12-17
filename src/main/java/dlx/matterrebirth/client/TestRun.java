@@ -1215,7 +1215,60 @@ public final class TestRun {
             lTickT0 = 0;
         }
     }
-    private static int lWorstAt, lSeedRuns0, lSeedPar0, lSpawnRuns0, lSpawnPar0, lSpawnSeeds0;
+    private static int lWorstAt, lSeedRuns0, lSeedPar0, lSpawnRuns0, lSpawnPar0, lSpawnSeeds0, lSeedOwn0, lSolidBuilt0, lSolidKept0;
+
+    /**
+     * Сторож долгих кадров (прогоны 54 и 56: одиночный кадр ~270 мс вне отрисовки мода, в «остатке кадра»): отдельный
+     * поток смотрит, давно ли закончился прошлый кадр, и если основной поток стоит дольше 80 мс — снимает, где он стоит
+     * (до трёх раз за кадр: 80, 140, 200 мс). Строку печатает основной поток в конце этого кадра.
+     */
+    private static volatile long lEndWall;
+    private static volatile String lStall;
+    private static volatile Thread lMain;
+    private static volatile boolean lWatchOn;
+
+    private static void watchStart() {
+        lMain = Thread.currentThread();
+        if (lWatchOn) {
+            return;
+        }
+        lWatchOn = true;
+        Thread w = new Thread(() -> {
+            long seen = 0;
+            int shots = 0;
+            StringBuilder sb = new StringBuilder();
+            while (lWatchOn) {
+                try {
+                    Thread.sleep(10);
+                    long end = lEndWall;
+                    Thread main = lMain;
+                    if (!lSampling || end == 0 || main == null) {
+                        continue;
+                    }
+                    if (end != seen) {
+                        seen = end;
+                        shots = 0;
+                    }
+                    long late = System.nanoTime() - end;
+                    if (shots < 3 && late > (80 + shots * 60) * 1000000L) {
+                        StackTraceElement[] st = main.getStackTrace();
+                        sb.setLength(0);
+                        sb.append(late / 1000000).append(" ms: ");
+                        for (int i = 0; i < st.length && i < 14; i++) {
+                            sb.append(i > 0 ? " < " : "").append(st[i].getClassName()).append('.').append(st[i].getMethodName()).append(':').append(st[i].getLineNumber());
+                        }
+                        String prev = lStall;
+                        lStall = prev == null ? sb.toString() : prev + " || " + sb;
+                        shots++;
+                    }
+                } catch (Throwable e) {
+                    return;
+                }
+            }
+        }, "MR test stall watch");
+        w.setDaemon(true);
+        w.start();
+    }
 
     /** Сколько всего миллисекунд работал сборщик мусора с запуска игры. */
     private static long gcMs() {
@@ -1257,6 +1310,12 @@ public final class TestRun {
             return;
         }
         long t = System.nanoTime(), m = RenderReplicator.dbgNs + FieldOrder.dbgNs;
+        lEndWall = t;
+        String stall = lStall;
+        if (stall != null) {
+            lStall = null;
+            RenderDebug.always(machine(), "mrtest load stall: the main thread stood inside one frame for over 80 ms, where it was (thread samples, newest call first): " + stall);
+        }
         loadParts(lCur);
         long gc = gcMs(), jit = jitMs();
         if (lLastT != 0 && lN < L_MOD.length) {
@@ -1312,6 +1371,7 @@ public final class TestRun {
     /** Конец прогона (и обрыв): предел кадров вернуть, поле убрать, замер снять. */
     private static void loadEnd() {
         lSampling = false;
+        lWatchOn = false;
         RenderReplicator.dbgTiming = false;
         FieldPar.enabled = true;
         FieldGpu.enabled = true;
@@ -1363,6 +1423,12 @@ public final class TestRun {
         lOwnVerts0 = HoldField.dbgOwnVerts;
         lOwnNs0 = HoldField.dbgOwnNs;
         lSeedRuns0 = CloneDissolve.dbgSeedRuns;
+        lSeedOwn0 = CloneDissolve.dbgSeedOwn;
+        lSolidBuilt0 = LaserProjectors.dbgSolidBuilt;
+        lSolidKept0 = LaserProjectors.dbgSolidKept;
+        lEndWall = 0;
+        lStall = null;
+        watchStart();
         lSeedPar0 = CloneDissolve.dbgSeedPar;
         lSpawnRuns0 = CloneDissolve.dbgSpawnRuns;
         lSpawnPar0 = CloneDissolve.dbgSpawnPar;
@@ -1467,9 +1533,11 @@ public final class TestRun {
         }
         int own = HoldField.dbgOwnFrames - lOwnFrames0, ownRe = HoldField.dbgOwnReuse - lOwnReuse0;
         RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load field buffers %s (%s): fields computed by the processor into their own buffer %.1f per screen frame, "
-                        + "frames repeated from the buffer %.1f per screen frame, %.0f KB of vertices to the video card per screen frame, writing and handing over %.3f ms per screen frame; %s",
+                        + "frames repeated from the buffer %.1f per screen frame, %.0f KB of vertices to the video card per screen frame, writing and handing over %.3f ms per screen frame; %s | "
+                        + "matter particles from their own buffer in %d of %d machine frames (%s) | vertices of moved-out projectors: built %.1f and taken ready %.1f times per screen frame (%s)",
                 what, mode, own / (double) fr, ownRe / (double) fr, (HoldField.dbgOwnVerts - lOwnVerts0) * 16 / 1024.0 / fr, (HoldField.dbgOwnNs - lOwnNs0) / 1e6 / fr,
-                HoldField.ownStatus()));
+                HoldField.ownStatus(), CloneDissolve.dbgSeedOwn - lSeedOwn0, CloneDissolve.dbgSeedRuns - lSeedRuns0, CloneDissolve.seedOwnStatus(),
+                (LaserProjectors.dbgSolidBuilt - lSolidBuilt0) / (double) fr, (LaserProjectors.dbgSolidKept - lSolidKept0) / (double) fr, LaserProjectors.fastStatus()));
         expect(n > 0, "load: no screen frames were measured in the window (" + what + ", " + mode + ")");
     }
 

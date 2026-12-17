@@ -1220,9 +1220,13 @@ public final class CloneDissolve {
             GlStateManager.disableBlend();
             GlStateManager.color(1, 1, 1, 1);
             buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
-            drawSeeds(s, buf, dt, feet, now, s.cam);
-            qFlush(buf);
-            tess.draw();
+            boolean own = drawSeeds(s, buf, dt, feet, now, s.cam);
+            if (own && qn == 0) { // частицы ушли своим буфером видеокарты, общих граней нет: буфер игры пуст
+                buf.finishDrawing();
+            } else {
+                qFlush(buf);
+                tess.draw();
+            }
             RenderDebug.drew();
         }
         // светящаяся пыль рисуется позже, в прозрачном проходе (renderDustGlow): в основном проходе шейдерпак клал облака
@@ -3096,7 +3100,7 @@ public final class CloneDissolve {
      * Шаг и отрисовка частиц роста. 17.12 (5н-Т): счёт частиц — участками на потоках FieldPar; поток вершин, счётчики и
      * удары по полю — те же и в том же порядке, что на одном потоке (сверено вне игры, fieldtest/seeds).
      */
-    private static void drawSeeds(State s, BufferBuilder buf, float dt, float feet, long now, float[] cam) {
+    private static boolean drawSeeds(State s, BufferBuilder buf, float dt, float feet, long now, float[] cam) {
         float t = (now % 100_000_000_000L) / 1e9F;
         // частицы, чей воксель напечатан или которые вошли в ткань, — долой (это меняет список: одним потоком, заранее)
         for (int i = s.seeds.size() - 1; i >= 0; i--) {
@@ -3119,7 +3123,7 @@ public final class CloneDissolve {
         }
         int count = s.seeds.size(), chunks = (count + SEED_CHUNK - 1) / SEED_CHUNK;
         if (chunks == 0) {
-            return;
+            return false;
         }
         for (int c = 0; c < chunks; c++) {
             if (SEED_CHUNKS[c] == null) {
@@ -3156,7 +3160,10 @@ public final class CloneDissolve {
             total += ch.n;
         }
         if (total == 0) {
-            return;
+            return false;
+        }
+        if (seedOwn(chunks, total)) {
+            return true;
         }
         qFlush(buf); // запас общих граней пуст (частицы рисуются первыми), но порядок с ним — как раньше
         int[] all = new int[total];
@@ -3165,6 +3172,68 @@ public final class CloneDissolve {
             at += SEED_CHUNKS[c].n;
         }
         put(buf, all);
+        return false;
+    }
+
+    /** Свой буфер видеокарты плотных частиц (один на все машины, данные кадра машины — заново), запас для передачи. */
+    private static int seedBuf;
+    private static java.nio.ByteBuffer SEED_UP;
+    private static IntBuffer SEED_UPI;
+    private static boolean seedOwnBad;
+    /** /mrtest load: кадров машин, где частицы ушли своим буфером. */
+    static int dbgSeedOwn;
+
+    static String seedOwnStatus() {
+        return seedOwnBad ? "own buffer is OFF after a failure, the game's vertex builder as before" : "own buffer ok";
+    }
+
+    /**
+     * 5н-Т (17.12): вершины плотных частиц машины (total чисел в участках SEED_CHUNKS, по 16 байт на вершину: место и цвет)
+     * — одним копированием в свой буфер видеокарты и одним вызовом отрисовки. Раньше: копия в новый массив, копия в
+     * буфер игры, копия Actinium в его буфер и, с шейдерпаком, его обход каждой вершины (касательная, середина UV) —
+     * ~7,5 нс на вершину, 70 тыс. вершин на кадр при 35 машинах. Без текстуры Actinium у своего буфера ничего не
+     * достраивает (разбор 17.12, так же рисуются светодиоды печати и поле). Вершины и их порядок — те же.
+     * false — не вышло (дальше прежним путём, насовсем).
+     */
+    private static boolean seedOwn(int chunks, int total) {
+        if (seedOwnBad || !LE) {
+            return false;
+        }
+        boolean drawn = false;
+        try {
+            if (SEED_UP == null) {
+                SEED_UP = BufferUtils.createByteBuffer(SEED_CHUNKS.length * SEED_CHUNK * 64 * 4);
+                SEED_UPI = SEED_UP.asIntBuffer();
+                seedBuf = OpenGlHelper.glGenBuffers();
+            }
+            IntBuffer ib = SEED_UPI;
+            ib.clear();
+            for (int c = 0; c < chunks; c++) {
+                ib.put(SEED_CHUNKS[c].q, 0, SEED_CHUNKS[c].n);
+            }
+            SEED_UP.clear();
+            SEED_UP.limit(total * 4);
+            OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, seedBuf);
+            OpenGlHelper.glBufferData(OpenGlHelper.GL_ARRAY_BUFFER, SEED_UP, org.lwjgl.opengl.GL15.GL_STREAM_DRAW);
+            GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 16, 0);
+            GlStateManager.glEnableClientState(GL11.GL_VERTEX_ARRAY);
+            GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 16, 12);
+            GlStateManager.glEnableClientState(GL11.GL_COLOR_ARRAY);
+            GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, total / 4);
+            drawn = true;
+            dbgSeedOwn++;
+        } catch (Throwable e) {
+            seedOwnBad = true;
+            RenderDebug.always(null, "matter particles: their own buffer on the video card failed, the game's vertex builder as before from now on: " + e);
+        }
+        try {
+            GlStateManager.glDisableClientState(GL11.GL_COLOR_ARRAY);
+            GlStateManager.glDisableClientState(GL11.GL_VERTEX_ARRAY);
+            OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
+            GlStateManager.resetColor(); // отрисовка с цветом вершин сбивает запомненный цвет (как после буфера игры)
+        } catch (Throwable ignored) {
+        }
+        return drawn;
     }
 
     /** Частицы i1…i0 (по убыванию) — в запас участка out. Список частиц здесь не меняется; каждая частица — в одном участке. */

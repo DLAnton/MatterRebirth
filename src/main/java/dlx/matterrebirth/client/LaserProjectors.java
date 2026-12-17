@@ -150,6 +150,10 @@ final class LaserProjectors {
         boolean anyBeam;
         int beamRgb;
         final Projector[] p = new Projector[8];
+        /** Вершины выдвинутых проекторов прошлой сборки и то, из чего они собраны (высота, выдвижение, цвет линзы × 8; атлас). */
+        int[] solid;
+        final int[] solidKey = new int[24];
+        int solidEpoch = -1;
         /** Отладка (RenderDebug): счётчики за секунду и за стадию, этапы выдвижения и калибровки. */
         final Dbg sec = new Dbg(), run = new Dbg();
         long dbgSecStart;
@@ -725,6 +729,7 @@ final class LaserProjectors {
             reloadHook = true; // F3+T: атлас пересобран — список спящих проекторов собрать заново (в нём координаты атласа)
             ((IReloadableResourceManager) mc.getResourceManager()).registerReloadListener(manager -> {
                 spritesOk = false;
+                spriteEpoch++;
                 if (dockedList >= 0) {
                     GLAllocation.deleteDisplayLists(dockedList);
                     dockedList = -1;
@@ -763,10 +768,47 @@ final class LaserProjectors {
             Tessellator tess = Tessellator.getInstance();
             BufferBuilder buf = tess.getBuffer();
             buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_TEX_COLOR_NORMAL);
-            for (int i = 0; i < 8; i++) {
-                Projector p = s.p[i];
-                int lens = p.on && p.show ? lit : s.out && p.out > 0.9F ? LENS_READY : LENS_OFF;
-                projector(buf, i, p.sy, smooth(p.out), lens, false);
+            if (fast == FAST_OK && buf.getVertexFormat().getIntegerSize() == 7) {
+                // те же вершины — готовыми числами; пока проекторы не сдвинулись (второй проход кадра: тени, потом
+                // основной), сборка не повторяется
+                boolean same = s.solid != null && s.solidEpoch == spriteEpoch;
+                int[] key = s.solidKey;
+                for (int i = 0; i < 8; i++) {
+                    Projector p = s.p[i];
+                    int lens = p.on && p.show ? lit : s.out && p.out > 0.9F ? LENS_READY : LENS_OFF;
+                    int a = Float.floatToRawIntBits(p.sy), b = Float.floatToRawIntBits(smooth(p.out));
+                    if (key[i * 3] != a || key[i * 3 + 1] != b || key[i * 3 + 2] != lens) {
+                        same = false;
+                        key[i * 3] = a;
+                        key[i * 3 + 1] = b;
+                        key[i * 3 + 2] = lens;
+                    }
+                }
+                if (!same) {
+                    wn = 0;
+                    for (int i = 0; i < 8; i++) {
+                        Projector p = s.p[i];
+                        projector(null, i, p.sy, smooth(p.out), key[i * 3 + 2], false);
+                    }
+                    if (s.solid == null || s.solid.length != wn) {
+                        s.solid = new int[wn];
+                    }
+                    System.arraycopy(W, 0, s.solid, 0, wn);
+                    s.solidEpoch = spriteEpoch;
+                    dbgSolidBuilt++;
+                } else {
+                    dbgSolidKept++;
+                }
+                buf.addVertexData(s.solid);
+            } else {
+                for (int i = 0; i < 8; i++) {
+                    Projector p = s.p[i];
+                    int lens = p.on && p.show ? lit : s.out && p.out > 0.9F ? LENS_READY : LENS_OFF;
+                    projector(buf, i, p.sy, smooth(p.out), lens, false);
+                }
+                if (fast >= 0 && fast < FAST_OK) {
+                    fastCheck(buf, s, lit);
+                }
             }
             tess.draw();
             RenderDebug.drew();
@@ -774,6 +816,79 @@ final class LaserProjectors {
         GlStateManager.enableCull();
         GlStateManager.enableLighting();
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
+    }
+
+    /**
+     * 5н-Т (17.12): быстрая запись вершин проекторов. Формат буфера игры POSITION_TEX_COLOR_NORMAL — 7 чисел на вершину:
+     * место (3), текстура (2), цвет (байты r, g, b, a), нормаль (3 байта и пустой). vtx с buf == null пишет те же числа в
+     * запас W (без цепочки вызовов буфера игры на каждую вершину), запас уходит в буфер одним addVertexData. Первые
+     * FAST_OK сборок идут прежним путём и сверяются число в число с быстрой записью (fastCheck): разошлось или сверка не
+     * вышла — быстрый путь выключен насовсем.
+     */
+    private static final int[] W = new int[8 * 64 * 7];
+    private static int wn;
+    private static final int FAST_OK = 3;
+    private static int fast = java.nio.ByteOrder.nativeOrder() == java.nio.ByteOrder.LITTLE_ENDIAN ? 0 : -1;
+    private static int spriteEpoch;
+    /** /mrtest load: сборок вершин выдвинутых проекторов и заходов, где взяты готовые. */
+    static int dbgSolidBuilt, dbgSolidKept;
+
+    static String fastStatus() {
+        return fast == FAST_OK ? "fast writer ok" : fast < 0 ? "fast writer is OFF, the game's vertex builder as before" : "fast writer is being checked";
+    }
+
+    private static void vtx(BufferBuilder buf, float x, float y, float z, float u, float v, float r, float g, float b, float nx, float ny, float nz) {
+        if (buf != null) {
+            buf.pos(x, y, z).tex(u, v).color(r, g, b, 1F).normal(nx, ny, nz).endVertex();
+            return;
+        }
+        int[] w = W;
+        int n = wn;
+        w[n] = Float.floatToRawIntBits(x);
+        w[n + 1] = Float.floatToRawIntBits(y);
+        w[n + 2] = Float.floatToRawIntBits(z);
+        w[n + 3] = Float.floatToRawIntBits(u);
+        w[n + 4] = Float.floatToRawIntBits(v);
+        w[n + 5] = 0xFF000000 | ((int) (b * 255.0F) & 255) << 16 | ((int) (g * 255.0F) & 255) << 8 | ((int) (r * 255.0F) & 255);
+        w[n + 6] = ((int) (nz * 127.0F) & 255) << 16 | ((int) (ny * 127.0F) & 255) << 8 | ((int) (nx * 127.0F) & 255);
+        wn = n + 7;
+    }
+
+    /** Сверка: вершины, только что собранные буфером игры (ещё не нарисованы), против быстрой записи тех же проекторов. */
+    private static void fastCheck(BufferBuilder buf, State s, int lit) {
+        try {
+            int count = buf.getVertexCount();
+            wn = 0;
+            for (int i = 0; i < 8; i++) {
+                Projector p = s.p[i];
+                int lens = p.on && p.show ? lit : s.out && p.out > 0.9F ? LENS_READY : LENS_OFF;
+                projector(null, i, p.sy, smooth(p.out), lens, false);
+            }
+            int diff = 0;
+            if (buf.getVertexFormat().getIntegerSize() != 7 || wn != count * 7) {
+                diff = -1;
+            } else {
+                java.nio.IntBuffer ib = buf.getByteBuffer().asIntBuffer();
+                for (int k = 0; k < wn; k++) {
+                    int a = ib.get(k), b = W[k];
+                    if (k % 7 == 6) { // четвёртый байт нормали — пустой, игра его не пишет
+                        a &= 0xFFFFFF;
+                        b &= 0xFFFFFF;
+                    }
+                    if (a != b) {
+                        diff++;
+                    }
+                }
+            }
+            fast = diff == 0 ? fast + 1 : -1;
+            RenderDebug.always(null, "projector vertices: fast writer against the game's vertex builder, " + count + " vertices: "
+                    + (diff == 0 ? "0 numbers differ" + (fast == FAST_OK ? ", fast writer is on from now" : "")
+                    : (diff < 0 ? "the format or the count is different (" + buf.getVertexFormat().getIntegerSize() + " numbers per vertex, " + wn + " written)"
+                    : diff + " numbers differ") + " - fast writer stays off"));
+        } catch (Throwable e) {
+            fast = -1;
+            RenderDebug.always(null, "projector vertices: the check of the fast writer failed, it stays off: " + e);
+        }
     }
 
     private static void sprites(Minecraft mc) {
@@ -864,10 +979,10 @@ final class LaserProjectors {
         }
         // лицо линзы — плитка с ободком (нижняя правая четверть текстуры), бока, верх и низ — белая плитка
         float lu0 = pu0 + pdu * 0.5F, lu1 = pu0 + pdu, lv0 = pv0 + pdv * 0.5F, lv1 = pv0 + pdv;
-        buf.pos(c[4][0], c[4][1], c[4][2]).tex(lu0, lv1).color(lr, lg, lb, 1F).normal(fzx, 0, fzz).endVertex();
-        buf.pos(c[5][0], c[5][1], c[5][2]).tex(lu1, lv1).color(lr, lg, lb, 1F).normal(fzx, 0, fzz).endVertex();
-        buf.pos(c[7][0], c[7][1], c[7][2]).tex(lu1, lv0).color(lr, lg, lb, 1F).normal(fzx, 0, fzz).endVertex();
-        buf.pos(c[6][0], c[6][1], c[6][2]).tex(lu0, lv0).color(lr, lg, lb, 1F).normal(fzx, 0, fzz).endVertex();
+        vtx(buf, c[4][0], c[4][1], c[4][2], lu0, lv1, lr, lg, lb, fzx, 0, fzz);
+        vtx(buf, c[5][0], c[5][1], c[5][2], lu1, lv1, lr, lg, lb, fzx, 0, fzz);
+        vtx(buf, c[7][0], c[7][1], c[7][2], lu1, lv0, lr, lg, lb, fzx, 0, fzz);
+        vtx(buf, c[6][0], c[6][1], c[6][2], lu0, lv0, lr, lg, lb, fzx, 0, fzz);
         white(buf, c[1], c[3], c[7], c[5], lr * 0.7F, lg * 0.7F, lb * 0.7F, fxx, 0, fxz);             // бок +x
         white(buf, c[0], c[4], c[6], c[2], lr * 0.7F, lg * 0.7F, lb * 0.7F, -fxx, 0, -fxz);           // бок −x
         white(buf, c[2], c[6], c[7], c[3], lr, lg, lb, 0, 1, 0);                                     // верх
@@ -893,16 +1008,15 @@ final class LaserProjectors {
 
     /** Вершина корпуса в местных осях (s, t) текущего проектора; u, v — тексели текстуры проектора (0..32). */
     private static void pv(BufferBuilder buf, float s, float t, float y, float u, float v, float shade, float ns, float ny, float nt) {
-        buf.pos(qx + s * qix, y, qz + t * qiz).tex(pu0 + pdu * u / 32, pv0 + pdv * v / 32).color(shade, shade, shade, 1F)
-                .normal(ns * qix, ny, nt * qiz).endVertex();
+        vtx(buf, qx + s * qix, y, qz + t * qiz, pu0 + pdu * u / 32, pv0 + pdv * v / 32, shade, shade, shade, ns * qix, ny, nt * qiz);
     }
 
     private static void white(BufferBuilder buf, float[] a, float[] b, float[] c, float[] d, float r, float g, float bl,
                               float nx, float ny, float nz) {
-        buf.pos(a[0], a[1], a[2]).tex(wu, wv).color(r, g, bl, 1F).normal(nx, ny, nz).endVertex();
-        buf.pos(b[0], b[1], b[2]).tex(wu, wv).color(r, g, bl, 1F).normal(nx, ny, nz).endVertex();
-        buf.pos(c[0], c[1], c[2]).tex(wu, wv).color(r, g, bl, 1F).normal(nx, ny, nz).endVertex();
-        buf.pos(d[0], d[1], d[2]).tex(wu, wv).color(r, g, bl, 1F).normal(nx, ny, nz).endVertex();
+        vtx(buf, a[0], a[1], a[2], wu, wv, r, g, bl, nx, ny, nz);
+        vtx(buf, b[0], b[1], b[2], wu, wv, r, g, bl, nx, ny, nz);
+        vtx(buf, c[0], c[1], c[2], wu, wv, r, g, bl, nx, ny, nz);
+        vtx(buf, d[0], d[1], d[2], wu, wv, r, g, bl, nx, ny, nz);
     }
 
     // --- прозрачный проход: лучи ---
