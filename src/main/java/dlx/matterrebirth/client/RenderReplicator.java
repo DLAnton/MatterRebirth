@@ -738,20 +738,21 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         GlStateManager.disableAlpha();
         GlStateManager.shadeModel(GL11.GL_SMOOTH);
 
-        Tessellator tess = Tessellator.getInstance();
-        BufferBuilder buf = tess.getBuffer();
-        buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
-        if (rings) {
-            float r = (rgb >> 16 & 255) / 255F, g = (rgb >> 8 & 255) / 255F, b = (rgb & 255) / 255F;
-            // на 1/10 пикселя над полом и под потолком: дальше не мерцает
-            // flash — вспышка при включении в конце развёртывания (5и), иначе 1
-            ring(buf, 2.1, 2.9 / OCT, 3.75 / OCT, 5.2 / OCT, 8, Math.PI / 8, r, g, b, 0.25F * flash); // восьмиугольник, стороны по осям
-            ring(buf, 29.9, 2.4, 3.5, 5.2, 4, 0, r, g, b, Math.min(1, 0.5F * flash)); // 4 отрезка — ромб, вершины на осях
-        }
+        float r = (rgb >> 16 & 255) / 255F, g = (rgb >> 8 & 255) / 255F, b = (rgb & 255) / 255F;
+        float breath = 0;
         if (charged) {
-            charge(buf, te, partialTicks);
+            float time = te.getWorld().getTotalWorldTime() % CHARGE_TICKS + partialTicks;
+            breath = 0.85F + 0.15F * (float) Math.sin(Math.PI * 2 * time / CHARGE_TICKS);
         }
-        tess.draw();
+        // первые сборки — буфером игры со сверкой, дальше те же грани готовыми числами в свой буфер видеокарты (OwnQuads)
+        BufferBuilder buf = OwnQuads.start(lightsFast);
+        lightQuads(buf, rings, r, g, b, flash, charged, breath);
+        if (buf != null && OwnQuads.checking(lightsFast)) {
+            OwnQuads.begin();
+            lightQuads(null, rings, r, g, b, flash, charged, breath);
+            lightsFast = OwnQuads.check(lightsFast, buf, "glow of the rings");
+        }
+        OwnQuads.end(buf);
         RenderDebug.drew();
 
         GlStateManager.shadeModel(GL11.GL_FLAT);
@@ -760,59 +761,85 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         FieldOrder.glowOff();
     }
 
+    /** Быстрая запись граней ореола (OwnQuads): состояние сверки с буфером игры. */
+    private static int lightsFast;
+
+    static String lightsStatus() {
+        return OwnQuads.status(lightsFast);
+    }
+
+    /** Все грани ореола одной машины: кольца пола и потолка, диски «заряда». buf == null — в запас OwnQuads. */
+    private static void lightQuads(BufferBuilder buf, boolean rings, float r, float g, float b, float flash, boolean charged, float breath) {
+        if (rings) {
+            // на 1/10 пикселя над полом и под потолком: дальше не мерцает
+            // flash — вспышка при включении в конце развёртывания (5и), иначе 1
+            ring(buf, 2.1F, 2.9 / OCT, 3.75 / OCT, 5.2 / OCT, OCT_C, OCT_S, r, g, b, 0.25F * flash); // восьмиугольник, стороны по осям
+            ring(buf, 29.9F, 2.4, 3.5, 5.2, DIA_C, DIA_S, r, g, b, Math.min(1, 0.5F * flash)); // 4 отрезка — ромб, вершины на осях
+        }
+        if (charged) {
+            // 5н-6 (Антон 06.12): жидкой UU в колбе нет; пока в баке есть UU, ядро излучателя на потолке и середина кольца
+            // на полу слабо светятся фиолетовым и медленно «дышат» (яркость 70..100 %). Четыре мягких диска, как в
+            // раскадровке: ядро и ореол у потолка, ядро и ореол у пола; высоты свои, не на плоскостях ореола колец
+            disc(buf, 29.8F, 1.5, 0.9F * breath);
+            disc(buf, 29.75F, 3.8, 0.3F * breath);
+            disc(buf, 2.2F, 3.0, 0.22F * breath);
+            disc(buf, 2.15F, 5.0, 0.07F * breath);
+        }
+    }
+
     /** Цвет «заряженных» излучателей: свечение цвета UU из раскадровки v5 (лампа UU #C05CD8, приглушённая). */
     private static final float CHARGE_R = 150 / 255F, CHARGE_G = 52 / 255F, CHARGE_B = 190 / 255F;
     /** «Дыхание» заряженных излучателей, тиков на период (4 с). */
     private static final int CHARGE_TICKS = 80;
 
+    /** Восьмиугольник: от середины стороны до вершины в 1 / cos 22,5° дальше. */
+    private static final double OCT = Math.cos(Math.PI / 8);
+
     /**
-     * 5н-6 (Антон 06.12): жидкой UU в колбе нет; пока в баке есть UU, ядро излучателя на потолке и середина кольца на
-     * полу слабо светятся фиолетовым и медленно «дышат» (яркость 70..100 %). Четыре мягких диска, как в раскадровке:
-     * ядро и ореол у потолка, ядро и ореол у пола; высоты свои, не на плоскостях ореола колец (2,1 и 29,9).
+     * Косинусы и синусы вершин многоугольника (n отрезков, n + 1 вершина, первая под углом phase от оси x): считаются
+     * один раз теми же выражениями, что раньше считались на каждую машину в каждом кадре.
      */
-    private static void charge(BufferBuilder buf, TileReplicator te, float partialTicks) {
-        float time = te.getWorld().getTotalWorldTime() % CHARGE_TICKS + partialTicks;
-        float b = 0.85F + 0.15F * (float) Math.sin(Math.PI * 2 * time / CHARGE_TICKS);
-        disc(buf, 29.8, 1.5, 0.9F * b);
-        disc(buf, 29.75, 3.8, 0.3F * b);
-        disc(buf, 2.2, 3.0, 0.22F * b);
-        disc(buf, 2.15, 5.0, 0.07F * b);
+    private static double[] corners(int n, double phase, boolean sin) {
+        double[] a = new double[n + 1];
+        for (int i = 0; i <= n; i++) {
+            double t = phase + Math.PI * 2 * i / n;
+            a[i] = sin ? Math.sin(t) : Math.cos(t);
+        }
+        return a;
     }
 
+    private static final double[] OCT_C = corners(8, Math.PI / 8, false), OCT_S = corners(8, Math.PI / 8, true);
+    private static final double[] DIA_C = corners(4, 0, false), DIA_S = corners(4, 0, true);
+    private static final double[] DISC_C = corners(16, 0, false), DISC_S = corners(16, 0, true);
+
     /** Мягкий диск на высоте y: яркость a в центре, 35 % на половине радиуса, ноль на краю (16 отрезков). */
-    private static void disc(BufferBuilder buf, double y, double radius, float a) {
-        int n = 16;
-        for (int i = 0; i < n; i++) {
-            double t0 = Math.PI * 2 * i / n, t1 = Math.PI * 2 * (i + 1) / n;
-            double c0 = Math.cos(t0), s0 = Math.sin(t0), c1 = Math.cos(t1), s1 = Math.sin(t1);
+    private static void disc(BufferBuilder buf, float y, double radius, float a) {
+        for (int i = 0; i < 16; i++) {
+            double c0 = DISC_C[i], s0 = DISC_S[i], c1 = DISC_C[i + 1], s1 = DISC_S[i + 1];
             band(buf, y, c0, s0, c1, s1, 0, radius / 2, CHARGE_R, CHARGE_G, CHARGE_B, a, a * 0.35F);
             band(buf, y, c0, s0, c1, s1, radius / 2, radius, CHARGE_R, CHARGE_G, CHARGE_B, a * 0.35F, 0F);
         }
     }
 
-    /** Восьмиугольник: от середины стороны до вершины в 1 / cos 22,5° дальше. */
-    private static final double OCT = Math.cos(Math.PI / 8);
-
     /**
      * Плоское многоугольное кольцо на высоте y вокруг центра (8, 8): от r0 (прозрачно) к r1 (яркость a) и к r2
-     * (снова прозрачно). Радиусы — до вершин; n отрезков, первая вершина под углом phase от оси x.
+     * (снова прозрачно). Радиусы — до вершин; cs, sn — косинусы и синусы вершин (corners).
      */
-    private static void ring(BufferBuilder buf, double y, double r0, double r1, double r2, int n, double phase,
+    private static void ring(BufferBuilder buf, float y, double r0, double r1, double r2, double[] cs, double[] sn,
                              float r, float g, float b, float a) {
-        for (int i = 0; i < n; i++) {
-            double t0 = phase + Math.PI * 2 * i / n, t1 = phase + Math.PI * 2 * (i + 1) / n;
-            double c0 = Math.cos(t0), s0 = Math.sin(t0), c1 = Math.cos(t1), s1 = Math.sin(t1);
+        for (int i = 0; i + 1 < cs.length; i++) {
+            double c0 = cs[i], s0 = sn[i], c1 = cs[i + 1], s1 = sn[i + 1];
             band(buf, y, c0, s0, c1, s1, r0, r1, r, g, b, 0F, a);
             band(buf, y, c0, s0, c1, s1, r1, r2, r, g, b, a, 0F);
         }
     }
 
-    private static void band(BufferBuilder buf, double y, double c0, double s0, double c1, double s1,
+    private static void band(BufferBuilder buf, float y, double c0, double s0, double c1, double s1,
                              double ra, double rb, float r, float g, float b, float aa, float ab) {
-        buf.pos(8 + c0 * ra, y, 8 + s0 * ra).color(r, g, b, aa).endVertex();
-        buf.pos(8 + c1 * ra, y, 8 + s1 * ra).color(r, g, b, aa).endVertex();
-        buf.pos(8 + c1 * rb, y, 8 + s1 * rb).color(r, g, b, ab).endVertex();
-        buf.pos(8 + c0 * rb, y, 8 + s0 * rb).color(r, g, b, ab).endVertex();
+        OwnQuads.v(buf, (float) (8 + c0 * ra), y, (float) (8 + s0 * ra), r, g, b, aa);
+        OwnQuads.v(buf, (float) (8 + c1 * ra), y, (float) (8 + s1 * ra), r, g, b, aa);
+        OwnQuads.v(buf, (float) (8 + c1 * rb), y, (float) (8 + s1 * rb), r, g, b, ab);
+        OwnQuads.v(buf, (float) (8 + c0 * rb), y, (float) (8 + s0 * rb), r, g, b, ab);
     }
 
     @Override

@@ -3224,7 +3224,7 @@ public final class CloneDissolve {
             dbgSeedOwn++;
         } catch (Throwable e) {
             seedOwnBad = true;
-            RenderDebug.always(null, "matter particles: their own buffer on the video card failed, the game's vertex builder as before from now on: " + e);
+            RenderDebug.must(null, "matter particles: their own buffer on the video card failed, the game's vertex builder as before from now on: " + e);
         }
         try {
             GlStateManager.glDisableClientState(GL11.GL_COLOR_ARRAY);

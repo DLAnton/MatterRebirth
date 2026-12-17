@@ -93,7 +93,7 @@ final class FieldGpu {
         failed = true;
         reason = why;
         n = 0;
-        RenderDebug.always(null, "holding field on the video card is off until the game restarts, the processor computes it: " + why);
+        RenderDebug.must(null, "holding field on the video card is off until the game restarts, the processor computes it: " + why);
     }
 
     /**

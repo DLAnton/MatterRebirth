@@ -782,7 +782,7 @@ final class HoldField {
 
     private static void ownFail(Throwable e) {
         ownBad = true;
-        RenderDebug.always(null, "holding field: its own buffer on the video card failed, vertex arrays as before from now on: " + e);
+        RenderDebug.must(null, "holding field: its own buffer on the video card failed, vertex arrays as before from now on: " + e);
     }
 
     /**
@@ -1665,7 +1665,7 @@ final class HoldField {
             }
         } catch (Throwable e) {
             arraysBad = true;
-            RenderDebug.always(te, "holding field: drawing from vertex arrays failed, field is not drawn: " + e);
+            RenderDebug.must(te, "holding field: drawing from vertex arrays failed, field is not drawn: " + e);
         }
         gpuEnd();
         GlStateManager.resetColor();

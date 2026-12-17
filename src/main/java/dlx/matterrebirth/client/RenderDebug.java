@@ -206,13 +206,30 @@ final class RenderDebug {
      */
     static long writeNs;
 
+    /** Идёт окно замера теста (/mrtest load): журнал отладки на это время выключен, но строки must пишутся. */
+    static boolean testWindow;
+
+    /**
+     * Строка, которую нельзя потерять в окне замера: сверка быстрых путей, сбой своего буфера, сторож долгих кадров.
+     * Прогон 57: сверки проекторов и строка сторожа попали в окно замера и не записались (always молчит без debugLog).
+     */
+    static void must(TileReplicator te, String text) {
+        if (on() || testWindow) {
+            put(te, text);
+        }
+    }
+
     static void always(TileReplicator te, String text) {
         if (on()) {
-            long t = te != null && te.getWorld() != null ? te.getWorld().getTotalWorldTime() : -1;
-            long w0 = System.nanoTime();
-            write("[MR-render " + where(te) + (t >= 0 ? " t" + t : "") + "] " + text);
-            writeNs += System.nanoTime() - w0;
+            put(te, text);
         }
+    }
+
+    private static void put(TileReplicator te, String text) {
+        long t = te != null && te.getWorld() != null ? te.getWorld().getTotalWorldTime() : -1;
+        long w0 = System.nanoTime();
+        write("[MR-render " + where(te) + (t >= 0 ? " t" + t : "") + "] " + text);
+        writeNs += System.nanoTime() - w0;
     }
 
     /** Перезагрузка ресурсов (F3+T): прежние строки по ключам — снова, чтобы было видно, что всё пересобралось. */

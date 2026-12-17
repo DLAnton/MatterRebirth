@@ -140,6 +140,8 @@ final class LaserProjectors {
     }
 
     private static final class State {
+        /** Кадр экрана (FieldOrder.frame), в котором положения уже обновлены. */
+        long frame = -1;
         long last;
         boolean out;
         float since, offFor;
@@ -330,6 +332,14 @@ final class LaserProjectors {
 
     /** Обновить положения (раз за кадр, в основном проходе). */
     private static void update(TileReplicator te, State s, float partialTicks) {
+        long fr = FieldOrder.frame();
+        if (s.frame == fr) {
+            // второй проход того же кадра (карта теней пака, потом основной): положения те же. Прогон 57: шаг шёл в
+            // каждом проходе по своему времени, проекторы между проходами сдвигались на доли пикселя, и готовые
+            // вершины первого прохода во втором не годились (собрано 60 раз за кадр, взято готовыми 0)
+            return;
+        }
+        s.frame = fr;
         long now = System.nanoTime();
         float dt = s.last == 0 ? -1 : (now - s.last) / 1e9F;
         s.last = now;
@@ -881,13 +891,13 @@ final class LaserProjectors {
                 }
             }
             fast = diff == 0 ? fast + 1 : -1;
-            RenderDebug.always(null, "projector vertices: fast writer against the game's vertex builder, " + count + " vertices: "
+            RenderDebug.must(null, "projector vertices: fast writer against the game's vertex builder, " + count + " vertices: "
                     + (diff == 0 ? "0 numbers differ" + (fast == FAST_OK ? ", fast writer is on from now" : "")
                     : (diff < 0 ? "the format or the count is different (" + buf.getVertexFormat().getIntegerSize() + " numbers per vertex, " + wn + " written)"
                     : diff + " numbers differ") + " - fast writer stays off"));
         } catch (Throwable e) {
             fast = -1;
-            RenderDebug.always(null, "projector vertices: the check of the fast writer failed, it stays off: " + e);
+            RenderDebug.must(null, "projector vertices: the check of the fast writer failed, it stays off: " + e);
         }
     }
 
@@ -1075,9 +1085,36 @@ final class LaserProjectors {
         GlStateManager.depthMask(false);
         GlStateManager.shadeModel(GL11.GL_SMOOTH);
 
-        Tessellator tess = Tessellator.getInstance();
-        BufferBuilder buf = tess.getBuffer();
-        buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_COLOR);
+        // первые сборки — буфером игры со сверкой, дальше те же грани готовыми числами в свой буфер видеокарты (OwnQuads)
+        BufferBuilder buf = OwnQuads.start(beamFast);
+        beamQuads(buf, s, part, t, coreRgb, haloRgb, spotRgb);
+        if (buf != null && OwnQuads.checking(beamFast)) {
+            OwnQuads.begin();
+            beamQuads(null, s, part, t, coreRgb, haloRgb, spotRgb);
+            beamFast = OwnQuads.check(beamFast, buf, "beams of the projectors");
+        }
+        OwnQuads.end(buf);
+        RenderDebug.drew();
+
+        GlStateManager.shadeModel(GL11.GL_FLAT);
+        GlStateManager.depthMask(true);
+        FieldOrder.glowOff(); // в точке линзы смешивание, текстуру и освещение держит FieldOrder: один раз на все машины
+        GlStateManager.enableAlpha();
+        GlStateManager.enableCull();
+        FieldOrder.lightingOn();
+        FieldOrder.textureOn();
+        OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
+    }
+
+    /** Быстрая запись граней лучей (OwnQuads): состояние сверки с буфером игры. */
+    private static int beamFast;
+
+    static String beamStatus() {
+        return OwnQuads.status(beamFast);
+    }
+
+    /** Грани лучей, вспышек и пятен машины: в буфер игры (buf) или в запас OwnQuads (buf == null). */
+    private static void beamQuads(BufferBuilder buf, State s, int part, float t, int coreRgb, int haloRgb, int spotRgb) {
         for (int i = 0; i < 8; i++) {
             Projector p = s.p[i];
             if (!p.on || !p.show) {
@@ -1119,17 +1156,6 @@ final class LaserProjectors {
                 spot(buf, p.st, spotRgb, 0.65F * (1.1F + 0.25F * (float) Math.sin(t * 23 + i)) / 1.1F, 0.9F * fl);
             }
         }
-        tess.draw();
-        RenderDebug.drew();
-
-        GlStateManager.shadeModel(GL11.GL_FLAT);
-        GlStateManager.depthMask(true);
-        FieldOrder.glowOff(); // в точке линзы смешивание, текстуру и освещение держит FieldOrder: один раз на все машины
-        GlStateManager.enableAlpha();
-        GlStateManager.enableCull();
-        FieldOrder.lightingOn();
-        FieldOrder.textureOn();
-        OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
     }
 
     /** Стержень (2 квада крест-накрест) и ореол (по 2 полуквада в каждой плоскости, к краю гаснет). */
@@ -1170,16 +1196,16 @@ final class LaserProjectors {
         for (float[] v : axes) {
             for (int sgn = -1; sgn <= 1; sgn += 2) {
                 float vx = v[0] * hr * sgn, vy = v[1] * hr * sgn, vz = v[2] * hr * sgn;
-                buf.pos(ox, oy, oz).color(hR, hG, hB, ha).endVertex();
-                buf.pos(e[0], e[1], e[2]).color(hR, hG, hB, ha).endVertex();
-                buf.pos(e[0] + vx, e[1] + vy, e[2] + vz).color(hR, hG, hB, 0F).endVertex();
-                buf.pos(ox + vx, oy + vy, oz + vz).color(hR, hG, hB, 0F).endVertex();
+                OwnQuads.v(buf, ox, oy, oz, hR, hG, hB, ha);
+                OwnQuads.v(buf, e[0], e[1], e[2], hR, hG, hB, ha);
+                OwnQuads.v(buf, e[0] + vx, e[1] + vy, e[2] + vz, hR, hG, hB, 0F);
+                OwnQuads.v(buf, ox + vx, oy + vy, oz + vz, hR, hG, hB, 0F);
             }
             float vx = v[0] * cr, vy = v[1] * cr, vz = v[2] * cr;
-            buf.pos(ox - vx, oy - vy, oz - vz).color(cR, cG, cB, ca).endVertex();
-            buf.pos(e[0] - vx, e[1] - vy, e[2] - vz).color(cR, cG, cB, ca).endVertex();
-            buf.pos(e[0] + vx, e[1] + vy, e[2] + vz).color(cR, cG, cB, ca).endVertex();
-            buf.pos(ox + vx, oy + vy, oz + vz).color(cR, cG, cB, ca).endVertex();
+            OwnQuads.v(buf, ox - vx, oy - vy, oz - vz, cR, cG, cB, ca);
+            OwnQuads.v(buf, e[0] - vx, e[1] - vy, e[2] - vz, cR, cG, cB, ca);
+            OwnQuads.v(buf, e[0] + vx, e[1] + vy, e[2] + vz, cR, cG, cB, ca);
+            OwnQuads.v(buf, ox + vx, oy + vy, oz + vz, cR, cG, cB, ca);
         }
     }
 
@@ -1193,7 +1219,7 @@ final class LaserProjectors {
                 {x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0}, {x1, y0, z0, x1, y1, z0, x1, y1, z1, x1, y0, z1}};
         for (float[] v : q) {
             for (int k = 0; k < 4; k++) {
-                buf.pos(v[k * 3], v[k * 3 + 1], v[k * 3 + 2]).color(cr, cg, cb, a).endVertex();
+                OwnQuads.v(buf, v[k * 3], v[k * 3 + 1], v[k * 3 + 2], cr, cg, cb, a);
             }
         }
     }
@@ -1204,10 +1230,10 @@ final class LaserProjectors {
         for (float[][] tips : SPOT_TIPS) {
             for (int k = 0; k < 4; k++) {
                 float[] p = tips[k], q = tips[(k + 1) % 4];
-                buf.pos(c[0], c[1], c[2]).color(cr, cg, cb, a).endVertex();
-                buf.pos(c[0] + p[0] * r, c[1] + p[1] * r, c[2] + p[2] * r).color(cr, cg, cb, 0F).endVertex();
-                buf.pos(c[0] + q[0] * r, c[1] + q[1] * r, c[2] + q[2] * r).color(cr, cg, cb, 0F).endVertex();
-                buf.pos(c[0], c[1], c[2]).color(cr, cg, cb, a).endVertex();
+                OwnQuads.v(buf, c[0], c[1], c[2], cr, cg, cb, a);
+                OwnQuads.v(buf, c[0] + p[0] * r, c[1] + p[1] * r, c[2] + p[2] * r, cr, cg, cb, 0F);
+                OwnQuads.v(buf, c[0] + q[0] * r, c[1] + q[1] * r, c[2] + q[2] * r, cr, cg, cb, 0F);
+                OwnQuads.v(buf, c[0], c[1], c[2], cr, cg, cb, a);
             }
         }
     }

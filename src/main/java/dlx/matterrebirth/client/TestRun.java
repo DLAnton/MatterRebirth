@@ -1314,7 +1314,7 @@ public final class TestRun {
         String stall = lStall;
         if (stall != null) {
             lStall = null;
-            RenderDebug.always(machine(), "mrtest load stall: the main thread stood inside one frame for over 80 ms, where it was (thread samples, newest call first): " + stall);
+            RenderDebug.must(machine(), "mrtest load stall: the main thread stood inside one frame for over 80 ms, where it was (thread samples, newest call first): " + stall);
         }
         loadParts(lCur);
         long gc = gcMs(), jit = jitMs();
@@ -1372,6 +1372,7 @@ public final class TestRun {
     private static void loadEnd() {
         lSampling = false;
         lWatchOn = false;
+        RenderDebug.testWindow = false;
         RenderReplicator.dbgTiming = false;
         FieldPar.enabled = true;
         FieldGpu.enabled = true;
@@ -1434,6 +1435,7 @@ public final class TestRun {
         lSpawnPar0 = CloneDissolve.dbgSpawnPar;
         lSpawnSeeds0 = CloneDissolve.dbgSpawnSeeds;
         MRConfig.DEBUG.debugLog = false;
+        RenderDebug.testWindow = true;
         RenderReplicator.dbgTiming = true;
         lSampling = true;
     }
@@ -1445,6 +1447,7 @@ public final class TestRun {
     private static void loadLine(String what, String mode) {
         lSampling = false;
         RenderReplicator.dbgTiming = false;
+        RenderDebug.testWindow = false;
         MRConfig.DEBUG.debugLog = true;
         int n = lN;
         long modSum = 0, frameSum = 0;
@@ -1534,10 +1537,12 @@ public final class TestRun {
         int own = HoldField.dbgOwnFrames - lOwnFrames0, ownRe = HoldField.dbgOwnReuse - lOwnReuse0;
         RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load field buffers %s (%s): fields computed by the processor into their own buffer %.1f per screen frame, "
                         + "frames repeated from the buffer %.1f per screen frame, %.0f KB of vertices to the video card per screen frame, writing and handing over %.3f ms per screen frame; %s | "
-                        + "matter particles from their own buffer in %d of %d machine frames (%s) | vertices of moved-out projectors: built %.1f and taken ready %.1f times per screen frame (%s)",
+                        + "matter particles from their own buffer in %d of %d machine frames (%s) | vertices of moved-out projectors: built %.1f and taken ready %.1f times per screen frame (%s) | "
+                        + "fast writers of glow quads: beams of the projectors - %s, glow of the rings - %s; %s",
                 what, mode, own / (double) fr, ownRe / (double) fr, (HoldField.dbgOwnVerts - lOwnVerts0) * 16 / 1024.0 / fr, (HoldField.dbgOwnNs - lOwnNs0) / 1e6 / fr,
                 HoldField.ownStatus(), CloneDissolve.dbgSeedOwn - lSeedOwn0, CloneDissolve.dbgSeedRuns - lSeedRuns0, CloneDissolve.seedOwnStatus(),
-                (LaserProjectors.dbgSolidBuilt - lSolidBuilt0) / (double) fr, (LaserProjectors.dbgSolidKept - lSolidKept0) / (double) fr, LaserProjectors.fastStatus()));
+                (LaserProjectors.dbgSolidBuilt - lSolidBuilt0) / (double) fr, (LaserProjectors.dbgSolidKept - lSolidKept0) / (double) fr, LaserProjectors.fastStatus(),
+                LaserProjectors.beamStatus(), RenderReplicator.lightsStatus(), OwnQuads.status()));
         expect(n > 0, "load: no screen frames were measured in the window (" + what + ", " + mode + ")");
     }
 
@@ -2514,10 +2519,13 @@ public final class TestRun {
             finish(later != null ? "FAILED, though the run went to the end: " + later : "done");
             return;
         }
+        if (!holding && shotWait != null) {
+            // конечный снимок прошлого шага ещё не снят (снимается в конце кадра, игра стоит ~250 мс, пока пишется файл):
+            // следующий шаг — после него. Прогон 57: снимок роста писался в первом кадре окна «половина без питания» —
+            // это и был «кадр 270–280 мс» прогонов 54, 56 и 57
+            return;
+        }
         if (afterShot != null) {
-            if (shotWait != null) {
-                return; // конечный снимок прошлого шага ещё не снят (снимается в конце кадра)
-            }
             afterShot.run();
             afterShot = null;
         }
