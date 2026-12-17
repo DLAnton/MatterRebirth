@@ -227,8 +227,8 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             }
         }
         GlStateManager.enableCull();
-        GlStateManager.enableLighting();
-        GlStateManager.enableTexture2D();
+        FieldOrder.lightingOn();
+        FieldOrder.textureOn();
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
         long q2 = tm ? System.nanoTime() : 0;
         if (tm) {

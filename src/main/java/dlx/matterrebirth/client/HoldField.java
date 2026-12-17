@@ -1288,7 +1288,7 @@ final class HoldField {
         GlStateManager.enableAlpha();
         GlStateManager.depthMask(true);
         GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
-        GlStateManager.disableBlend();
+        FieldOrder.blendOff();
         GlStateManager.popMatrix();
         dbgDrawNs += System.nanoTime() - td;
 

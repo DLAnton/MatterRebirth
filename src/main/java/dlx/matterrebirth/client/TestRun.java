@@ -1182,7 +1182,7 @@ public final class TestRun {
     private static long[] lPrev = new long[L_PART0.length], lCur = new long[L_PART0.length];
     private static final long[] L_WORST = new long[L_PART0.length];
     private static long lWorstMod, lWorstFrame, lGcPrev, lWorstGc;
-    private static int lWorstAt, lSeedRuns0, lSeedPar0;
+    private static int lWorstAt, lSeedRuns0, lSeedPar0, lSpawnRuns0, lSpawnPar0, lSpawnSeeds0;
 
     /** Сколько всего миллисекунд работал сборщик мусора с запуска игры. */
     private static long gcMs() {
@@ -1266,7 +1266,7 @@ public final class TestRun {
         FieldPar.enabled = true;
         FieldGpu.enabled = true;
         HoldField.dbgGpuCheck = 0;
-        CloneDissolve.flowSingle = false;
+        FieldOrder.keepOff = false;
         RenderReplicator.dbgProbe = null;
         if (wasFps >= 0) {
             net.minecraft.client.settings.GameSettings g = Minecraft.getMinecraft().gameSettings;
@@ -1305,6 +1305,9 @@ public final class TestRun {
         lWorstMod = -1;
         lSeedRuns0 = CloneDissolve.dbgSeedRuns;
         lSeedPar0 = CloneDissolve.dbgSeedPar;
+        lSpawnRuns0 = CloneDissolve.dbgSpawnRuns;
+        lSpawnPar0 = CloneDissolve.dbgSpawnPar;
+        lSpawnSeeds0 = CloneDissolve.dbgSpawnSeeds;
         MRConfig.DEBUG.debugLog = false;
         RenderReplicator.dbgTiming = true;
         lSampling = true;
@@ -1375,9 +1378,11 @@ public final class TestRun {
         long lists = RenderDebug.dbgLists - lLists0, draws = RenderDebug.dbgDraws - lDraws0;
         RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load calls %s (%s), drawing calls per screen frame for all machines (display lists + direct): %s, "
                         + "lens and the rest %.1f; in all %.1f lists and %.1f direct calls (%.1f per machine); faces of matter particles and dust per frame %.0f; "
-                        + "clone layer calls by source, both passes: %s; matter particles counted on several threads in %d of %d machine frames",
+                        + "clone layer calls by source, both passes: %s; matter particles counted on several threads in %d of %d machine frames; "
+                        + "new matter particles: %.1f per screen frame, their paths in %d batches, %d of them on several threads",
                 what, mode, cs, (lists + draws - partSum) / (double) fr, lists / (double) fr, draws / (double) fr, (lists + draws) / (double) fr / machines,
-                (CloneDissolve.dbgQuads - lQuads0) / (double) fr, RenderDebug.srcLine(L_SRC0, fr), CloneDissolve.dbgSeedPar - lSeedPar0, CloneDissolve.dbgSeedRuns - lSeedRuns0));
+                (CloneDissolve.dbgQuads - lQuads0) / (double) fr, RenderDebug.srcLine(L_SRC0, fr), CloneDissolve.dbgSeedPar - lSeedPar0, CloneDissolve.dbgSeedRuns - lSeedRuns0,
+                (CloneDissolve.dbgSpawnSeeds - lSpawnSeeds0) / (double) fr, CloneDissolve.dbgSpawnRuns - lSpawnRuns0, CloneDissolve.dbgSpawnPar - lSpawnPar0));
         if (lWorstMod >= 0) {
             long[] w = L_WORST;
             double lens = Math.max(0, w[b + 8] - w[RenderReplicator.P_GLOW] - w[RenderReplicator.P_FIELD] - w[RenderReplicator.P_BEAMS]) / 1e6;
@@ -1463,6 +1468,15 @@ public final class TestRun {
                 GlStateManager.blendFunc(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE);
                 d.run();
             }) - two;
+            double again = probe(200, () -> { // смешивание уже включено и включается повторно перед каждым вызовом (так в точке линзы)
+                GlStateManager.enableBlend();
+                d.run();
+                GlStateManager.enableBlend();
+                d.run();
+            }) - probe(200, () -> {
+                d.run();
+                d.run();
+            });
             GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
             GlStateManager.disableBlend();
             double depth = probe(200, () -> {
@@ -1552,9 +1566,9 @@ public final class TestRun {
             RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load gl cost (%s), microseconds on the processor side: drawing call of 4 vertices %.2f, of 400 vertices %.2f, "
                             + "of 4000 vertices %.2f; with the texture off: drawing call of 4 vertices %.2f, display list %.2f, range from an own buffer %.2f, the same 12 in a row with a colour each %.2f per call; "
                             + "a state change before one drawing call and back before the next one, over two plain calls: texture off and on %.2f, additive blending with no depth writing %.2f, "
-                            + "blending function only %.2f, depth writing only %.2f, lighting %.2f, alpha test %.2f, face culling %.2f, smooth shading %.2f, colour %.2f, "
+                            + "blending function only %.2f, blending switched on again while it is on %.2f, depth writing only %.2f, lighting %.2f, alpha test %.2f, face culling %.2f, smooth shading %.2f, colour %.2f, "
                             + "light map coordinates %.2f, polygon offset %.2f",
-                    mode, d4, d400, d4000, d4off, dl, range1, range12, tex, blend, func, depth, lighting, alpha, cull, shade, colour, lightmap, offset));
+                    mode, d4, d400, d4000, d4off, dl, range1, range12, tex, blend, func, again, depth, lighting, alpha, cull, shade, colour, lightmap, offset));
         } catch (Throwable e) {
             RenderDebug.always(machine(), "mrtest load gl cost (" + mode + "): failed - " + e);
         } finally {
@@ -1649,17 +1663,17 @@ public final class TestRun {
                         RenderDebug.always(machine(), "mrtest load gl cost (" + mode + "): not measured, no machine was drawn in the main pass");
                     }
                 }));
-                // «было»: тот же рост, поле путей частиц одно на все стадии (до 17.12 частицы летели только у части машин)
-                s.add(new Step("load (" + mode + ") HIGH: all machines grow, one particle path field for all stages as before (for comparison), 5 s", () -> true, () -> {
+                // «было»: тот же рост, но каждое свечение в точке линзы само включает и выключает смешивание и текстуру
+                s.add(new Step("load (" + mode + ") HIGH: all machines grow, glow state switched for every machine as before (for comparison), 5 s", () -> true, () -> {
                     quality(q);
-                    CloneDissolve.flowSingle = true;
+                    FieldOrder.keepOff = true;
                     loadGrow();
                     loadMark();
-                }, 5000, () -> loadLine("growth, HIGH, one path field as before", mode)));
-                if (shots) { // общий кадр «было» — вне окна замера, для сравнения вида: частицы материи у машин
-                    s.add(new Step("load (" + mode + "): overview shot, growth, one path field", () -> true, none, 600, () -> CloneDissolve.flowSingle = false).shots("load_growth_old" + tag, 0.5F));
+                }, 5000, () -> loadLine("growth, HIGH, glow state per machine as before", mode)));
+                if (shots) { // общий кадр «было» — вне окна замера, для сравнения вида
+                    s.add(new Step("load (" + mode + "): overview shot, growth, glow state per machine", () -> true, none, 600, () -> FieldOrder.keepOff = false).shots("load_growth_old" + tag, 0.5F));
                 } else {
-                    s.add(new Step("load (" + mode + "): every stage has its path field again", () -> true, () -> CloneDissolve.flowSingle = false, 400, none));
+                    s.add(new Step("load (" + mode + "): the glow state is kept for all machines again", () -> true, () -> FieldOrder.keepOff = false, 400, none));
                 }
             }
             s.add(new Step("load (" + mode + ") " + q + ": all machines grow, stages 0-5 from 40%, 5 s", () -> true, () -> {

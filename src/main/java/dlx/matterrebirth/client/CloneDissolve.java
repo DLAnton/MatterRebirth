@@ -239,8 +239,7 @@ public final class CloneDissolve {
         }
         MESHES.clear();
         SLUMP.clear();
-        for (int i = -1; i < FLOW_FU.length; i++) {
-            java.util.concurrent.Future<Flow> fu = i < 0 ? flowFu : FLOW_FU[i];
+        for (java.util.concurrent.Future<Flow> fu : FLOW_FU) {
             if (fu != null) {
                 try {
                     fu.get(); // читает вещество слоёв дерева печати: дождаться до его сброса
@@ -249,9 +248,12 @@ public final class CloneDissolve {
                 }
             }
         }
-        flowFu = null;
-        flowCur = null;
-        flowBad = -1;
+        for (int i = 0; i < spawnN; i++) { // заказы частиц прежнего поколения сеток — долой
+            SPAWNS[i].s = null;
+            SPAWNS[i].fl = null;
+            SPAWNS[i].skin = null;
+        }
+        spawnN = 0;
         Arrays.fill(FLOWS, null);
         Arrays.fill(FLOW_FU, null);
         Arrays.fill(FLOW_BAD, false);
@@ -726,6 +728,8 @@ public final class CloneDissolve {
         int camAge;
         /** Для /mrtest: вылетело, встало на место до печати, напечатано раньше прилёта, кадров-частиц внутри напечатанного, без пути. */
         int grSpawned, grArrived, grLate, grInside, grNoPath;
+        /** Растёт при каждом сбросе частиц роста: частицы, заказанные до сброса (spawnFlush), в список уже не попадут. */
+        int grEpoch;
         /** Для /mrtest: сколько частиц летит путём раскадровки, сколько по клеткам (запасной путь), сколько входит в ткань. */
         int grFly, grGrid, grSink;
     }
@@ -1162,6 +1166,7 @@ public final class CloneDissolve {
         if (s != null) {
             if (!s.grSeen) {
                 s.seeds.clear(); // рост в этом кадре никто не вёл
+                s.grEpoch++;
             }
             s.grSeen = false;
         }
@@ -1334,11 +1339,11 @@ public final class CloneDissolve {
         tess.draw();
         RenderDebug.drew();
         GlStateManager.depthMask(true);
-        GlStateManager.disableBlend();
+        FieldOrder.blendOff(); // в точке линзы смешивание, текстуру и освещение держит FieldOrder: один раз на все машины
         GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
         GlStateManager.enableCull();
-        GlStateManager.enableLighting();
-        GlStateManager.enableTexture2D();
+        FieldOrder.lightingOn();
+        FieldOrder.textureOn();
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
         gpuEnd();
         long d = System.nanoTime() - t0;
@@ -1831,17 +1836,14 @@ public final class CloneDissolve {
         }
     }
 
-    private static Flow flowCur;
-    private static java.util.concurrent.Future<Flow> flowFu;
-    private static int flowBad = -1;
     /** Для /mrtest: сколько полей путей посчитано. */
     static int dbgFlows;
 
     /**
      * Поля путей по стадиям (17.12, прогон 51: «dust flows built 2771»). Раньше хранилось одно поле — последней спрошенной
      * стадии: у машин на разных стадиях каждая вытесняла поле соседки, поля пересчитывались в фоне по 18 раз в секунду, а
-     * частицы роста вылетали только у тех машин, чья стадия сейчас в запасе. Теперь поле своё у каждой стадии; поле, которое
-     * не спрашивали FLOW_KEEP_NS, отпускается (7 МБ на стадию).
+     * частицы роста вылетали только у тех машин, чья стадия сейчас в запасе (сверено прогоном 53). Теперь поле своё у
+     * каждой стадии; поле, которое не спрашивали FLOW_KEEP_NS, отпускается (7 МБ на стадию).
      */
     private static final Flow[] FLOWS = new Flow[6];
     @SuppressWarnings("unchecked")
@@ -1849,13 +1851,10 @@ public final class CloneDissolve {
     private static final boolean[] FLOW_BAD = new boolean[6];
     private static final long[] FLOW_T = new long[6];
     private static final long FLOW_KEEP_NS = 60_000_000_000L;
-    /** Только /mrtest load, окно сравнения: одно поле путей на все стадии, как было до 17.12. */
-    static boolean flowSingle;
-
     /** Поле путей стадии st: готовое или null — считается в фоне (поток сеток), пыль появится, когда будет готово. */
     private static Flow flow(int st) {
-        if (flowSingle || st < 0 || st >= FLOWS.length) {
-            return flowOne(st);
+        if (st < 0 || st >= FLOWS.length) {
+            return null;
         }
         long now = System.nanoTime();
         FLOW_T[st] = now;
@@ -1898,46 +1897,6 @@ public final class CloneDissolve {
         }
         int g = gen;
         FLOW_FU[st] = CloneRenderer.PRE.submit(() -> g != gen ? null : computeFlow(st, in));
-        return null;
-    }
-
-    /** Прежний путь: одно поле на все стадии (окно сравнения теста). */
-    private static Flow flowOne(int st) {
-        if (flowCur != null && flowCur.st == st) {
-            return flowCur;
-        }
-        if (flowFu != null) {
-            if (!flowFu.isDone()) {
-                return null;
-            }
-            Flow r = null;
-            try {
-                r = flowFu.get();
-            } catch (Exception e) {
-                flowBad = st;
-                dlx.matterrebirth.MatterRebirth.LOG.warn("rollback dust flow of stage {} failed: {}", st, e.toString());
-            }
-            flowFu = null;
-            if (r != null) {
-                flowCur = r;
-                dbgFlows++;
-                RenderDebug.always(null, String.format("built rollback dust flow of stage %d: %d layer cells (%d with no way out, %d of them "
-                        + "near tissue with a way), %d cells of lower stages, background cpu %.1f ms", r.st, r.cells, r.noPath, r.via.size(),
-                        r.lower, r.cpuNs / 1e6));
-                if (r.st == st) {
-                    return r;
-                }
-            }
-        }
-        if (flowBad == st) {
-            return null;
-        }
-        Object[] in = CloneRenderer.dustInput(st);
-        if (in == null) {
-            return null;
-        }
-        int g = gen;
-        flowFu = CloneRenderer.PRE.submit(() -> g != gen ? null : computeFlow(st, in));
         return null;
     }
 
@@ -2209,7 +2168,7 @@ public final class CloneDissolve {
                     d.q = clamp(steps * CELL / reach, 1, 3);
                     if (made < MAX_SEED_SPAWN && System.nanoTime() - t0 < SPAWN_NS) { // полёт как в раскадровке (в пределах времени кадра; остальные — по клеткам)
                         float hl = (float) Math.sqrt(d.px * d.px + d.pz * d.pz);
-                        d.pts = flyPath(fl, d.px, d.py, d.pz, hl > 1e-3F ? d.px / hl : 0, 0, hl > 1e-3F ? d.pz / hl : 1, d.top, d.down, d.r[0]);
+                        d.pts = flyPath(fl, d.px, d.py, d.pz, hl > 1e-3F ? d.px / hl : 0, 0, hl > 1e-3F ? d.pz / hl : 1, d.top, d.down, d.r[0], MAIN);
                     }
                     d.x = CloneRenderer.CENTER_X - S * d.px;
                     d.y = feet + S * d.py;
@@ -2403,7 +2362,6 @@ public final class CloneDissolve {
     static final int[] ROLL_N = {9000, 6369, 3667, 10536, 16364};
     /** Не дальше скольких ключей вперёд готовить частицы (при ускорении машины). */
     private static final float MAX_LEAD = 96;
-    private static final Dust PICK = new Dust();
 
     /** Случайное число клетки 0..1 (одно и то же в фоне и в кадре). */
     private static float cellHash(int c) {
@@ -2420,6 +2378,15 @@ public final class CloneDissolve {
         if (shadow) {
             return;
         }
+        long fr = FieldOrder.frame();
+        if (fr != spawnFrame) { // первый клон нового кадра: частицы, заказанные машинами в прошлом кадре, — одной пачкой на потоках
+            spawnFrame = fr;
+            spawnFlush();
+            spawnWantPrev = spawnWant;
+            spawnWant = 0;
+            // сколько заказов посчитать за кадр: по времени (SPAWN_BUDGET_NS), из средней цены заказа в прошлых пачках
+            spawnLimit = (int) Math.max(SPAWN_FLOOR, Math.min(SPAWN_MAX, SPAWN_BUDGET_NS / Math.max(500, spawnCostNs)));
+        }
         State s = STATES.get(te);
         Mesh skin = null;
         if (s != null) {
@@ -2435,6 +2402,7 @@ public final class CloneDissolve {
                     release(s, CloneRenderer.frontKey(f));
                 }
                 s.seeds.clear();
+                s.grEpoch++;
                 s.grStage = -1;
                 s.grF = Float.NaN;
             }
@@ -2452,6 +2420,7 @@ public final class CloneDissolve {
         boolean same = s.grStage == st && !Float.isNaN(s.grF) && front >= s.grF - 0.01F && front - s.grF <= 24;
         if (!same) {
             s.seeds.clear();
+            s.grEpoch++;
             Arrays.fill(s.grCount, 0);
             s.grRate = 0;
         } else if (!paused) {
@@ -2476,8 +2445,22 @@ public final class CloneDissolve {
             float share = (skin != null ? SKIN_SHARE : Math.max(0.1F, Math.min(1, GROW_N[st] / (float) Math.max(1, fl.cells))))
                     * MRConfig.PERFORMANCE.matterParticles / 100F;
             float size = S * CELL * Math.min(1.5F, (float) Math.cbrt(1 / Math.min(1, share)));
+            // Пути новых частиц считаются не здесь: машина только заказывает частицы (клетка, ключ, сроки), а считает их
+            // spawnFlush в начале следующего кадра — все машины одной пачкой на потоках FieldPar. Новая частица первый
+            // кадр всё равно невидима (появляется плавно с нулевого размера), а место в полёте задаёт фронт печати, а не
+            // её возраст, так что на вид задержка в кадр не влияет. Прогон 53: расчёт путей в потоке отрисовки стоил 2,1 мс
+            // на кадр на 35 машин и до 15 мс в кадре, когда частицы вылетали у всех машин разом.
+            // Заказы кадра делятся между растущими машинами поровну (по их числу в прошлом кадре); если машин больше, чем
+            // заказов по SPAWN_MIN на каждую, — машины заказывают по очереди, раз в div кадров (никто не остаётся без частиц)
+            int want = Math.max(1, spawnWantPrev);
+            int cap = Math.max(SPAWN_MIN, Math.min(MAX_SEED_SPAWN, spawnLimit / want));
+            int div = (want * SPAWN_MIN + spawnLimit - 1) / Math.max(1, spawnLimit);
+            if (div > 1 && (fr + (te.getPos().hashCode() & 0x7FFF)) % div != 0) {
+                cap = 0;
+            }
+            spawnWant++;
             int made = 0, k1 = Math.min(RevealMesh.KEYS - 1, (int) Math.floor(front + lead) + 1 + GAP_MAX);
-            for (int k = Math.max(0, s.grKey + 1); k <= k1 && made < MAX_SEED_SPAWN; k++) {
+            for (int k = Math.max(0, s.grKey + 1); k <= k1 && made < cap; k++) {
                 int[] arr = skin == null ? fl.byKey[k] : null;
                 int n = s.grCount[k], len = skin == null ? arr.length : skin.keyStart[k + 1] - skin.keyStart[k];
                 if (len == 0) {
@@ -2491,7 +2474,7 @@ public final class CloneDissolve {
                 while (gap < GAP_MAX && k - gap >= 0 && (skin == null ? fl.byKey[k - gap].length : skin.keyStart[k - gap + 1] - skin.keyStart[k - gap]) == 0) {
                     gap++;
                 }
-                while (n < len && made < MAX_SEED_SPAWN && s.seeds.size() < MAX_SEEDS && System.nanoTime() - t0 < SPAWN_NS) {
+                while (n < len && made < cap && s.seeds.size() + made < MAX_SEEDS && spawnN < spawnLimit) {
                     int c = skin == null ? arr[n] : skin.order[skin.keyStart[k] + n];
                     float li = lead * (1 - 0.4F * (skin == null ? cellHash(c) : hash3(c, 5, 11)));
                     float early = (gap - 1) * (1 - (n + 0.5F) / len); // на сколько ключей раньше своего слоя встаёт на место
@@ -2500,32 +2483,28 @@ public final class CloneDissolve {
                     }
                     n++;
                     int cnt = (int) share + (hash3(c, 7, 13) < share - (int) share ? 1 : 0); // остальные клетки несёт соседняя частица
-                    for (int q = 0; q < cnt && s.seeds.size() < MAX_SEEDS; q++) {
-                        Seed sd = skin == null ? seed(fl, c, k, li + early, Math.min(wait, li * 0.5F) + early, true)
-                                : skinSeed(fl, skin, c, k, li + early, Math.min(wait, li * 0.5F) + early);
-                        if (sd == null) {
-                            s.grNoPath++;
-                            break;
-                        }
-                        if (skin == null) {
-                            sd.sz = size;
-                            sd.szPlace = S * CELL / size;
-                        }
-                        s.seeds.add(sd);
-                        if (sd.pts != null) {
-                            s.grFly++;
-                        } else if (sd.sink) {
-                            s.grSink++;
-                        } else {
-                            s.grGrid++;
-                        }
-                        made++;
+                    if (cnt <= 0) {
+                        continue;
                     }
+                    Spawn t = SPAWNS[spawnN];
+                    if (t == null) {
+                        SPAWNS[spawnN] = t = new Spawn();
+                    }
+                    spawnN++;
+                    t.s = s;
+                    t.epoch = s.grEpoch;
+                    t.fl = fl;
+                    t.skin = skin;
+                    t.c = c;
+                    t.key = k;
+                    t.lead = li + early;
+                    t.wait = Math.min(wait, li * 0.5F) + early;
+                    t.cnt = Math.min(cnt, SPAWN_COPIES);
+                    t.size = size;
+                    made++;
                 }
                 s.grCount[k] = n;
             }
-            s.grSpawned += made;
-            s.frameSpawn += made;
         }
         long dt = System.nanoTime() - t0;
         s.frameNs += dt;
@@ -2541,7 +2520,130 @@ public final class CloneDissolve {
      * У клетки без пути — путь ближайшей клетки с путём, обрезанный там, где он входит в ткань, напечатанную раньше
      * ключа key. null — пути нет вовсе (место замуровано нижними стадиями).
      */
-    private static Seed seed(Flow fl, int c, int key, float lead, float wait, boolean fly) {
+    /** Запас одного потока для расчёта пути частицы (seed, flyPath): у потока отрисовки — MAIN, у помощников FieldPar — свой. */
+    private static final class Scratch {
+        final Dust pick = new Dust();
+        final float[] flyBuf = new float[((int) (FLY_MAX / PSTEP) + 2) * 3], flyDir = new float[3];
+        final Random rnd = new Random();
+    }
+
+    private static final Scratch MAIN = new Scratch();
+    private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
+
+    /** Заказ частиц роста одной клетки: считает spawnFlush (на потоках), результат — в out. */
+    private static final class Spawn {
+        State s;
+        int epoch;
+        Flow fl;
+        Mesh skin;
+        int c, key, cnt, made;
+        float lead, wait, size;
+        boolean noPath;
+        final Seed[] out = new Seed[SPAWN_COPIES];
+    }
+
+    /**
+     * Заказов на кадр на все машины — не больше SPAWN_MAX и не меньше SPAWN_FLOOR, а между ними столько, сколько
+     * укладывается в SPAWN_BUDGET_NS времени кадра по средней цене заказа; копий частицы на клетку (густота выше 100 %);
+     * заказов на машину при общей нехватке.
+     */
+    private static final int SPAWN_MAX = 1024, SPAWN_FLOOR = 48, SPAWN_COPIES = 8, SPAWN_MIN = 4;
+    private static final long SPAWN_BUDGET_NS = 2_000_000;
+    private static final Spawn[] SPAWNS = new Spawn[SPAWN_MAX];
+    private static int spawnN, spawnWant, spawnWantPrev, spawnWarm, spawnLimit = SPAWN_FLOOR;
+    private static long spawnFrame = -1, spawnWarmNs;
+    /** Средняя цена заказа, нс времени кадра (на потоках — уже с их выигрышем); до первых пачек — с запасом. */
+    private static long spawnCostNs = 20_000;
+    private static Thread spawnThread;
+    /** /mrtest load: пачек заказов всего и из них на нескольких потоках; частиц посчитано. */
+    static int dbgSpawnRuns, dbgSpawnPar, dbgSpawnSeeds;
+
+    private static final FieldPar.Job SPAWN_JOB = (c, n) -> {
+        Spawn t = SPAWNS[c];
+        Scratch x = Thread.currentThread() == spawnThread ? MAIN : SCRATCH.get();
+        t.made = 0;
+        t.noPath = false;
+        for (int q = 0; q < t.cnt; q++) {
+            Seed sd = t.skin == null ? seed(t.fl, t.c, t.key, t.lead, t.wait, true, x) : skinSeed(t.fl, t.skin, t.c, t.key, t.lead, t.wait, x);
+            if (sd == null) {
+                t.noPath = true;
+                break;
+            }
+            if (t.skin == null) {
+                sd.sz = t.size;
+                sd.szPlace = S * CELL / t.size;
+            }
+            t.out[t.made++] = sd;
+        }
+    };
+
+    /**
+     * Частицы, заказанные машинами в прошлом кадре: пути — одной пачкой на потоках FieldPar (первые 3000 заказов с
+     * запуска игры и ещё 2 с — одним потоком, пока виртуальная машина не собрала код), затем частицы — в списки своих
+     * машин в порядке заказа. Машина, сбросившая частицы после заказа (смена стадии, откат), свои не получает.
+     */
+    private static void spawnFlush() {
+        int n = spawnN;
+        if (n == 0) {
+            return;
+        }
+        spawnN = 0;
+        long t0 = System.nanoTime();
+        boolean par = false;
+        if (spawnWarmNs == 0) {
+            spawnWarm += n;
+            if (spawnWarm >= 3000) {
+                spawnWarmNs = t0;
+            }
+        } else {
+            par = n >= 2 && t0 - spawnWarmNs > 2_000_000_000L;
+        }
+        dbgSpawnRuns++;
+        if (par && FieldPar.on()) {
+            dbgSpawnPar++;
+        }
+        spawnThread = Thread.currentThread();
+        try {
+            FieldPar.run(SPAWN_JOB, n, par);
+            for (int i = 0; i < n; i++) {
+                Spawn t = SPAWNS[i];
+                State s = t.s;
+                if (s.grEpoch != t.epoch) {
+                    continue;
+                }
+                if (t.noPath) {
+                    s.grNoPath++;
+                }
+                for (int q = 0; q < t.made && s.seeds.size() < MAX_SEEDS; q++) {
+                    Seed sd = t.out[q];
+                    s.seeds.add(sd);
+                    if (sd.pts != null) {
+                        s.grFly++;
+                    } else if (sd.sink) {
+                        s.grSink++;
+                    } else {
+                        s.grGrid++;
+                    }
+                    s.grSpawned++;
+                    s.frameSpawn++;
+                    dbgSpawnSeeds++;
+                }
+            }
+        } finally {
+            for (int i = 0; i < n; i++) {
+                Spawn t = SPAWNS[i];
+                t.s = null;
+                t.fl = null;
+                t.skin = null;
+                Arrays.fill(t.out, null);
+            }
+            long dt = System.nanoTime() - t0;
+            dbgStageSumNs += dt;
+            spawnCostNs = (spawnCostNs * 7 + dt / n) / 8;
+        }
+    }
+
+    private static Seed seed(Flow fl, int c, int key, float lead, float wait, boolean fly, Scratch sc) {
         int v = c;
         boolean sink = false;
         if (fl.dTop[c] == FAR && fl.dBot[c] == FAR) {
@@ -2553,27 +2655,27 @@ public final class CloneDissolve {
             sink = true;
         }
         Seed sd = new Seed();
-        sd.r = RND.nextFloat();
+        sd.r = sc.rnd.nextFloat();
         float y = F_Y0 + (c / (FN_X * FN_Z) + 0.5F) * CELL;
         // низ клона — из кольца пола, верх — из потолка (как у пыли отката); нет пути оттуда — из другого излучателя
-        sd.down = RND.nextFloat() < smooth((13 + 1.8F / S - y) / (3.6F / S));
+        sd.down = sc.rnd.nextFloat() < smooth((13 + 1.8F / S - y) / (3.6F / S));
         if ((sd.down ? fl.dBot : fl.dTop)[v] == FAR) {
             sd.down = !sd.down;
         }
         char[] dist = sd.down ? fl.dBot : fl.dTop;
         int n = dist[v] + 1, len = 0;
         int[] path = new int[n];
-        PICK.cell = v;
+        sc.pick.cell = v;
         // как при откате в миг, когда снят воксель v: свободны клетки слоя с ключом не меньше (кожа: клетка не слоя — key)
-        PICK.top = fl.own[v] != 0 ? fl.own[v] - 2 : key - 1;
-        PICK.r[1] = sd.r;
+        sc.pick.top = fl.own[v] != 0 ? fl.own[v] - 2 : key - 1;
+        sc.pick.r[1] = sd.r;
         path[n - 1 - len++] = v;
-        while (dist[PICK.cell] != 0) {
-            int m = pick(fl, dist, PICK);
+        while (dist[sc.pick.cell] != 0) {
+            int m = pick(fl, dist, sc.pick);
             if (m < 0 || len >= n) {
                 return null;
             }
-            PICK.cell = m;
+            sc.pick.cell = m;
             path[n - 1 - len++] = m;
         }
         if (len < n) { // по диагоналям путь короче числа шагов: к началу массива
@@ -2609,7 +2711,7 @@ public final class CloneDissolve {
             // путь как в раскадровке: полёт пыли отката от места к излучателю (подъём, вихрь, курс по полю путей,
             // скольжение вдоль препятствий), задом наперёд; не дошёл до излучателя — остаётся путь по клеткам
             float x = F_X0 + (c % FN_X + 0.5F) * CELL, z = F_Z0 + (c / FN_X % FN_Z + 0.5F) * CELL, hl = (float) Math.sqrt(x * x + z * z);
-            sd.pts = flyPath(fl, x, y, z, hl > 1e-3F ? x / hl : 0, 0, hl > 1e-3F ? z / hl : 1, key - 1, sd.down, sd.r);
+            sd.pts = flyPath(fl, x, y, z, hl > 1e-3F ? x / hl : 0, 0, hl > 1e-3F ? z / hl : 1, key - 1, sd.down, sd.r, sc);
             if (sd.pts != null) {
                 sd.tf = (sd.pts.length / 3 - 1) * PSTEP;
             }
@@ -2618,7 +2720,6 @@ public final class CloneDissolve {
         return sd;
     }
 
-    private static final float[] FLY_BUF = new float[((int) (FLY_MAX / PSTEP) + 2) * 3], FLY_DIR = new float[3];
     private static final int[][] SL_AX = {{1, 0, 1}, {0, 1, 1}, {1, 1, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
 
     /** Клетка сетки путей в точке (пиксели клона) или −1 — вне сетки. */
@@ -2676,9 +2777,9 @@ public final class CloneDissolve {
      * вдоль препятствия скользит. Препятствия — как у пути по клеткам: стена и клетки своего слоя с ключом не выше top.
      * Точки — через PSTEP секунд полёта, от места к излучателю. null — за FLY_MAX секунд не дошла или зависла.
      */
-    private static float[] flyPath(Flow fl, float x, float y, float z, float nx, float ny, float nz, int top, boolean down, float r0) {
+    private static float[] flyPath(Flow fl, float x, float y, float z, float nx, float ny, float nz, int top, boolean down, float r0, Scratch sc) {
         char[] dist = down ? fl.dBot : fl.gTop, goal = down ? fl.dBot : fl.dTop;
-        float[] buf = FLY_BUF, dir = FLY_DIR;
+        float[] buf = sc.flyBuf, dir = sc.flyDir;
         float ox = x, oy = y, oz = z, a = 0, dt = PSTEP / FLY_SUB, nd = 0, fm = 0, tBest = 0, tTop = -1;
         int best = FAR, n = 1, maxN = (int) (FLY_MAX / PSTEP);
         buf[0] = x;
@@ -2805,7 +2906,7 @@ public final class CloneDissolve {
      * Частица для вокселя кожи i: путь — к свободной клетке у самой поверхности над вокселем, последний отрезок — к
      * наружной грани вокселя. null — над вокселем занято (стык руки с туловищем, ноги с ногой): воксель без частицы.
      */
-    private static Seed skinSeed(Flow fl, Mesh m, int i, int key, float lead, float wait) {
+    private static Seed skinSeed(Flow fl, Mesh m, int i, int key, float lead, float wait, Scratch sc) {
         // место ожидания — на поверхности тела над вокселем (кубик частицы 0,38 px лежит на ней, в тело не входит)
         float h = m.sz[i] / 2 + 0.19F, x = m.x[i] + m.nx[i] * h, y = m.y[i] + m.ny[i] * h, z = m.z[i] + m.nz[i] * h;
         for (int t = 0; t < 2; t++) {
@@ -2819,7 +2920,7 @@ public final class CloneDissolve {
             if (fl.wall[c] || fl.dTop[c] == FAR && fl.dBot[c] == FAR) {
                 continue;
             }
-            Seed sd = seed(fl, c, key, lead, wait, false);
+            Seed sd = seed(fl, c, key, lead, wait, false, sc);
             if (sd == null) {
                 return null;
             }
@@ -2829,7 +2930,7 @@ public final class CloneDissolve {
                 sd.end = new float[]{x, y, z};
                 sd.endLen = (float) Math.sqrt(dx * dx + dy * dy + dz * dz) / CELL;
             } // иначе место над вокселем занято (прогон 12.12: 820 кадров-частиц «внутри напечатанного»): ждёт в свободной клетке рядом
-            sd.pts = sd.end != null ? flyPath(fl, x, y, z, m.nx[i], m.ny[i], m.nz[i], key - 1, sd.down, sd.r) : null;
+            sd.pts = sd.end != null ? flyPath(fl, x, y, z, m.nx[i], m.ny[i], m.nz[i], key - 1, sd.down, sd.r, sc) : null;
             sd.tf = sd.pts != null ? (sd.pts.length / 3 - 1) * PSTEP : GRID_TF;
             place(sd, 1, key - 1);
             return sd;

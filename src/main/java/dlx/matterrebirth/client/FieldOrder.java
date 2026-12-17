@@ -87,6 +87,58 @@ public final class FieldOrder {
         staged = false;
     }
 
+    /**
+     * 5н-Т (прогон 53, замер «gl cost»): с шейдерпаком дороже всего не вызовы отрисовки, а смена состояния между ними —
+     * включить и выключить сложение цветов вокруг одного вызова стоит ~21 мкс, текстуру — ~12 мкс (Actinium заново
+     * подбирает программу пака), и так у каждой машины по нескольку раз. Свечения всех машин в точке линзы идут подряд,
+     * поэтому на время захода 0 общее состояние (смешивание включено, текстура и освещение выключены) ставится один раз:
+     * отрисовщики свечений включают своё как раньше (повторное включение ничего не меняет), а возврат делают через
+     * blendOff / textureOn / lightingOn — они молчат, пока состояние держит точка линзы. Порядок вызовов отрисовки и всё
+     * остальное состояние (функция смешивания, запись глубины, проверка прозрачности, цвет) — как было.
+     */
+    private static boolean kept;
+    /** Только /mrtest load, окно сравнения: состояние не держать (каждый отрисовщик переключает сам, как до 17.12). */
+    static boolean keepOff;
+
+    private static void keepBegin() {
+        if (keepOff) {
+            return;
+        }
+        GlStateManager.disableTexture2D();
+        GlStateManager.disableLighting();
+        GlStateManager.enableBlend();
+        kept = true;
+    }
+
+    private static void keepEnd() {
+        if (!kept) {
+            return;
+        }
+        kept = false;
+        GlStateManager.disableBlend();
+        GlStateManager.enableLighting();
+        GlStateManager.enableTexture2D();
+    }
+
+    /** Возврат состояния после свечения: выключить смешивание — если его не держит точка линзы. */
+    static void blendOff() {
+        if (!kept) {
+            GlStateManager.disableBlend();
+        }
+    }
+
+    static void textureOn() {
+        if (!kept) {
+            GlStateManager.enableTexture2D();
+        }
+    }
+
+    static void lightingOn() {
+        if (!kept) {
+            GlStateManager.enableLighting();
+        }
+    }
+
     /** Номер кадра (растёт перед каждым кадром). */
     static long frame() {
         return frame;
@@ -169,22 +221,29 @@ public final class FieldOrder {
                 RenderReplicator.PART[RenderReplicator.P_FIELD] += System.nanoTime() - tg;
             }
             for (int phase = 0; phase < 2; phase++) {
-                for (int i = 0; i < n; i++) {
-                    Job j = JOBS[i];
-                    if (j.te == null || j.te.isInvalid() || j.te.getWorld() == null) {
-                        continue;
+                if (phase == 0) {
+                    keepBegin(); // заход 1 — только части лучей перед полем у машин с линзой (не больше четырёх): там как было
+                }
+                try {
+                    for (int i = 0; i < n; i++) {
+                        Job j = JOBS[i];
+                        if (j.te == null || j.te.isInvalid() || j.te.getWorld() == null) {
+                            continue;
+                        }
+                        j.done = true;
+                        partial = j.partial;
+                        GlStateManager.pushMatrix();
+                        try {
+                            GlStateManager.loadIdentity();
+                            j.mv.rewind();
+                            GlStateManager.multMatrix(j.mv);
+                            RenderReplicator.inField(j.te, j.partial, j.far, phase);
+                        } finally {
+                            GlStateManager.popMatrix();
+                        }
                     }
-                    j.done = true;
-                    partial = j.partial;
-                    GlStateManager.pushMatrix();
-                    try {
-                        GlStateManager.loadIdentity();
-                        j.mv.rewind();
-                        GlStateManager.multMatrix(j.mv);
-                        RenderReplicator.inField(j.te, j.partial, j.far, phase);
-                    } finally {
-                        GlStateManager.popMatrix();
-                    }
+                } finally {
+                    keepEnd(); // линза и всё дальше ждут обычного состояния
                 }
                 if (phase == 0) {
                     FieldLens.flush(partial, true);

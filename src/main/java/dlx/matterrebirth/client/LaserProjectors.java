@@ -1012,11 +1012,11 @@ final class LaserProjectors {
         GlStateManager.shadeModel(GL11.GL_FLAT);
         GlStateManager.depthMask(true);
         GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
-        GlStateManager.disableBlend();
+        FieldOrder.blendOff(); // в точке линзы смешивание, текстуру и освещение держит FieldOrder: один раз на все машины
         GlStateManager.enableAlpha();
         GlStateManager.enableCull();
-        GlStateManager.enableLighting();
-        GlStateManager.enableTexture2D();
+        FieldOrder.lightingOn();
+        FieldOrder.textureOn();
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
     }
 

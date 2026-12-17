@@ -372,7 +372,7 @@ final class BirthEffects {
         GlStateManager.enableAlpha();
         GlStateManager.depthMask(true);
         GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
-        GlStateManager.disableBlend();
+        FieldOrder.blendOff();
         GlStateManager.popMatrix();
         dbgNs += System.nanoTime() - t0;
         dbgFrames++;
