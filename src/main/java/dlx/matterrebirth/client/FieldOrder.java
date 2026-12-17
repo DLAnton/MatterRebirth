@@ -97,13 +97,8 @@ public final class FieldOrder {
      * остальное состояние (функция смешивания, запись глубины, проверка прозрачности, цвет) — как было.
      */
     private static boolean kept;
-    /** Только /mrtest load, окно сравнения: состояние не держать (каждый отрисовщик переключает сам, как до 17.12). */
-    static boolean keepOff;
 
     private static void keepBegin() {
-        if (keepOff) {
-            return;
-        }
         GlStateManager.disableTexture2D();
         GlStateManager.disableLighting();
         GlStateManager.enableBlend();

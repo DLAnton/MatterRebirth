@@ -1182,6 +1182,39 @@ public final class TestRun {
     private static long[] lPrev = new long[L_PART0.length], lCur = new long[L_PART0.length];
     private static final long[] L_WORST = new long[L_PART0.length];
     private static long lWorstMod, lWorstFrame, lGcPrev, lWorstGc;
+    /**
+     * Самый долгий кадр окна ЦЕЛИКОМ (прогон 54: кадры 140–280 мс вне отрисовки мода, которых «worst frame» по времени мода
+     * не видит): на что ушло время — тики клиента, отрисовка от начала до конца тика отрисовки, остаток (смена буферов,
+     * задачи между кадрами), сборщик мусора, сборка кода.
+     */
+    private static long lLongNs, lLongMod, lLongTick, lLongRender, lLongGc, lLongJit, lTickT0, lTickAcc, lRenderT0, lJitPrev;
+    private static int lLongAt, lLongTicks, lTickCount, lOwnFrames0, lOwnReuse0;
+    private static long lOwnVerts0, lOwnNs0;
+
+    /** Сколько всего миллисекунд Java собирала код с запуска игры (сборка идёт в своих потоках; всплеск — признак нового пути кода). */
+    private static long jitMs() {
+        try {
+            java.lang.management.CompilationMXBean b = java.lang.management.ManagementFactory.getCompilationMXBean();
+            return b != null && b.isCompilationTimeMonitoringSupported() ? b.getTotalCompilationTime() : 0;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** Время тиков клиента внутри кадра — для разбора самого долгого кадра окна. */
+    @SubscribeEvent
+    public static void onTickLoad(TickEvent.ClientTickEvent event) {
+        if (!lSampling) {
+            return;
+        }
+        if (event.phase == TickEvent.Phase.START) {
+            lTickT0 = System.nanoTime();
+        } else if (lTickT0 != 0) {
+            lTickAcc += System.nanoTime() - lTickT0;
+            lTickCount++;
+            lTickT0 = 0;
+        }
+    }
     private static int lWorstAt, lSeedRuns0, lSeedPar0, lSpawnRuns0, lSpawnPar0, lSpawnSeeds0;
 
     /** Сколько всего миллисекунд работал сборщик мусора с запуска игры. */
@@ -1216,15 +1249,29 @@ public final class TestRun {
     /** Кадр экрана закончен: время кадра целиком и время отрисовки мода в нём (все заходы отрисовщика и точка FieldOrder). */
     @SubscribeEvent
     public static void onFrameLoad(TickEvent.RenderTickEvent event) {
-        if (event.phase != TickEvent.Phase.END || !lSampling) {
+        if (!lSampling) {
+            return;
+        }
+        if (event.phase != TickEvent.Phase.END) {
+            lRenderT0 = System.nanoTime();
             return;
         }
         long t = System.nanoTime(), m = RenderReplicator.dbgNs + FieldOrder.dbgNs;
         loadParts(lCur);
-        long gc = gcMs();
+        long gc = gcMs(), jit = jitMs();
         if (lLastT != 0 && lN < L_MOD.length) {
             L_MOD[lN] = (int) Math.max(0, Math.min(m - lLastMod, Integer.MAX_VALUE));
             L_FRAME[lN] = (int) Math.max(0, Math.min(t - lLastT, Integer.MAX_VALUE));
+            if (t - lLastT > lLongNs) {
+                lLongNs = t - lLastT;
+                lLongMod = m - lLastMod;
+                lLongAt = lN;
+                lLongTick = lTickAcc;
+                lLongTicks = lTickCount;
+                lLongRender = lRenderT0 != 0 ? t - lRenderT0 : 0;
+                lLongGc = gc - lGcPrev;
+                lLongJit = jit - lJitPrev;
+            }
             if (m - lLastMod > lWorstMod) { // худший кадр окна: что именно в нём стоило время (прогон 51: одиночные кадры 45–60 мс)
                 lWorstMod = m - lLastMod;
                 lWorstFrame = t - lLastT;
@@ -1240,6 +1287,9 @@ public final class TestRun {
         lPrev = lCur;
         lCur = swap;
         lGcPrev = gc;
+        lJitPrev = jit;
+        lTickAcc = 0;
+        lTickCount = 0;
         lLastT = t;
         lLastMod = m;
     }
@@ -1266,7 +1316,8 @@ public final class TestRun {
         FieldPar.enabled = true;
         FieldGpu.enabled = true;
         HoldField.dbgGpuCheck = 0;
-        FieldOrder.keepOff = false;
+        HoldField.dbgOwnCheck = 0;
+        HoldField.dbgReuse = null;
         RenderReplicator.dbgProbe = null;
         if (wasFps >= 0) {
             net.minecraft.client.settings.GameSettings g = Minecraft.getMinecraft().gameSettings;
@@ -1303,6 +1354,15 @@ public final class TestRun {
         System.arraycopy(RenderReplicator.PART_DRAWS, 0, L_DRAWS0, 0, L_DRAWS0.length);
         System.arraycopy(RenderDebug.SRC_SUM, 0, L_SRC0, 0, L_SRC0.length);
         lWorstMod = -1;
+        lLongNs = -1;
+        lTickAcc = 0;
+        lTickCount = 0;
+        lTickT0 = 0;
+        lRenderT0 = 0;
+        lOwnFrames0 = HoldField.dbgOwnFrames;
+        lOwnReuse0 = HoldField.dbgOwnReuse;
+        lOwnVerts0 = HoldField.dbgOwnVerts;
+        lOwnNs0 = HoldField.dbgOwnNs;
         lSeedRuns0 = CloneDissolve.dbgSeedRuns;
         lSeedPar0 = CloneDissolve.dbgSeedPar;
         lSpawnRuns0 = CloneDissolve.dbgSpawnRuns;
@@ -1399,6 +1459,18 @@ public final class TestRun {
                     w[RenderReplicator.P_SH_PROJ] / 1e6, w[RenderReplicator.P_GLOW] / 1e6, w[RenderReplicator.P_FIELD] / 1e6, w[b + 7] / 1e6, w[b + 9] / 1e6, w[b + 10] / 1e6,
                     w[RenderReplicator.P_BEAMS] / 1e6, lens));
         }
+        if (lLongNs >= 0) {
+            RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load longest frame %s (%s): frame %d of %d, %.2f ms: client ticks %.2f ms (%d ticks), "
+                            + "rendering from the start of the render tick to its end %.2f ms (of it mod drawing %.2f ms), the rest of the frame (buffer swap, tasks between frames) %.2f ms; "
+                            + "garbage collector %d ms, code compilation %d ms in this frame",
+                    what, mode, lLongAt + 1, n, lLongNs / 1e6, lLongTick / 1e6, lLongTicks, lLongRender / 1e6, lLongMod / 1e6,
+                    Math.max(0, lLongNs - lLongTick - lLongRender) / 1e6, lLongGc, lLongJit));
+        }
+        int own = HoldField.dbgOwnFrames - lOwnFrames0, ownRe = HoldField.dbgOwnReuse - lOwnReuse0;
+        RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load field buffers %s (%s): fields computed by the processor into their own buffer %.1f per screen frame, "
+                        + "frames repeated from the buffer %.1f per screen frame, %.0f KB of vertices to the video card per screen frame, writing and handing over %.3f ms per screen frame; %s",
+                what, mode, own / (double) fr, ownRe / (double) fr, (HoldField.dbgOwnVerts - lOwnVerts0) * 16 / 1024.0 / fr, (HoldField.dbgOwnNs - lOwnNs0) / 1e6 / fr,
+                HoldField.ownStatus()));
         expect(n > 0, "load: no screen frames were measured in the window (" + what + ", " + mode + ")");
     }
 
@@ -1663,18 +1735,6 @@ public final class TestRun {
                         RenderDebug.always(machine(), "mrtest load gl cost (" + mode + "): not measured, no machine was drawn in the main pass");
                     }
                 }));
-                // «было»: тот же рост, но каждое свечение в точке линзы само включает и выключает смешивание и текстуру
-                s.add(new Step("load (" + mode + ") HIGH: all machines grow, glow state switched for every machine as before (for comparison), 5 s", () -> true, () -> {
-                    quality(q);
-                    FieldOrder.keepOff = true;
-                    loadGrow();
-                    loadMark();
-                }, 5000, () -> loadLine("growth, HIGH, glow state per machine as before", mode)));
-                if (shots) { // общий кадр «было» — вне окна замера, для сравнения вида
-                    s.add(new Step("load (" + mode + "): overview shot, growth, glow state per machine", () -> true, none, 600, () -> FieldOrder.keepOff = false).shots("load_growth_old" + tag, 0.5F));
-                } else {
-                    s.add(new Step("load (" + mode + "): the glow state is kept for all machines again", () -> true, () -> FieldOrder.keepOff = false, 400, none));
-                }
             }
             s.add(new Step("load (" + mode + ") " + q + ": all machines grow, stages 0-5 from 40%, 5 s", () -> true, () -> {
                 quality(q);
@@ -1702,7 +1762,21 @@ public final class TestRun {
                 loadMark();
             }, 4000, () -> loadLine("destructor, decay and release, HIGH", mode)).mid(() -> TestField.each(i -> i % 3 == 1 ? "decayfast" : null)));
             if (shots) {
-                s.add(new Step("load (" + mode + "): overview shot, destructor", () -> true, none, 600, none).shots("load_destructor" + tag, 0.5F));
+                // заодно сверка своих буферов поля с массивами прежнего пути на четырёх машинах (строки «check against the vertex arrays»)
+                s.add(new Step("load (" + mode + "): overview shot, destructor", () -> true, () -> HoldField.dbgOwnCheck = 4, 600, none).shots("load_destructor" + tag, 0.5F));
+                // сравнение на глаз (и по цене): у машин в левой половине экрана волны деструктора обновляются через кадр, у
+                // остальных — каждый кадр, как было. Решение, включать ли повтор на долгих кадрах, — за Антоном
+                s.add(new Step("load (" + mode + "): destructor waves are redrawn every second frame on the LEFT half of the screen, every frame on the right (to compare by eye), 4 s", () -> true, () -> {
+                    TileReplicator te = machine();
+                    if (te != null && Minecraft.getMinecraft().player != null) {
+                        double yaw = Math.toRadians(Minecraft.getMinecraft().player.rotationYaw);
+                        HoldField.dbgReuse = new float[]{te.getPos().getX(), te.getPos().getZ(), (float) -Math.cos(yaw), (float) -Math.sin(yaw)};
+                    }
+                    loadMark();
+                }, 4000, () -> {
+                    HoldField.dbgReuse = null;
+                    loadLine("destructor, waves every second frame on the left half of the screen", mode);
+                }));
             }
             s.add(new Step("load (" + mode + "): the bodies are gone, the patterns are back, 1 s",
                     () -> machine() != null && !machine().isDecaying() && TestField.decaying() == 0 || System.currentTimeMillis() - waitStart > 25000, () -> {

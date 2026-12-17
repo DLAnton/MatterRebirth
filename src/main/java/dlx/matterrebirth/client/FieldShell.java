@@ -661,19 +661,27 @@ final class FieldShell {
      * (far) сумма слоёв плавно сходила к обычному полю — без ступеньки яркости по краю полосы (она шла по целым граням и
      * прыгала с фазой бегущих полос: видео Антона 12.12).
      */
-    private static int emit(float[] p, int n, float[] ePos, int[] eCol, int at, float w, float stripe, float ph, float band, int passes, float far) {
+    private static int emit(float[] p, int n, float[] ePos, int[] eCol, int at, float w, float stripe, float ph, float band, int passes, float far,
+            float dA, float gA, float bkA, float dB, float gB, float bkB) {
         if (n < 3) {
             return at;
         }
         for (int i = 1; i < n - 1; i += 2) {
             for (int j = 0; j < 4; j++) {
                 int v = (j == 0 ? 0 : Math.min(i + j - 1, n - 1)) * A;
-                float d = p[v + 3], g = (float) Math.exp(-d * d / w);
-                if (stripe > 0 && d > 0) { // раскадровка: exp(−d2²/1,1) · w², w = 0,5 + 0,5·sin(d2·16 − time·14); полоса — ещё и exp(−d2/band)
-                    float wv = 0.5F + 0.5F * (float) Math.sin(d * STRIPE_K - ph);
-                    g += stripe * expNeg(d * d / 1.1F) * wv * wv * (band > 0 ? expNeg(d / band) : 1);
+                float d = p[v + 3], g, bk;
+                // почти все вершины ломтя лежат на его уровнях разреза (dA снизу, dB сверху): для них свечение и доля слоя
+                // посчитаны один раз на кадр теми же формулами (bandsBegin) — числа те же до бита, без exp и sin на вершину
+                if (d == dB) {
+                    g = gB;
+                    bk = bkB;
+                } else if (d == dA) {
+                    g = gA;
+                    bk = bkA;
+                } else {
+                    g = glowAt(d, w, stripe, ph, band);
+                    bk = layerAt(d, passes, far);
                 }
-                float bk = passes <= 1 ? 1 : (1 + (passes - 1) * Math.max(0, 1 - Math.max(0, d) / far)) / passes;
                 int r = (int) (p[v + 4] * bk + p[v + 7] * g), gr = (int) (p[v + 5] * bk + p[v + 8] * g), b = (int) (p[v + 6] * bk + p[v + 9] * g);
                 ePos[at * 3] = p[v];
                 ePos[at * 3 + 1] = p[v + 1];
@@ -682,6 +690,21 @@ final class FieldShell {
             }
         }
         return at;
+    }
+
+    /** Свечение кромки на расстоянии d от неё: профиль exp(−d²/w) и бегущие полосы деструктора (раскадровка). */
+    private static float glowAt(float d, float w, float stripe, float ph, float band) {
+        float g = (float) Math.exp(-d * d / w);
+        if (stripe > 0 && d > 0) { // раскадровка: exp(−d2²/1,1) · w², w = 0,5 + 0,5·sin(d2·16 − time·14); полоса — ещё и exp(−d2/band)
+            float wv = 0.5F + 0.5F * (float) Math.sin(d * STRIPE_K - ph);
+            g += stripe * expNeg(d * d / 1.1F) * wv * wv * (band > 0 ? expNeg(d / band) : 1);
+        }
+        return g;
+    }
+
+    /** Доля цвета самого поля в одном слое полосы на расстоянии d (см. emit: passes слоёв сходятся к обычному полю у far). */
+    private static float layerAt(float d, int passes, float far) {
+        return passes <= 1 ? 1 : (1 + (passes - 1) * Math.max(0, 1 - Math.max(0, d) / far)) / passes;
     }
 
     /**
@@ -704,7 +727,7 @@ final class FieldShell {
      * at — места вершин в этом кадре: сдвинутая возмущением модель (Look.disp) или pos.
      */
     int bands(float[] at3, float[] sd, int[] vcol, int[] vglow, int[] qcol, float[] ePos, int[] eCol, float w, float stripe, float time, float band, int passes) {
-        bandsBegin(w, stripe, time);
+        bandsBegin(w, stripe, time, band, passes);
         int r = bandsRange(at3, sd, vcol, vglow, qcol, ePos, eCol, w, stripe, band, passes, 0, quads.length / 4, 0, eCol.length, pa, pb, pc);
         return r < 0 ? -1 - r : r;
     }
@@ -712,8 +735,10 @@ final class FieldShell {
     /** Уровни разреза и фаза полос этого кадра — общие для всех участков bandsRange (считает поток отрисовки до них). */
     private int bNl;
     private float bPh, bFar;
+    /** Свечение и доля слоя на уровнях разреза этого кадра: ячейка 0 — сама кромка (d = 0), l + 1 — уровень lv[l]. */
+    private final float[] lvD = new float[41], lvG = new float[41], lvBk = new float[41];
 
-    void bandsBegin(float w, float stripe, float time) {
+    void bandsBegin(float w, float stripe, float time, float band, int passes) {
         float sw = (float) Math.sqrt(w), ph = 0;
         int nl = 0;
         if (stripe > 0) {
@@ -738,6 +763,12 @@ final class FieldShell {
         bPh = ph;
         // граница полосы постоянна: раньше она ехала с фазой полос (2,10–2,20), и грани у края переключались туда-обратно
         bFar = stripe > 0 ? STRIPE_FAR : lv[nl - 1];
+        for (int i = 0; i <= nl; i++) {
+            float d = i == 0 ? 0 : lv[i - 1];
+            lvD[i] = d;
+            lvG[i] = glowAt(d, w, stripe, ph, band);
+            lvBk[i] = layerAt(d, passes, bFar);
+        }
     }
 
     /** Запас чисел на одну грань для bandsRange: три таких массива на поток (многоугольник до 12 вершин). */
@@ -795,22 +826,89 @@ final class FieldShell {
                 cur = pa;
                 nxt = pb;
             }
+            int pl = 0; // нижний уровень текущего ломтя: 0 — кромка, l + 1 — уровень lv[l]
             for (int l = 0; l < nl && n >= 3; l++) {
                 float cut = lv[l];
                 if (hi <= cut) {
                     break;
                 }
                 if (lo < cut) {
-                    at = emit(pc, clip(cur, n, pc, cut, -1), ePos, eCol, at, w, stripe, ph, band, passes, far);
+                    at = emit(pc, clip(cur, n, pc, cut, -1), ePos, eCol, at, w, stripe, ph, band, passes, far, lvD[pl], lvG[pl], lvBk[pl], cut, lvG[l + 1], lvBk[l + 1]);
+                    pl = l + 1;
                     n = clip(cur, n, nxt, cut, 1);
                     float[] t = cur;
                     cur = nxt;
                     nxt = t;
                 }
             }
-            at = emit(cur, n, ePos, eCol, at, w, stripe, ph, band, passes, far);
+            at = emit(cur, n, ePos, eCol, at, w, stripe, ph, band, passes, far, lvD[pl], lvG[pl], lvBk[pl], Float.NaN, 0, 0);
         }
         return full ? -1 - at : at;
+    }
+
+    // --- вершины в буфер видеокарты: по 16 байт (место тремя числами и цвет), по 4 на грань ---
+
+    /**
+     * Сколько граней с q0 по q1 (не включая) видно: у грани хотя бы одна вершина с цветом не ноль. Ноль (с альфой 0) у всех
+     * четырёх — грань скрыта за кромкой или отдана полосе кромки (bandsRange); при сложении по альфе она в кадр ничего не
+     * добавляет, поэтому в буфер не идёт.
+     */
+    static int litQuads(int[] qcol, int q0, int q1) {
+        int n = 0;
+        for (int q = q0 * 4, e = q1 * 4; q < e; q += 4) {
+            if ((qcol[q] | qcol[q + 1] | qcol[q + 2] | qcol[q + 3]) != 0) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /**
+     * Видимые грани с q0 по q1 — в to подряд с вершины номер at: места вершин из at3 (модель этого кадра), цвета из qcol.
+     * Те же числа и в том же порядке, что шли в кадр массивами вершин, только без скрытых граней. Возвращает, где кончил.
+     * Участки граней пишут разные потоки, каждый в свой отрезок to (запись по номеру ячейки, без общего указателя).
+     */
+    int packBody(float[] at3, int[] qcol, int q0, int q1, java.nio.IntBuffer to, int at) {
+        int o = at * 4;
+        for (int q = q0 * 4, e = q1 * 4; q < e; q += 4) {
+            if ((qcol[q] | qcol[q + 1] | qcol[q + 2] | qcol[q + 3]) == 0) {
+                continue;
+            }
+            for (int j = 0; j < 4; j++) {
+                int v = quads[q + j] * 3;
+                to.put(o, Float.floatToRawIntBits(at3[v]));
+                to.put(o + 1, Float.floatToRawIntBits(at3[v + 1]));
+                to.put(o + 2, Float.floatToRawIntBits(at3[v + 2]));
+                to.put(o + 3, qcol[q + j]);
+                o += 4;
+            }
+        }
+        return o / 4;
+    }
+
+    /** Все грани с q0 по q1 — в to с вершины q0·4 (поле без кромок: скрытых граней нет): места из at3, цвета вершин из vcol. */
+    void packAll(float[] at3, int[] vcol, int q0, int q1, java.nio.IntBuffer to) {
+        int o = q0 * 16;
+        for (int q = q0 * 4, e = q1 * 4; q < e; q++) {
+            int i = quads[q], v = i * 3;
+            to.put(o, Float.floatToRawIntBits(at3[v]));
+            to.put(o + 1, Float.floatToRawIntBits(at3[v + 1]));
+            to.put(o + 2, Float.floatToRawIntBits(at3[v + 2]));
+            to.put(o + 3, vcol[i]);
+            o += 4;
+        }
+    }
+
+    /** n вершин полосы кромки (ePos, eCol с места from) — в to с вершины номер at. */
+    static void packEdge(float[] ePos, int[] eCol, int from, int n, java.nio.IntBuffer to, int at) {
+        int o = at * 4;
+        for (int i = from, e = from + n; i < e; i++) {
+            to.put(o, Float.floatToRawIntBits(ePos[i * 3]));
+            to.put(o + 1, Float.floatToRawIntBits(ePos[i * 3 + 1]));
+            to.put(o + 2, Float.floatToRawIntBits(ePos[i * 3 + 2]));
+            to.put(o + 3, eCol[i]);
+            o += 4;
+        }
     }
 
     // --- прогрев ---
@@ -838,6 +936,7 @@ final class FieldShell {
             float[] hits = new float[72 * HIT], rip = new float[nv], sd = new float[nv], disp = new float[nv], lens = new float[nv * 4], at = new float[nv * 3];
             int[] out = new int[nv], glow = new int[nv], qcol = new int[nq * 4], eCol = new int[cap];
             float[] ePos = new float[cap * 3], pa = new float[BAND_SCRATCH], pb = new float[BAND_SCRATCH], pc = new float[BAND_SCRATCH];
+            java.nio.IntBuffer pack = java.nio.ByteBuffer.allocateDirect((nq * 4 + cap) * 16).order(java.nio.ByteOrder.nativeOrder()).asIntBuffer();
             while ((calls < 3000 || System.nanoTime() - t0 < 3000000000L) && System.nanoTime() - t0 < 20000000000L) {
                 Look k = new Look();
                 k.r = r.nextFloat();
@@ -917,11 +1016,17 @@ final class FieldShell {
                         at[i * 3 + 2] = s.pos[i * 3 + 2] + s.nor[i * 3 + 2] * h;
                     }
                     float w = 0.12F + k.soft * 0.5F;
-                    s.bandsBegin(w, k.stripe, k.time);
-                    s.bandsRange(at, sd, out, glow, qcol, ePos, eCol, w, k.stripe, k.band, 1 + calls % 3, 0, nq, 0, cap, pa, pb, pc);
+                    s.bandsBegin(w, k.stripe, k.time, k.band, 1 + calls % 3);
+                    int ne = s.bandsRange(at, sd, out, glow, qcol, ePos, eCol, w, k.stripe, k.band, 1 + calls % 3, 0, nq, 0, cap, pa, pb, pc);
+                    int body = s.packBody(at, qcol, 0, nq, pack, 0);
+                    if (body != litQuads(qcol, 0, nq) * 4) {
+                        throw new IllegalStateException("visible faces: counted and written differ");
+                    }
+                    packEdge(ePos, eCol, 0, ne < 0 ? -1 - ne : ne, pack, body);
                 } else {
                     s.shade(k, cx, cy, cz, out, null, null, i0, nv);
                     s.shade(k, cx, cy, cz, out, null, null, 0, i0);
+                    s.packAll(s.pos, out, 0, nq, pack);
                 }
                 calls++;
             }

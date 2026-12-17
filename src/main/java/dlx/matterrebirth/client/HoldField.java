@@ -5,7 +5,9 @@ import dlx.matterrebirth.block.BlockReplicator;
 import dlx.matterrebirth.tile.TileReplicator;
 import net.minecraft.client.renderer.GlStateManager;
 import org.lwjgl.BufferUtils;
+import net.minecraft.client.renderer.OpenGlHelper;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL15;
 
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
@@ -193,6 +195,8 @@ final class HoldField {
         double pNow;
         int pGpu = -1;
         long pNs;
+        /** Свой буфер видеокарты с гранями и полосой кромки этой машины (поле считает процессор) или null. */
+        Own own;
     }
 
     /** Поле, по которому сейчас делят свечения на «перед оболочкой» и «за ней» (см. lensSplit). */
@@ -443,6 +447,8 @@ final class HoldField {
         int[] slot0, slots;
         FloatBuffer posF;
         boolean moved;
+        /** Буфер мест pos отстал от st: модель двигали для своего буфера видеокарты (moveNoted), а pos не переписывали. */
+        boolean posStale;
 
         /**
          * Буфер мест вершин приводится к смещениям этого кадра (wave) или к спокойной модели. Пишутся только вершины,
@@ -489,10 +495,19 @@ final class HoldField {
         int moveDone(int r) {
             int n = r & (ANY - 1);
             moved = (r & ANY) != 0;
-            if (n > 0) {
+            if (n > 0 || posStale) {
                 posF.clear();
                 posF.put(st);
+                posStale = false;
             }
+            return n;
+        }
+
+        /** То же без записи в буфер мест: свой буфер видеокарты берёт места прямо из at. Буфер мест отстаёт (posStale). */
+        int moveNoted(int r) {
+            int n = r & (ANY - 1);
+            moved = (r & ANY) != 0;
+            posStale |= n > 0;
             return n;
         }
     }
@@ -518,6 +533,13 @@ final class HoldField {
         int bPasses;
         final int[] ends = new int[CHUNKS];
         final float[][][] scratch = new float[CHUNKS][3][FieldShell.BAND_SCRATCH];
+        /**
+         * Свой буфер видеокарты (own): заход 2 заодно считает видимые грани участка (lit); заход 4 пишет участок в up —
+         * грани с вершины bodyAt, полосу кромки (edgeLen вершин с места edgeFrom запаса) с вершины edgeAt.
+         */
+        boolean own;
+        IntBuffer up;
+        final int[] lit = new int[CHUNKS], bodyAt = new int[CHUNKS], edgeFrom = new int[CHUNKS], edgeLen = new int[CHUNKS], edgeAt = new int[CHUNKS];
 
         @Override
         public void run(int c, int n) {
@@ -526,10 +548,23 @@ final class HoldField {
                 return;
             }
             FieldShell s = m.shell;
+            if (phase == 4) {
+                int q0 = (int) ((long) m.quads * c / n), q1 = (int) ((long) m.quads * (c + 1) / n);
+                if (edge) {
+                    s.packBody(m.at, m.qcol, q0, q1, up, bodyAt[c]);
+                    FieldShell.packEdge(m.ep, m.ec, edgeFrom[c], edgeLen[c], up, edgeAt[c]);
+                } else {
+                    s.packAll(m.at, m.vcol, q0, q1, up);
+                }
+                return;
+            }
             if (phase == 2) {
-                int nq = m.quads;
-                ends[c] = s.bandsRange(m.at, m.sd, m.vcol, m.vglow, m.qcol, m.ep, m.ec, bw, bStripe, bBand, bPasses, (int) ((long) nq * c / n), (int) ((long) nq * (c + 1) / n),
+                int nq = m.quads, q0 = (int) ((long) nq * c / n), q1 = (int) ((long) nq * (c + 1) / n);
+                ends[c] = s.bandsRange(m.at, m.sd, m.vcol, m.vglow, m.qcol, m.ep, m.ec, bw, bStripe, bBand, bPasses, q0, q1,
                         EDGE_SLICE * c, EDGE_SLICE * (c + 1), scratch[c][0], scratch[c][1], scratch[c][2]);
+                if (own) {
+                    lit[c] = FieldShell.litQuads(m.qcol, q0, q1);
+                }
                 return;
             }
             if (phase == 1) {
@@ -597,7 +632,7 @@ final class HoldField {
         j.bBand = k.band;
         j.bPasses = passes;
         j.phase = 2;
-        s.bandsBegin(w, k.stripe, k.time);
+        s.bandsBegin(w, k.stripe, k.time, k.band, passes);
         FieldPar.run(j, CHUNKS);
         int n = 0;
         for (int c = 0; c < CHUNKS; c++) {
@@ -613,6 +648,302 @@ final class HoldField {
             n += len;
         }
         return n;
+    }
+
+    /**
+     * Полоса кромки для своего буфера видеокарты: как bandsPar, но отрезки участков остаются на местах (edgeFrom, edgeLen) —
+     * вплотную их поставит запись в буфер (ownFill). Заодно считаются видимые грани участков (lit). Возвращает число
+     * вершин полосы.
+     */
+    private static int bandsOwn(Mesh m, FieldShell.Look k, boolean par, int passes) {
+        FieldShell s = m.shell;
+        float w = 0.12F + k.soft * 0.5F;
+        Calc j = CALC;
+        boolean whole = !par || !FieldPar.on();
+        if (!whole) {
+            j.bw = w;
+            j.bStripe = k.stripe;
+            j.bBand = k.band;
+            j.bPasses = passes;
+            j.phase = 2;
+            j.own = true;
+            s.bandsBegin(w, k.stripe, k.time, k.band, passes);
+            try {
+                FieldPar.run(j, CHUNKS);
+            } finally {
+                j.own = false;
+            }
+            for (int c = 0; c < CHUNKS; c++) {
+                if (j.ends[c] < 0) { // отрезка запаса не хватило: полоса этого кадра — заново одним потоком во весь запас
+                    dbgEdgeRedo++;
+                    whole = true;
+                    break;
+                }
+            }
+        }
+        int n = 0;
+        if (whole) {
+            n = s.bands(m.at, m.sd, m.vcol, m.vglow, m.qcol, m.ep, m.ec, w, k.stripe, k.time, k.band, passes);
+            for (int c = 0; c < CHUNKS; c++) {
+                j.edgeFrom[c] = 0;
+                j.edgeLen[c] = c == 0 ? n : 0;
+                j.lit[c] = FieldShell.litQuads(m.qcol, (int) ((long) m.quads * c / CHUNKS), (int) ((long) m.quads * (c + 1) / CHUNKS));
+            }
+        } else {
+            for (int c = 0; c < CHUNKS; c++) {
+                j.edgeFrom[c] = EDGE_SLICE * c;
+                j.edgeLen[c] = j.ends[c] - EDGE_SLICE * c;
+                n += j.edgeLen[c];
+            }
+        }
+        return n;
+    }
+
+    // --- свой буфер видеокарты на машину ---
+
+    /**
+     * 5н-Т, оптимизация 7. Поле, которое считает процессор (кромки формирования, срыва, отпускания, волны деструктора),
+     * раньше шло в кадр массивами вершин из памяти: все 58 тыс. вершин оболочки и полоса кромки копировались каждый кадр по
+     * несколько раз (в буферы Java, потом игрой в буфер видеокарты; полоса с шейдерпаком — трижды, по разу на слой). Это
+     * и было главной ценой поля деструктора при десятках машин (прогон 54: 9,6 мс из 19,9).
+     *
+     * Теперь у каждой такой машины свой буфер видеокарты: потоки расчёта пишут в общий запас UP сразу готовые вершины по
+     * 16 байт — только видимые грани и полосу кромки, — запас уходит в буфер одним вызовом, полоса рисуется из него
+     * столько раз, сколько слоёв. В кадр идут те же числа в том же порядке; скрытые грани (все четыре вершины с цветом 0
+     * и альфой 0) не идут вовсе — при сложении по альфе они ничего не добавляли. Буфер хранит кадр машины, поэтому повтор
+     * кадра деструктора (расчёт через кадр) работает при любом числе машин.
+     *
+     * Буферов OWN_MAX; машине, которой не хватило, и после любого сбоя — прежний путь массивами.
+     */
+    static final class Own {
+        int buf;
+        Field of;
+        /** Кадр, когда буфер рисовали в последний раз, и кадр, для которого он посчитан (−1 — пуст). */
+        long frame = -1, made = -1;
+        /** Вершин граней и полосы кромки в буфере, слоёв полосы, видимых вершин оболочки (для замера). */
+        int body, edge, passes, seen;
+    }
+
+    private static final int OWN_MAX = 64, OWN_IDLE = 200;
+    private static final Own[] OWN = new Own[OWN_MAX];
+    private static ByteBuffer UP;
+    private static IntBuffer UPI;
+    private static boolean ownBad;
+    /** /mrtest load: столько ближайших своих буферов сверить с массивами прежнего пути (строка в журнале на каждый). */
+    static int dbgOwnCheck;
+    /** Замер: расчётов в свой буфер, повторов из него, вершин, отданных видеокарте, время записи и передачи (нс). */
+    static int dbgOwnFrames, dbgOwnReuse;
+    static long dbgOwnVerts, dbgOwnNs;
+
+    /** Повтор кадра деструктора включается, когда кадр короче 10 мс, и выключается, когда длиннее 12,5 мс (без дёрганья у границы). */
+    private static final long QUICK_ON_NS = 10000000L, QUICK_OFF_NS = 12500000L;
+    private static long dtFrame = -1, dtLast;
+    private static boolean quickOn;
+
+    /** Короткие ли сейчас кадры: время прошлого кадра, в котором рисовалось поле (считается раз на кадр). */
+    private static boolean quick(long fr) {
+        if (fr != dtFrame) {
+            long now = System.nanoTime(), dt = dtFrame == fr - 1 ? now - dtLast : Long.MAX_VALUE;
+            quickOn = dt <= (quickOn ? QUICK_OFF_NS : QUICK_ON_NS);
+            dtFrame = fr;
+            dtLast = now;
+        }
+        return quickOn;
+    }
+
+    /**
+     * Только /mrtest load, сравнение на глаз: у машин в левой половине экрана (dbgReuse: середина x, z и вектор «вправо
+     * по экрану») волны деструктора обновляются через кадр при любой длине кадра; у остальных — по правилу quick.
+     */
+    static float[] dbgReuse;
+
+    private static boolean dbgReuseLeft(TileReplicator te) {
+        float[] d = dbgReuse;
+        return d != null && (te.getPos().getX() - d[0]) * d[2] + (te.getPos().getZ() - d[1]) * d[3] < -0.5F;
+    }
+
+    /** Свой буфер машины; нет — берётся свободный или давно не показанный (OWN_IDLE кадров); null — нет и взять негде. */
+    private static Own own(Field f) {
+        if (ownBad) {
+            return null;
+        }
+        Own o = f.own;
+        if (o != null && o.of == f) {
+            return o;
+        }
+        long fr = FieldOrder.frame();
+        Own pick = null;
+        for (int i = 0; i < OWN.length; i++) {
+            Own c = OWN[i];
+            if (c == null) {
+                pick = OWN[i] = new Own();
+                break;
+            }
+            if (fr - c.frame > OWN_IDLE && (pick == null || c.frame < pick.frame)) {
+                pick = c;
+            }
+        }
+        if (pick == null) {
+            f.own = null;
+            return null;
+        }
+        try {
+            if (pick.buf == 0) {
+                pick.buf = OpenGlHelper.glGenBuffers();
+            }
+        } catch (Throwable e) {
+            ownFail(e);
+            return null;
+        }
+        pick.of = f;
+        pick.frame = fr;
+        pick.made = -1;
+        pick.body = pick.edge = 0;
+        f.own = pick;
+        return pick;
+    }
+
+    static String ownStatus() {
+        return ownBad ? "own buffers are OFF after a failure, vertex arrays as before" : "own buffers ok";
+    }
+
+    private static void ownFail(Throwable e) {
+        ownBad = true;
+        RenderDebug.always(null, "holding field: its own buffer on the video card failed, vertex arrays as before from now on: " + e);
+    }
+
+    /**
+     * Кадр машины — в её буфер: участки граней пишут вершины в общий запас UP (заход 4 на потоках), запас уходит в буфер
+     * одним вызовом. edge — у поля есть кромка: в буфер идут видимые грани (lit по участкам из bandsOwn) и edgeN вершин
+     * полосы; без кромки — все грани.
+     */
+    private static void ownFill(Mesh m, Own o, boolean edge, int edgeN, boolean par) {
+        Calc j = CALC;
+        int body = 0;
+        if (edge) {
+            for (int c = 0; c < CHUNKS; c++) {
+                j.bodyAt[c] = body;
+                body += j.lit[c] * 4;
+            }
+            int e = body;
+            for (int c = 0; c < CHUNKS; c++) {
+                j.edgeAt[c] = e;
+                e += j.edgeLen[c];
+            }
+        } else {
+            body = m.quads * 4;
+            edgeN = 0;
+        }
+        int total = body + edgeN;
+        if (UP == null || UP.capacity() < total * 16) {
+            UP = BufferUtils.createByteBuffer(Math.max(total, m.quads * 4 + EDGE_VERTS) * 16);
+            UPI = UP.asIntBuffer();
+        }
+        if (total > 0) {
+            j.m = m;
+            j.edge = edge;
+            j.up = UPI;
+            j.phase = 4;
+            try {
+                FieldPar.run(j, CHUNKS, par);
+            } finally {
+                j.up = null;
+            }
+            UP.clear();
+            UP.limit(total * 16);
+            OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, o.buf);
+            OpenGlHelper.glBufferData(OpenGlHelper.GL_ARRAY_BUFFER, UP, GL15.GL_STREAM_DRAW);
+            OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
+            UP.clear();
+        }
+        o.body = body;
+        o.edge = edgeN;
+        dbgOwnVerts += total;
+    }
+
+    /**
+     * Сверка своего буфера с прежним путём (только /mrtest load): буфер читается с видеокарты и сравнивается с тем, что
+     * ушло бы в кадр массивами вершин — места граней st и их цвета, полоса кромки по участкам подряд. Скрытые грани
+     * (цвет 0 у всех четырёх вершин) в буфере быть не должны, остальные — в том же порядке, число в число.
+     */
+    private static void ownCheck(TileReplicator te, Mesh m, Own o, boolean edge) {
+        try {
+            FieldShell s = m.shell;
+            Calc j = CALC;
+            int total = o.body + o.edge;
+            ByteBuffer back = BufferUtils.createByteBuffer(Math.max(16, total * 16));
+            if (total > 0) {
+                back.limit(total * 16);
+                OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, o.buf);
+                GL15.glGetBufferSubData(GL15.GL_ARRAY_BUFFER, 0L, back);
+                OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
+            }
+            IntBuffer b = back.asIntBuffer();
+            int at = 0, differ = 0, hidden = 0;
+            boolean order = true;
+            for (int q = 0; q < m.quads && order; q++) {
+                int i = q * 4;
+                if (edge && (m.qcol[i] | m.qcol[i + 1] | m.qcol[i + 2] | m.qcol[i + 3]) == 0) {
+                    hidden++;
+                    continue;
+                }
+                if (at + 4 > o.body) {
+                    order = false;
+                    break;
+                }
+                for (int v = i; v < i + 4; v++, at++) {
+                    int col = edge ? m.qcol[v] : m.vcol[s.quads[v]];
+                    if (b.get(at * 4) != Float.floatToRawIntBits(m.st[v * 3])) {
+                        differ++;
+                    }
+                    if (b.get(at * 4 + 1) != Float.floatToRawIntBits(m.st[v * 3 + 1])) {
+                        differ++;
+                    }
+                    if (b.get(at * 4 + 2) != Float.floatToRawIntBits(m.st[v * 3 + 2])) {
+                        differ++;
+                    }
+                    if (b.get(at * 4 + 3) != col) {
+                        differ++;
+                    }
+                }
+            }
+            order &= at == o.body;
+            int en = 0;
+            for (int c = 0; c < CHUNKS && edge && order; c++) {
+                for (int i = j.edgeFrom[c], e = i + j.edgeLen[c]; i < e; i++, at++, en++) {
+                    if (at >= total) {
+                        order = false;
+                        break;
+                    }
+                    if (b.get(at * 4) != Float.floatToRawIntBits(m.ep[i * 3])) {
+                        differ++;
+                    }
+                    if (b.get(at * 4 + 1) != Float.floatToRawIntBits(m.ep[i * 3 + 1])) {
+                        differ++;
+                    }
+                    if (b.get(at * 4 + 2) != Float.floatToRawIntBits(m.ep[i * 3 + 2])) {
+                        differ++;
+                    }
+                    if (b.get(at * 4 + 3) != m.ec[i]) {
+                        differ++;
+                    }
+                }
+            }
+            order &= at == total && en == o.edge;
+            RenderDebug.always(te, String.format(java.util.Locale.ROOT, "holding field from its own buffer, check against the vertex arrays of the old path: "
+                            + "%d of %d faces in the buffer (%d hidden or given to the edge strip are left out), %d edge vertices drawn in %d layer(s): %s, %d numbers differ",
+                    o.body / 4, m.quads, hidden, o.edge, o.edge > 0 ? o.passes : 0, order ? "the order is the same" : "THE ORDER OR THE COUNT DIFFERS", differ));
+        } catch (Throwable e) {
+            RenderDebug.always(te, "holding field from its own buffer: check failed: " + e);
+        }
+    }
+
+    /** Включён ли шейдерпак — спрашивается раз в 120 расчётов полосы. */
+    private static void packRefresh() {
+        if (packTick-- <= 0) {
+            packTick = 120;
+            pack = RenderReplicator.shaderPackInUse();
+        }
     }
 
     /** Запас вершин на грани у кромки, разрезанные ступенями свечения (FieldShell.bands). */
@@ -1149,29 +1480,47 @@ final class HoldField {
         long ts = System.nanoTime();
         int seen;
         long shadeNs = 0;
+        Own o = null;
         if (gpu) {
             seen = s.nv;
         } else {
             view();
             float camX = CAM[0], camY = CAM[1], camZ = CAM[2];
             int[] qc = m.qcol;
+            long fr = FieldOrder.frame();
+            boolean lens = FieldLens.wanted() && (wave || FieldLens.debugMode != 0);
+            o = own(f);
             // деструктор: цвета и полосы пересчитываются через кадр (полосы бегут 2,2 в секунду — на глаз то же, цена вдвое меньше)
             f.alt = !f.alt;
-            boolean lens = FieldLens.wanted() && (wave || FieldLens.debugMode != 0);
-            boolean reuse = f.destroy && f.alt && m.owner == f && (!lens || m.lensOk);
-            m.owner = f;
-            if (lens && !reuse) { // преломление: shade заодно отдаёт расстояния до кромок и рябь по вершинам
-                if (m.lens == null) {
-                    m.lens = new float[s.nv * 4];
-                }
-                k.lens = m.lens;
+            boolean reuse;
+            if (o != null) {
+                // свой буфер хранит кадр машины, поэтому повтор работает при любом числе машин (с общими массивами оболочки
+                // он срывался, как только машин становилось две). Половина машин пересчитывается в чётные кадры, половина —
+                // в нечётные: цена кадров ровная. Машине, которой в этом кадре достаётся линза, нужны числа линзы этого
+                // кадра: она повторяет кадр, только если они ещё лежат в оболочке (последней на ней считалась она)
+                // Повтор — только пока кадры короткие (quick): тогда волны обновляются не реже ~45 раз в секунду, как у одной
+                // машины, по которой вид принят. На долгих кадрах волны считаются каждый кадр, как было при многих машинах
+                boolean turn = (fr + (te.getPos().hashCode() & 0x7FFF) & 1) != 0;
+                reuse = f.destroy && turn && o.made == fr - 1 && (quick(fr) || dbgReuseLeft(te)) && (!lens || !FieldLens.room() || m.owner == f && m.lensOk);
+            } else {
+                reuse = f.destroy && f.alt && m.owner == f && (!lens || m.lensOk);
             }
             if (!reuse) {
+                m.owner = f;
+                if (lens) { // преломление: shade заодно отдаёт расстояния до кромок и рябь по вершинам
+                    if (m.lens == null) {
+                        m.lens = new float[s.nv * 4];
+                    }
+                    k.lens = m.lens;
+                }
                 m.lensOk = lens;
             }
             long moveNs = 0;
             if (reuse) {
-                seen = m.seen;
+                seen = o != null ? o.seen : m.seen;
+                if (o != null) {
+                    dbgOwnReuse++;
+                }
             } else {
                 // цвета вершин и сдвиг модели — участками на нескольких ядрах (FieldPar); сдвиг — до полосы кромки: она
                 // режется по сдвинутой модели
@@ -1196,34 +1545,72 @@ final class HoldField {
                     mvAny |= j.mv[i] & Mesh.ANY;
                 }
                 if (j.doMove) {
-                    moveNs = System.nanoTime();
-                    dbgMoved += m.moveDone(mvN | mvAny);
-                    moveNs = System.nanoTime() - moveNs;
+                    if (o != null) {
+                        dbgMoved += m.moveNoted(mvN | mvAny);
+                    } else {
+                        moveNs = System.nanoTime();
+                        dbgMoved += m.moveDone(mvN | mvAny);
+                        moveNs = System.nanoTime() - moveNs;
+                    }
                 }
+                int edgeN = 0;
                 if (edge) {
-                    m.edgeN = bandsPar(m, k, par);
-                    m.eposF.clear();
-                    m.eposF.put(m.ep, 0, m.edgeN * 3);
-                    m.ecolI.clear();
-                    m.ecolI.put(m.ec, 0, m.edgeN);
+                    if (o != null) {
+                        packRefresh();
+                        o.passes = edgePasses(k);
+                        edgeN = bandsOwn(m, k, par, o.passes);
+                    } else {
+                        edgeN = m.edgeN = bandsPar(m, k, par);
+                        m.eposF.clear();
+                        m.eposF.put(m.ep, 0, m.edgeN * 3);
+                        m.ecolI.clear();
+                        m.ecolI.put(m.ec, 0, m.edgeN);
+                    }
                     dbgEdgeFrames++;
-                    dbgEdgeSum += m.edgeN;
-                } else {
+                    dbgEdgeSum += edgeN;
+                } else if (o == null) {
                     j.phase = 1;
                     FieldPar.run(j, CHUNKS, par);
                     m.edgeN = 0;
                 }
+                if (o != null) {
+                    long tu = System.nanoTime();
+                    try {
+                        ownFill(m, o, edge, edgeN, par);
+                        o.seen = seen;
+                        o.made = fr;
+                        if (dbgOwnCheck > 0) {
+                            dbgOwnCheck--;
+                            ownCheck(te, m, o, edge);
+                        }
+                    } catch (Throwable e) { // в этом кадре поля нет, со следующего — прежний путь массивами
+                        o.made = -1;
+                        o.body = o.edge = 0;
+                        ownFail(e);
+                    }
+                    dbgOwnNs += System.nanoTime() - tu;
+                    dbgOwnFrames++;
+                }
                 j.m = null;
             }
             dbgMoveNs += moveNs; // только передача сдвинутой модели в буфер: сам сдвиг идёт вместе с цветами вершин
-            m.seen = seen;
-            if (!reuse) {
-                m.colInts.clear();
-                m.colInts.put(qc);
+            if (o == null) {
+                m.seen = seen;
+                if (!reuse) {
+                    m.colInts.clear();
+                    m.colInts.put(qc);
+                }
+                if (m.posStale) { // модель двигали для своего буфера видеокарты: буфер мест догоняет
+                    m.posF.clear();
+                    m.posF.put(m.st);
+                    m.posStale = false;
+                }
             }
             shadeNs = System.nanoTime() - ts;
-            if (lens && m.lensOk) {
-                FieldLens.queue(s, m.lens, VIEW_M, k, now);
+            if (lens) {
+                if (m.owner == f && m.lensOk) { // иначе это повтор кадра без места для линзы: запись не нужна
+                    FieldLens.queue(s, m.lens, VIEW_M, k, now);
+                }
                 f.lensFrame = FieldOrder.frame();
                 f.lensShell = s;
                 f.lcx = camX;
@@ -1244,11 +1631,38 @@ final class HoldField {
             if (gpu) {
                 // места и цвета вершин уже в буфере видеокарты (FieldGpu): тот же порядок вершин и те же 16 байт на вершину
                 FieldGpu.draw(f.pGpu, m.quads * 4);
+            } else if (o != null) {
+                o.frame = FieldOrder.frame();
+                if (o.body + o.edge > 0) {
+                    // свой буфер машины: видимые грани, за ними полоса кромки; те же вызовы, что у FieldGpu.draw
+                    try {
+                        OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, o.buf);
+                        GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 16, 0);
+                        GlStateManager.glEnableClientState(GL11.GL_VERTEX_ARRAY);
+                        GlStateManager.glColorPointer(4, GL11.GL_UNSIGNED_BYTE, 16, 12);
+                        GlStateManager.glEnableClientState(GL11.GL_COLOR_ARRAY);
+                        if (o.body > 0) {
+                            GlStateManager.glDrawArrays(GL11.GL_QUADS, 0, o.body);
+                            RenderDebug.drew();
+                        }
+                        // с шейдерпаком полоса кладётся несколько раз (см. ниже у прежнего пути) — из одного буфера
+                        for (int i = o.edge > 0 ? o.passes : 0; i > 0; i--) {
+                            GlStateManager.glDrawArrays(GL11.GL_QUADS, o.body, o.edge);
+                            RenderDebug.drew();
+                        }
+                        GlStateManager.glDisableClientState(GL11.GL_COLOR_ARRAY);
+                        GlStateManager.glDisableClientState(GL11.GL_VERTEX_ARRAY);
+                        OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
+                    } catch (Throwable e) {
+                        o.made = -1;
+                        ownFail(e);
+                    }
+                }
             } else {
                 // как WorldVertexBufferUploader: массивы вершин из памяти, по 4 вершины на грань. Рисование по номерам вершин
                 // (glDrawElements, данных вчетверо меньше) проверено прогоном 37 и отклонено: перенос вершин дешевле на
                 // 0,02–0,04 мс, но сама отрисовка дороже на 0,03–0,06 мс в каждом кадре, в том числе на спокойном поле
-                net.minecraft.client.renderer.OpenGlHelper.glBindBuffer(net.minecraft.client.renderer.OpenGlHelper.GL_ARRAY_BUFFER, 0);
+                OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
                 m.pos.position(0);
                 m.col.position(0);
                 GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 12, m.pos);
