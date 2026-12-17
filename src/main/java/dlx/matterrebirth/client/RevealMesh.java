@@ -64,6 +64,16 @@ final class RevealMesh {
     private int total;
     private final int[] base;
     private final int[][] first;
+    /**
+     * 5н-Т (17.12): слитые наборы для прохода теней. Наборы POS с номера runFrom идут пачками по runLen подряд (ярус
+     * светодиодов печати: группы перелива × оттенки — различаются только цветом). В буфере после всех наборов лежит
+     * ещё раз каждая пачка одним куском, грани по возрастанию ключа: там, где цвет не нужен (проход теней пишет только
+     * глубину), ярус рисуется одним вызовом вместо runLen (drawRun). runBase[r] — первая грань пачки r, runFirst[r][k] —
+     * номер (от runBase[r]) первой грани с ключом не меньше k.
+     */
+    private final int runFrom, runLen;
+    private final int[] runBase;
+    private final int[][] runFirst;
     /** Сколько граней пишется в буфер за один шаг загрузки (между шагами проверяется время кадра). */
     private static final int UNIT = 512;
 
@@ -141,6 +151,34 @@ final class RevealMesh {
                 keyBase[s] = GLAllocation.generateDisplayLists(n);
                 blockBase[s] = GLAllocation.generateDisplayLists(BLOCK_LISTS);
             }
+        }
+        // слитые пачки наборов POS — после всех наборов
+        int runs = b.runLen > 0 && b.runFrom >= 0 ? Math.max(0, (sets - b.runFrom) / b.runLen) : 0;
+        for (int r = 0; r < runs; r++) {
+            for (int s = b.runFrom + r * b.runLen; s < b.runFrom + (r + 1) * b.runLen; s++) {
+                if (formats[s] != POS) {
+                    runs = 0; // пачки заявлены не по наборам POS: без слитых наборов
+                }
+            }
+        }
+        runFrom = b.runFrom;
+        runLen = runs > 0 ? b.runLen : 0;
+        runBase = new int[runs];
+        runFirst = new int[runs][KEYS + 1];
+        for (int r = 0; r < runs; r++) {
+            runBase[r] = total;
+            int n2 = 0;
+            for (int k = 0; k < KEYS; k++) {
+                runFirst[r][k] = n2;
+                for (int s = runFrom + r * runLen; s < runFrom + (r + 1) * runLen; s++) {
+                    List<float[]> list = b.lists[s][k];
+                    if (list != null) {
+                        n2 += list.size();
+                    }
+                }
+            }
+            runFirst[r][KEYS] = n2;
+            total += n2;
         }
         if (!staged) {
             compileAll();
@@ -244,24 +282,29 @@ final class RevealMesh {
                 fill = BufferUtils.createByteBuffer(total * 48);
             }
             int done = 0;
-            while (cs < sets && done < UNIT) {
-                if (formats[cs] != POS || ck >= KEYS) {
+            // cs: наборы по порядку, за ними слитые пачки (sets + номер пачки) — в том же порядке, что base и runBase
+            int all = sets + runBase.length;
+            while (cs < all && done < UNIT) {
+                if (cs < sets && formats[cs] != POS || ck >= KEYS) {
                     cs++;
                     ck = 0;
                     continue;
                 }
-                List<float[]> list = b.lists[cs][ck];
-                if (list != null) {
-                    for (float[] q : list) {
-                        for (int i = 0; i < 20; i += 5) {
-                            fill.putFloat(q[i]).putFloat(q[i + 1]).putFloat(q[i + 2]);
+                int s0 = cs < sets ? cs : runFrom + (cs - sets) * runLen, s1 = cs < sets ? cs : s0 + runLen - 1;
+                for (int st = s0; st <= s1; st++) {
+                    List<float[]> list = b.lists[st][ck];
+                    if (list != null) {
+                        for (float[] q : list) {
+                            for (int i = 0; i < 20; i += 5) {
+                                fill.putFloat(q[i]).putFloat(q[i + 1]).putFloat(q[i + 2]);
+                            }
                         }
+                        done += list.size();
                     }
-                    done += list.size();
                 }
                 ck++;
             }
-            if (cs < sets) {
+            if (cs < all) {
                 return;
             }
             fill.flip();
@@ -329,6 +372,49 @@ final class RevealMesh {
         bound = 0;
     }
 
+    /** Грани буфера наборов POS с номера from, n штук — одним вызовом. */
+    private void range(int from, int n) {
+        if (bound != vbo) {
+            unbind();
+            // те же вызовы, что у неба Minecraft из буфера видеокарты: указатель со смещением в привязанном буфере.
+            // Цвет, нормаль и координаты карты освещения берутся текущие — как у списков отображения этих наборов
+            OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, vbo);
+            GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 12, 0);
+            GlStateManager.glEnableClientState(GL11.GL_VERTEX_ARRAY);
+            bound = vbo;
+        }
+        GlStateManager.glDrawArrays(GL11.GL_QUADS, from * 4, n * 4);
+        RenderDebug.drewRange();
+        if (!batch) {
+            unbind();
+        }
+    }
+
+    /**
+     * Все наборы пачки, начинающейся с набора fromSet (см. runFrom), для ключей lo..hi — одним вызовом, текущим цветом:
+     * те же грани, что дали бы draw по каждому набору пачки, но в порядке ключей. Только там, где цвет не важен (проход
+     * теней). false — такой пачки нет (рисовать наборы по одному).
+     */
+    boolean drawRun(int fromSet, int lo, int hi) {
+        if (runLen <= 0 || fromSet < runFrom || (fromSet - runFrom) % runLen != 0) {
+            return false;
+        }
+        int r = (fromSet - runFrom) / runLen;
+        if (r >= runBase.length) {
+            return false;
+        }
+        lo = Math.max(lo, 0);
+        hi = Math.min(hi, KEYS - 1);
+        if (hi < lo) {
+            return true;
+        }
+        int a = runFirst[r][lo], n = runFirst[r][hi + 1] - a;
+        if (n > 0 && vbo != 0) {
+            range(runBase[r] + a, n);
+        }
+        return true;
+    }
+
     /**
      * Нарисовать набор set для ключей lo..hi включительно. Набор с текстурой — списками: самыми крупными блоками, какие
      * ложатся в диапазон, по краям — списки отдельных ключей; пустые не вызываются. Набор POS — одним вызовом из буфера.
@@ -344,20 +430,7 @@ final class RevealMesh {
             if (n <= 0 || vbo == 0) {
                 return;
             }
-            if (bound != vbo) {
-                unbind();
-                // те же вызовы, что у неба Minecraft из буфера видеокарты: указатель со смещением в привязанном буфере.
-                // Цвет, нормаль и координаты карты освещения берутся текущие — как у списков отображения этих наборов
-                OpenGlHelper.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, vbo);
-                GlStateManager.glVertexPointer(3, GL11.GL_FLOAT, 12, 0);
-                GlStateManager.glEnableClientState(GL11.GL_VERTEX_ARRAY);
-                bound = vbo;
-            }
-            GlStateManager.glDrawArrays(GL11.GL_QUADS, (base[set] + a) * 4, n * 4);
-            RenderDebug.drewRange();
-            if (!batch) {
-                unbind();
-            }
+            range(base[set] + a, n);
             return;
         }
         if (keyBase[set] < 0) {
@@ -453,6 +526,15 @@ final class RevealMesh {
         Builder(int... formats) {
             this.formats = formats;
             lists = new List[formats.length][KEYS];
+        }
+
+        /** Наборы POS с номера from идут пачками по len: каждую пачку можно рисовать и одним вызовом (drawRun). */
+        private int runFrom = -1, runLen;
+
+        Builder runs(int from, int len) {
+            runFrom = from;
+            runLen = len;
+            return this;
         }
 
         /** Четырёхугольник набора set с ключом key (см. emit). */

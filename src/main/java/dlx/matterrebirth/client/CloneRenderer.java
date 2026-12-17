@@ -1798,7 +1798,7 @@ final class CloneRenderer {
     /** Расчёт печати мозга без OpenGL; присвоения и списки — в finish. */
     private static Done brainJob() {
             loadInner();
-            RevealMesh.Builder b = new RevealMesh.Builder(withLeds(1, RevealMesh.FULL, RevealMesh.POS));
+            RevealMesh.Builder b = new RevealMesh.Builder(withLeds(1, RevealMesh.FULL, RevealMesh.POS)).runs(2, LED_SETS);
             Cells c = new Cells(b, image(BRAIN), CELL1, NERVE_WAVE, 0, 1, -1, -1);
             c.part = Part.HEAD.ordinal();
             c.snap = true;
@@ -1843,7 +1843,7 @@ final class CloneRenderer {
     /** Расчёт печати сердца без OpenGL; присвоения и списки — в finish. */
     private static Done heartJob() {
             loadInner();
-            RevealMesh.Builder b = new RevealMesh.Builder(withLeds(1, RevealMesh.FULL, RevealMesh.POS));
+            RevealMesh.Builder b = new RevealMesh.Builder(withLeds(1, RevealMesh.FULL, RevealMesh.POS)).runs(2, LED_SETS);
             Cells c = new Cells(b, image(HEART), CELL1, VESSEL_WAVE, 0, 1, -1, -1);
             c.part = Part.BODY.ordinal();
             c.snap = true;
@@ -3886,7 +3886,7 @@ final class CloneRenderer {
     private static Done shellJob(int g) {
         int i = g - 2;
         // объём внутри туловища и головы — печать по вокселям (printMesh), здесь только оболочка
-        RevealMesh.Builder b = new RevealMesh.Builder(withLeds(2, RevealMesh.FULL, RevealMesh.POS));
+        RevealMesh.Builder b = new RevealMesh.Builder(withLeds(2, RevealMesh.FULL, RevealMesh.POS)).runs(2, LED_SETS);
         Cells c = new Cells(b, image(g == 2 ? NERVES : VESSELS), CELL1, g, 0, 1, -1, -1); // ключ — у каждого вокселя
         c.ledSet = 2;
         c.targets = new Targets();
@@ -3949,7 +3949,7 @@ final class CloneRenderer {
                             RevealMesh.key(wave(w, body, (vox[r] + 0.5F) * q, (vox[r + 1] + 0.5F) * q, (z + 0.5F) * q)));
                 }
             }
-            RevealMesh.Builder b = new RevealMesh.Builder(withLeds(1, RevealMesh.FULL, RevealMesh.POS));
+            RevealMesh.Builder b = new RevealMesh.Builder(withLeds(1, RevealMesh.FULL, RevealMesh.POS)).runs(2, LED_SETS);
             int leds = 0;
             java.util.HashSet<Long> own = new java.util.HashSet<>(); // грани вокселей из json: (воксель, направление)
             for (int[] e : faces) {
@@ -4143,8 +4143,18 @@ final class CloneRenderer {
         GlStateManager.enablePolygonOffset();
         RevealMesh.begin(); // наборы светодиодов подряд из одного буфера: привязка и указатели — один раз
         try {
+            // проход теней шейдерпака пишет только глубину: ярус светодиодов (12 наборов, разных лишь цветом) — одним
+            // вызовом из слитого набора (те же грани с тем же сдвигом глубины). Окно интерфейса (gui) цвет рисует.
+            boolean depthOnly = CloneDissolve.shadow && !CloneDissolve.gui;
+            if (depthOnly) {
+                GlStateManager.resetColor();
+                GlStateManager.color(Math.min(1, c[0]), Math.min(1, c[1]), Math.min(1, c[2]), 1);
+            }
             for (int tier = 0; tier < units.length; tier++) {
                 GlStateManager.doPolygonOffset(-1, units[tier]);
+                if (depthOnly && m.drawRun(base + tier * LED_SETS, lo, hi)) {
+                    continue;
+                }
                 for (int g = 0; g < LED_GROUPS; g++) {
                     float lv = 0.85F + 0.3F * (float) Math.sin((t * LED_SPEED + g / (float) LED_GROUPS) * Math.PI * 2);
                     for (int s = 0; s < LED_SHADES.length; s++) {
@@ -4177,7 +4187,7 @@ final class CloneRenderer {
     }
 
     private static Done skeletonJob() {
-        RevealMesh.Builder b = new RevealMesh.Builder(withLeds(3, RevealMesh.FULL, RevealMesh.POS, RevealMesh.POS_TEX));
+        RevealMesh.Builder b = new RevealMesh.Builder(withLeds(3, RevealMesh.FULL, RevealMesh.POS, RevealMesh.POS_TEX)).runs(3, LED_SETS);
         Cells c = new Cells(b, FreshSkeletonTexture.alphaImage(), CELL1, SKELETON_WAVE, 0, 1, -1, 2);
         c.ledSet = 3;
         c.sub = 4; // тексель скелета — пиксель клона, воксели по 1/4
@@ -4273,7 +4283,7 @@ final class CloneRenderer {
         Targets[] targets = new Targets[6];
         int[] vol = {0, 0, 0};
         for (int gi = 0; gi < groups.length; gi++) {
-            RevealMesh.Builder b = new RevealMesh.Builder(withLeds(3, RevealMesh.FULL, RevealMesh.POS, RevealMesh.POS_TEX));
+            RevealMesh.Builder b = new RevealMesh.Builder(withLeds(3, RevealMesh.FULL, RevealMesh.POS, RevealMesh.POS_TEX)).runs(3, LED_SETS);
             mb[gi] = b;
             for (Part q : groups[gi]) {
                 int qi = q.ordinal();
