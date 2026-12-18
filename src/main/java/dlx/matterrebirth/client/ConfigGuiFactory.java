@@ -55,7 +55,7 @@ public class ConfigGuiFactory implements IModGuiFactory {
      */
     private static final List<String> PERFORMANCE_ORDER = Arrays.asList("effectsQuality", "cloneDissolve", "matterParticles",
             "hologram", "fieldVolume", "fieldRipple", "fieldLens", "deployAnimation", "laserProjectors", "ledPrint",
-            "ringGlow", "cloneShadows", "detailDistance");
+            "ringGlow", "emitterLens", "cloneShadows", "skipHidden", "detailDistance");
     private static final List<String> QUALITY_ENTRIES = Arrays.asList("effectsQuality", "cloneDissolve", "matterParticles",
             "fieldVolume", "fieldRipple", "fieldLens", "deployAnimation");
 

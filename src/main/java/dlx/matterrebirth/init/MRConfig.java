@@ -250,6 +250,20 @@ public class MRConfig {
         @Config.LangKey("matterrebirth.config.performance.ringGlow")
         @Config.Comment("Soft colored glow around the clone replicator's floor and emitter rings. Turn it off if it looks wrong with a shader pack; the rings keep their color.")
         public boolean ringGlow = true;
+
+        // линзы излучателей пола и потолка (Антон 18.12): живая линза — client/EmitterLens; выключено или дальше
+        // detailDistance — неподвижная картинка линзы в текстуре плиты
+        @Config.Name("emitterLens")
+        @Config.LangKey("matterrebirth.config.performance.emitterLens")
+        @Config.Comment("The emitters on the floor and the ceiling of the clone replicator's chamber are living lenses: the light inside flows and the lens refracts what is under it as the camera moves. Off: a still picture of the lens.")
+        public boolean emitterLens = true;
+
+        // не рисовать нутро машины, которого камера не видит (Антон 18.12): за глухой задней стенкой и закрытое блоками
+        // (запрос видимости видеокартой) — client/MachineCull
+        @Config.Name("skipHidden")
+        @Config.LangKey("matterrebirth.config.performance.skipHidden")
+        @Config.Comment("Do not draw the inside of a clone replicator the camera cannot see: from behind its blind back wall, or when the machine is covered by blocks (checked by the video card, the answer comes a frame later).")
+        public boolean skipHidden = true;
     }
 
     public static class Client {

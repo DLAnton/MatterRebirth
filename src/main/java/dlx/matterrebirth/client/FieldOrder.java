@@ -20,6 +20,7 @@ import java.nio.FloatBuffer;
  * НЕПРОЗРАЧНОЙ части кадра, до всего полупрозрачного:
  *
  *   непрозрачный мир, сущности, TESR прохода 0 (клон, пыль)
+ *   → запросы видимости машин (MachineCull), ячейки и свечение линз излучателей (EmitterLens)
  *   → свечения внутри поля (пыль, оболочка, лучи за оболочкой) → ЛИНЗА → части лучей перед оболочкой
  *   → рамка выделения, частицы, дождь, стекло, вода, TESR прохода 1, рука
  *
@@ -202,7 +203,8 @@ public final class FieldOrder {
 
     /** Точка кадра at пройдена (зовут миксины). Первая подходящая за кадр рисует свечения внутри полей и линзу. */
     public static void stage(int at) {
-        if (n == 0 || staged || failed) {
+        // машин с записью нет, но есть ждущие запроса видимости (все в кадре закрыты блоками) — точка нужна и им
+        if (staged || failed || n == 0 && !MachineCull.waiting()) {
             return;
         }
         // с шейдерпаком непрозрачная часть кадра готова только после его проходов deferred — это начало прохода 1
@@ -217,7 +219,8 @@ public final class FieldOrder {
         boolean wasBlend = GL11.glIsEnabled(GL11.GL_BLEND), wasMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
         try {
             float partial = 0;
-            if (FieldGpu.on() || HoldField.batchReady()) {
+            boolean jobs = n > 0; // false — точка сработала только ради запросов видимости (все машины кадра закрыты блоками)
+            if (jobs && (FieldGpu.on() || HoldField.batchReady())) {
                 // 5н-Т: планы полей всех машин кадра, затем видеокарта считает спокойные поля одной пачкой — программа
                 // шейдерпака снимается и возвращается один раз за кадр, а не на каждую машину; поля с кромкой — тоже
                 // одной пачкой, на потоках процессора (HoldField.batch)
@@ -243,7 +246,17 @@ public final class FieldOrder {
                 HoldField.batch(); // поля с кромкой всех машин кадра — одной раздачей потокам, до отрисовки
                 RenderReplicator.PART[RenderReplicator.P_FIELD] += System.nanoTime() - tg;
             }
-            for (int phase = 0; phase < 2; phase++) {
+            // линзы излучателей: ячейки всех машин кадра в свою текстуру и их свечение — до свечений внутри поля (поле
+            // гнёт и его); здесь же запросы видимости машин. Свой сбой гасит только линзы или запросы, не точку линзы
+            EmitterLens.begin(n > 0 ? JOBS[0].partial : 0);
+            for (int i = 0; i < n; i++) {
+                Job j = JOBS[i];
+                if (j.te != null && !j.te.isInvalid() && j.te.getWorld() != null) {
+                    EmitterLens.add(j.te, j.mv, j.far, j.partial);
+                }
+            }
+            EmitterLens.flush();
+            for (int phase = 0; jobs && phase < 2; phase++) {
                 if (phase == 0) {
                     keepBegin(); // заход 1 — только части лучей перед полем у машин с линзой (не больше четырёх): там как было
                 }
@@ -272,9 +285,11 @@ public final class FieldOrder {
                     FieldLens.flush(partial, true);
                 }
             }
-            dbgWhere = at;
-            dbgFrames++;
-            dbgJobs += n;
+            if (jobs) {
+                dbgWhere = at;
+                dbgFrames++;
+                dbgJobs += n;
+            }
         } catch (Throwable t) {
             failed = true;
             RenderDebug.always(null, "field order: the lens point in the frame is off until the game restarts (glows in pass 1, lens at the end of the frame): " + t);

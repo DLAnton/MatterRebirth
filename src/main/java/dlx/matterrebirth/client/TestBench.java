@@ -510,8 +510,18 @@ public final class TestBench {
         double t = Math.tan(Math.toRadians(mc.gameSettings.fovSetting) / 2);
         double yaw = yp[0] - Math.toDegrees(Math.atan(aimX * t * mc.displayWidth / Math.max(1, mc.displayHeight)));
         double pitch = yp[1] - Math.toDegrees(Math.atan(aimY * t));
-        p.rotationYaw = p.prevRotationYaw = (float) yaw;
-        p.rotationPitch = p.prevRotationPitch = (float) Math.max(-89, Math.min(89, pitch));
+        p.rotationYaw = p.prevRotationYaw = (float) (away ? yaw + 180 : yaw);
+        p.rotationPitch = p.prevRotationPitch = (float) Math.max(-89, Math.min(89, away ? 0 : pitch));
+    }
+
+    /** /mrtest load, окно «камера отвёрнута от машин»: взгляд держится в сторону, противоположную машине. */
+    private static boolean away;
+
+    public static void away(boolean on) {
+        away = on;
+        if (hold && state == READY) {
+            aimNow();
+        }
     }
 
     /**

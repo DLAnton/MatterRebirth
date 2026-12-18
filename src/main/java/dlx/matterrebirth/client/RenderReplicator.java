@@ -18,8 +18,8 @@ import net.minecraftforge.client.MinecraftForgeClient;
 import org.lwjgl.opengl.GL11;
 
 /**
- * Отрисовщик репликатора (этап 5а): живые огни экранчика основания и ореол колец пола и излучателя.
- * С 5н-6 жидкой UU и пузырьков в камере нет: пока в баке есть UU, излучатели слабо светятся фиолетовым (drawCharge).
+ * Отрисовщик репликатора (этап 5а): живые огни экранчика основания и ореол колец пола и потолка.
+ * Излучатели пола и потолка — линзы (EmitterLens, 18.12): фиолетового «заряда» UU на них больше нет.
  * Отрисовщик машины рисует до полупрозрачного слоя, поэтому стекло ложится поверх клона и пыли.
  * Всё рисуется в координатах модели (1/16 блока), повёрнутых как машина: лицо — на север модели (z = 0).
  * Экранчик всегда работает (Антон 08.11): лампочка UU — есть UU в баке, лампочка EU — есть энергия,
@@ -68,7 +68,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
      * рост бирюзовый, ожидание жёлтое, тревога красная, клон здоров зелёный (как «Готов»), откат и распад — перелив
      * красный ↔ фиолетовый (shimmer, вместе с кольцами); пауза и пустая машина — белый.
      */
-    private static int glowColor(BlockReplicator.Light light, int shimmer) {
+    static int glowColor(BlockReplicator.Light light, int shimmer) {
         switch (light) {
             case GROW:
                 return 0x5CC8C8;
@@ -331,6 +331,22 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             GlStateManager.popMatrix();
             return;
         }
+        if (!potato && !shadowPass()) {
+            // камера за глухой задней стенкой или машина закрыта блоками (запрос видимости): нутро капсулы, экранчик и
+            // свечения не рисуются вовсе; в проходе теней шейдерпака «камера» — солнце, там всё как было
+            int hidden = MachineCull.check(te, deploy, MinecraftForgeClient.getRenderPass() == 0);
+            if (hidden != MachineCull.SHOWN) {
+                if (dbg) {
+                    RenderDebug.state(te, "hidden", hidden == MachineCull.BEHIND_BACK ? "the camera is behind the blind back wall: nothing is drawn inside"
+                            : "covered by blocks (visibility query): nothing is drawn");
+                }
+                GlStateManager.popMatrix();
+                return;
+            }
+            if (dbg) {
+                RenderDebug.state(te, "hidden", "no");
+            }
+        }
         if (MinecraftForgeClient.getRenderPass() == 1) {
             // проход 1 (без Actinium — после стекла, с Actinium — до него): при развёртывании — отблеск по стеклу (5и),
             // вспышка рождения. Свечения ВНУТРИ поля (пыль, оболочка, лучи) рисует FieldOrder в начале полупрозрачной
@@ -457,6 +473,11 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             }
         }
 
+        if (!potato && !far && !shadowPass()) {
+            // линзы излучателей: грани «освещаемого» на плите пола и потолка — с текстурой, под светом мира (EmitterLens)
+            EmitterLens.base(te, state);
+        }
+
         float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240F, 240F); // огни светятся сами
         GlStateManager.disableTexture2D();
@@ -488,11 +509,10 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         float birth = te.getBirthFlash(partialTicks); // вспышка рождения: свет в камере, ореол колец ярче
         int ringRgb = glowColor(light, Shimmer.color(te.getWorld())); // 5л: этим же цветом — голограмма
         boolean ringsLit = !potato && MRConfig.PERFORMANCE.ringGlow && light != BlockReplicator.Light.OFF;
-        boolean charged = !potato && MRConfig.PERFORMANCE.ringGlow && !closedLook && te.getLookUu();
-        if (ringsLit || charged) {
-            // ореол колец и заряд излучателей — одним вызовом отрисовки: оба складываются со светом при одном состоянии
-            // OpenGL, а с шейдерпаком каждый отдельный вызов стоил ~25 мкс на машину (прогон 48: 1,8 мс на 35 машин)
-            drawLights(ringsLit, ringRgb, ringsLit ? deploy >= 0 ? ReplicatorDeploy.ringFlash(deploy) : 1 + 2 * birth : 0, charged, te, partialTicks);
+        if (ringsLit) {
+            // ореол колец пола и потолка — одним вызовом отрисовки (с шейдерпаком каждый отдельный вызов стоил ~25 мкс
+            // на машину, прогон 48). Фиолетовых дисков «заряда» (5н-6) больше нет: излучатели — линзы, светятся сами
+            drawLights(ringRgb, deploy >= 0 ? ReplicatorDeploy.ringFlash(deploy) : 1 + 2 * birth);
         }
         if (tm) {
             cnt(tmShadow ? P_SHADOW : P_RING); // в проходе теней экранчик и ореол — в одну строку «остальное»
@@ -510,8 +530,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         if (dbg) {
             RenderDebug.time("solid", System.nanoTime() - t0);
             RenderDebug.state(te, "rings", (MRConfig.PERFORMANCE.ringGlow ? "glow " : "glow off in config, ") + light
-                    + (te.getLookRollback() ? " rollback shimmer" : "")
-                    + (charged ? ", emitters charged" : te.getLookUu() ? ", emitters not drawn" : ", no UU: emitters dark"));
+                    + (te.getLookRollback() ? " rollback shimmer" : "") + ", " + EmitterLens.status());
             RenderDebug.state(te, "detail", (far ? "far (beyond " + detail + " blocks): plain cut, no beams"
                     : MRConfig.PERFORMANCE.ledPrint ? "full" : "led print off: plain cut")
                     + (MRConfig.PERFORMANCE.cloneShadows ? ", clone shadows on" : ""));
@@ -546,7 +565,8 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         RenderDebug.state(null, "config", "performance: cloneShadows " + pf.cloneShadows + ", laserProjectors " + pf.laserProjectors
                 + ", ledPrint " + pf.ledPrint + ", hologram " + pf.hologram + ", fieldVolume " + pf.fieldVolume + ", detailDistance " + pf.detailDistance + ", deployAnimation "
                 + pf.deployAnimation + ", ringGlow " + pf.ringGlow + ", cloneDissolve " + pf.cloneDissolve + ", matterParticles " + pf.matterParticles
-                + ", fieldRipple " + pf.fieldRipple + ", fieldLens " + pf.fieldLens + ", effectsQuality " + pf.effectsQuality);
+                + ", fieldRipple " + pf.fieldRipple + ", fieldLens " + pf.fieldLens + ", emitterLens " + pf.emitterLens + ", skipHidden " + pf.skipHidden
+                + ", effectsQuality " + pf.effectsQuality);
         String lang = mc.getLanguageManager().getCurrentLanguage().getLanguageCode();
         if (lang.equals(langChecked)) {
             return;
@@ -753,31 +773,24 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
     // --- ореол колец ---
 
     /**
-     * Ореол: полупрозрачное кольцо, ярче всего на самом кольце и тающее внутрь и наружу; складывается со светом под ним.
-     * Форма повторяет пиксельное кольцо текстуры, иначе гладкий ореол смазывает его. Пол: правильный восьмиугольник
-     * (в текстуре кольцо — восьмиугольник с ровными сторонами по осям, середина линии в 3,75 от центра) над полом колодца
-     * (высота 2). Излучатель: ромб «радиусом» 3,5 на потолке ниши (16 + 14).
-     * Яркость пола вдвое ниже: верхнюю грань игра освещает полностью, нижнюю (потолок) вдвое темнее, и при 0,55 светлый
-     * пол уходил в сплошной белый диск (Антон 22.11).
+     * Ореол: полупрозрачное кольцо, ярче всего на самом кольце и тающее наружу; складывается со светом под ним.
+     * Форма повторяет пиксельное кольцо текстуры, иначе гладкий ореол смазывает его: правильный восьмиугольник (в
+     * текстуре кольцо — восьмиугольник с ровными сторонами по осям) над полом колодца (высота 2) и под потолком ниши
+     * (16 + 14) — плита пола и потолка одна и та же.
      */
-    private void drawLights(boolean rings, int rgb, float flash, boolean charged, TileReplicator te, float partialTicks) {
+    private void drawLights(int rgb, float flash) {
         FieldOrder.glowOn(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
         GlStateManager.depthMask(false);
         GlStateManager.disableAlpha();
         GlStateManager.shadeModel(GL11.GL_SMOOTH);
 
         float r = (rgb >> 16 & 255) / 255F, g = (rgb >> 8 & 255) / 255F, b = (rgb & 255) / 255F;
-        float breath = 0;
-        if (charged) {
-            float time = te.getWorld().getTotalWorldTime() % CHARGE_TICKS + partialTicks;
-            breath = 0.85F + 0.15F * (float) Math.sin(Math.PI * 2 * time / CHARGE_TICKS);
-        }
         // первые сборки — буфером игры со сверкой, дальше те же грани готовыми числами в свой буфер видеокарты (OwnQuads)
         BufferBuilder buf = OwnQuads.start(lightsFast);
-        lightQuads(buf, rings, r, g, b, flash, charged, breath);
+        lightQuads(buf, r, g, b, flash);
         if (buf != null && OwnQuads.checking(lightsFast)) {
             OwnQuads.begin();
-            lightQuads(null, rings, r, g, b, flash, charged, breath);
+            lightQuads(null, r, g, b, flash);
             lightsFast = OwnQuads.check(lightsFast, buf, "glow of the rings");
         }
         OwnQuads.end(buf);
@@ -796,29 +809,18 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         return OwnQuads.status(lightsFast);
     }
 
-    /** Все грани ореола одной машины: кольца пола и потолка, диски «заряда». buf == null — в запас OwnQuads. */
-    private static void lightQuads(BufferBuilder buf, boolean rings, float r, float g, float b, float flash, boolean charged, float breath) {
-        if (rings) {
-            // на 1/10 пикселя над полом и под потолком: дальше не мерцает
-            // flash — вспышка при включении в конце развёртывания (5и), иначе 1
-            ring(buf, 2.1F, 2.9 / OCT, 3.75 / OCT, 5.2 / OCT, OCT_C, OCT_S, r, g, b, 0.25F * flash); // восьмиугольник, стороны по осям
-            ring(buf, 29.9F, 2.4, 3.5, 5.2, DIA_C, DIA_S, r, g, b, Math.min(1, 0.5F * flash)); // 4 отрезка — ромб, вершины на осях
-        }
-        if (charged) {
-            // 5н-6 (Антон 06.12): жидкой UU в колбе нет; пока в баке есть UU, ядро излучателя на потолке и середина кольца
-            // на полу слабо светятся фиолетовым и медленно «дышат» (яркость 70..100 %). Четыре мягких диска, как в
-            // раскадровке: ядро и ореол у потолка, ядро и ореол у пола; высоты свои, не на плоскостях ореола колец
-            disc(buf, 29.8F, 1.5, 0.9F * breath);
-            disc(buf, 29.75F, 3.8, 0.3F * breath);
-            disc(buf, 2.2F, 3.0, 0.22F * breath);
-            disc(buf, 2.15F, 5.0, 0.07F * breath);
-        }
+    /**
+     * Все грани ореола одной машины: кольца пола и потолка — одинаковые восьмиугольники (излучатели одинаковые, Антон
+     * 18.12). buf == null — в запас OwnQuads. Ореол начинается от края выемки линзы (3,75), ярче всего на кольце
+     * состояния (тексель 3,75..4) и тает наружу к 4,9: линзу он не закрывает.
+     */
+    private static void lightQuads(BufferBuilder buf, float r, float g, float b, float flash) {
+        // на 1/10 пикселя над полом и под потолком: дальше не мерцает
+        // flash — вспышка при включении в конце развёртывания (5и), иначе 1
+        float a = Math.min(1, 0.22F * flash);
+        ring(buf, 2.1F, 3.75 / OCT, 3.95 / OCT, 4.9 / OCT, OCT_C, OCT_S, r, g, b, a);
+        ring(buf, 29.9F, 3.75 / OCT, 3.95 / OCT, 4.9 / OCT, OCT_C, OCT_S, r, g, b, a);
     }
-
-    /** Цвет «заряженных» излучателей: свечение цвета UU из раскадровки v5 (лампа UU #C05CD8, приглушённая). */
-    private static final float CHARGE_R = 150 / 255F, CHARGE_G = 52 / 255F, CHARGE_B = 190 / 255F;
-    /** «Дыхание» заряженных излучателей, тиков на период (4 с). */
-    private static final int CHARGE_TICKS = 80;
 
     /** Восьмиугольник: от середины стороны до вершины в 1 / cos 22,5° дальше. */
     private static final double OCT = Math.cos(Math.PI / 8);
@@ -837,18 +839,6 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
     }
 
     private static final double[] OCT_C = corners(8, Math.PI / 8, false), OCT_S = corners(8, Math.PI / 8, true);
-    private static final double[] DIA_C = corners(4, 0, false), DIA_S = corners(4, 0, true);
-    private static final double[] DISC_C = corners(16, 0, false), DISC_S = corners(16, 0, true);
-
-    /** Мягкий диск на высоте y: яркость a в центре, 35 % на половине радиуса, ноль на краю (16 отрезков). */
-    private static void disc(BufferBuilder buf, float y, double radius, float a) {
-        for (int i = 0; i < 16; i++) {
-            double c0 = DISC_C[i], s0 = DISC_S[i], c1 = DISC_C[i + 1], s1 = DISC_S[i + 1];
-            band(buf, y, c0, s0, c1, s1, 0, radius / 2, CHARGE_R, CHARGE_G, CHARGE_B, a, a * 0.35F);
-            band(buf, y, c0, s0, c1, s1, radius / 2, radius, CHARGE_R, CHARGE_G, CHARGE_B, a * 0.35F, 0F);
-        }
-    }
-
     /**
      * Плоское многоугольное кольцо на высоте y вокруг центра (8, 8): от r0 (прозрачно) к r1 (яркость a) и к r2
      * (снова прозрачно). Радиусы — до вершин; cs, sn — косинусы и синусы вершин (corners).
