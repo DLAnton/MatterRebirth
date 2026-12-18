@@ -391,6 +391,9 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         CloneRenderer.far = far;
         LaserProjectors.far = far;
         CloneDissolve.shadow = shadowPass();
+        // поздние части печати клона (изнанка, кромка, светодиоды — после проекторов, см. CloneRenderer.flushLate): не при
+        // развёртывании — его швы и вспышки идут сложением без записи глубины, порядок с ними менять нельзя
+        CloneRenderer.lateAllowed = deploy < 0;
         RenderDebug.beginCalls();
         long pa = tm ? System.nanoTime() : 0;
         if (tm) {
@@ -416,16 +419,23 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         if (tm) {
             cnt(tmShadow ? P_SH_PROJ : P_PROJ);
         }
+        long pe = tm ? System.nanoTime() : 0;
+        // изнанка, кромка и светодиоды печати — одним заходом без текстуры, сразу перед частицами роста и экранчиком
+        CloneRenderer.flushLate(te, LaserProjectors.lastOk ? LaserProjectors.LAST_N : null);
+        if (tm) {
+            cnt(tmShadow ? P_SH_CLONE : P_CLONE);
+        }
         if (tm && !tmShadow) {
             long pd = System.nanoTime();
-            PART[P_CLONE] += pb - pa;
+            PART[P_CLONE] += pb - pa + (pd - pe);
             PART[P_DUST] += pc - pb;
-            PART[P_PROJ] += pd - pc;
+            PART[P_PROJ] += pe - pc;
             pParts = pd - pa;
         } else if (tm) {
-            PART[P_SH_CLONE] += pb - pa;
+            long pd = System.nanoTime();
+            PART[P_SH_CLONE] += pb - pa + (pd - pe);
             PART[P_SH_DUST] += pc - pb;
-            PART[P_SH_PROJ] += System.nanoTime() - pc;
+            PART[P_SH_PROJ] += pe - pc;
         }
         if (dbg) {
             long t2 = System.nanoTime();

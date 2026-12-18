@@ -1383,6 +1383,8 @@ public final class TestRun {
         lSampling = false;
         lWatchOn = false;
         HoldField.dbgAb = false;
+        CloneRenderer.lateOff = false;
+        CloneRenderer.dbgNormProbe = false;
         FieldPar.limit = FieldPar.LIMIT_DEFAULT;
         RenderDebug.testWindow = false;
         RenderReplicator.dbgTiming = false;
@@ -1607,6 +1609,8 @@ public final class TestRun {
         expect(n > 0, "load: no screen frames were measured in the window (" + what + ", " + mode + ")");
     }
 
+    /** Счётчики поздних частей печати клона на начало окна роста (CloneRenderer.dbgLate*). */
+    private static final long[] lLate0 = new long[5];
     private static final int[] PROBE_4 = new int[4 * 4], PROBE_400 = new int[400 * 4], PROBE_4000 = new int[4000 * 4];
 
     /** Вырожденные грани (все вершины в начале модели машины, цвет 0): весь путь вызова отрисовки, на экране ничего. */
@@ -1893,11 +1897,55 @@ public final class TestRun {
                     loadGrow();
                 }, 2500, none));
             }
+            if (q == MRConfig.EffectsQuality.HIGH) {
+                // Оптимизация 13: изнанка, кромка и светодиоды печати рисуются после проекторов одним заходом. Сначала
+                // проверка нормали, которую застают эти грани (по секунде на прежний и новый порядок, вне замера), потом
+                // окно прежнего порядка с тем же ростом с 40 % — сравнить с обычным окном следом и снимок со снимком
+                s.add(new Step("load (" + mode + ") HIGH: normal seen by the print parts, old order, 1 s (not measured)", () -> true, () -> {
+                    CloneRenderer.normProbeReset();
+                    CloneRenderer.lateOff = true;
+                    CloneRenderer.dbgNormProbe = true;
+                }, 1000, none));
+                s.add(new Step("load (" + mode + ") HIGH: normal seen by the print parts, new order, 1 s (not measured)", () -> true,
+                        () -> CloneRenderer.lateOff = false, 1000, () -> {
+                    CloneRenderer.dbgNormProbe = false;
+                    RenderDebug.always(machine(), "mrtest load clone normals (" + mode + "): current value of vertex attribute 4 asked from the driver before the "
+                            + "faces of a print | old order, before the inside cut: " + CloneRenderer.normProbeText(0) + " | old order, before the edge glow: "
+                            + CloneRenderer.normProbeText(1) + " | old order, before the LEDs: " + CloneRenderer.normProbeText(2)
+                            + " | new order, before every late part (after the one-face list with the normal): " + CloneRenderer.normProbeText(3)
+                            + (CloneRenderer.dbgNormProbeFail != null ? " | the query failed: " + CloneRenderer.dbgNormProbeFail : ""));
+                }));
+                s.add(new Step("load (" + mode + ") HIGH: all machines grow, clone print parts in the old order, 5 s", () -> true, () -> {
+                    quality(q);
+                    loadGrow();
+                    CloneRenderer.lateOff = true;
+                    loadMark(!shots);
+                }, 5000, () -> loadLine("growth, HIGH, clone print parts in the old order", mode)));
+                if (shots) {
+                    s.add(new Step("load (" + mode + "): overview shot, growth, old order", () -> true, none, 600, none).shots("load_growth_old" + tag, 0.5F));
+                }
+            }
             s.add(new Step("load (" + mode + ") " + q + ": all machines grow, stages 0-5 from 40%, 5 s", () -> true, () -> {
                 quality(q);
                 loadGrow();
+                CloneRenderer.lateOff = false;
+                lLate0[0] = CloneRenderer.dbgLateOps;
+                lLate0[1] = CloneRenderer.dbgLateFlush;
+                lLate0[2] = CloneRenderer.dbgLateNow;
+                lLate0[3] = CloneRenderer.dbgLateOver;
+                lLate0[4] = CloneRenderer.dbgLateNoEnd;
                 loadMark(!shots);
-            }, 5000, () -> loadLine("growth, " + q, mode)));
+            }, 5000, () -> {
+                loadLine("growth, " + q, mode);
+                long ops = CloneRenderer.dbgLateOps - lLate0[0], fl = CloneRenderer.dbgLateFlush - lLate0[1];
+                RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load late print parts growth, %s (%s): %d cut, edge glow and LED parts drawn after the "
+                                + "projectors in %d renderer passes (%.1f per pass); drawn at once as before since the normal was not known: %d; did not fit the queue: %d; "
+                                + "passes where the normal after the projectors was not known: %d", q, mode, ops, fl, fl == 0 ? 0 : ops / (double) fl,
+                        CloneRenderer.dbgLateNow - lLate0[2], CloneRenderer.dbgLateOver - lLate0[3], CloneRenderer.dbgLateNoEnd - lLate0[4]));
+                if (q == MRConfig.EffectsQuality.HIGH) {
+                    expect(ops > 0, "load: no late print parts in the growth window (" + mode + ")");
+                }
+            }));
             if (q != MRConfig.EffectsQuality.HIGH) {
                 continue;
             }
