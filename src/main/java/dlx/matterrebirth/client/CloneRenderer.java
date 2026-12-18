@@ -111,17 +111,15 @@ final class CloneRenderer {
      * что из непрозрачного нарисовано до неё, а что после. Нельзя переносить через свечения без записи глубины (застывшее
      * тело, воксели кожи, развёртывание) — там поздних частей нет (lateAllowed, ветка роста body).
      *
-     * Грани этих частей без нормали, а программа пака по нормали освещает. Какую нормаль они получают — зависит от
-     * драйвера: Actinium (разбор байткода 18.12) рисует списки своими буферами с массивом нормалей в атрибуте 4, а без
-     * массива атрибут берёт «текущее значение»; glNormal3f мод не зовёт. Текущее значение после отрисовки с массивом либо
-     * остаётся прежним, либо равно нормали последней вершины (как делает NVIDIA) — спросить его нельзя (запрос
-     * GL_CURRENT_NORMAL Actinium отдаёт из своего кэша). Поэтому состояние воспроизводится тем же способом, каким оно
-     * возникало: перед поздней частью рисуется список из одной вырожденной грани (нулевой площади) с той нормалью,
-     * которой кончалось готовое с текстурой её печати (RevealMesh.lastNormal), а после захода — с нормалью последней
-     * вершины проекторов (её застают частицы роста и экранчик). При любом из двух поведений драйвера итог тот же, что
-     * в прежнем порядке. Если готовое с текстурой печати ничего не нарисовало (самое начало стадии), нормаль осталась от
-     * чужой отрисовки и неизвестна — части такой печати рисуются сразу, как раньше. В проходе теней пака цвет не
-     * пишется — там нормаль не трогается.
+     * Нормаль. Грани этих частей без нормали, а программа пака по нормали освещает. Actinium (разбор байткода 18.12)
+     * рисует списки своими буферами с массивом нормалей в атрибуте 4, а без массива атрибут берёт «текущее значение»,
+     * которое Actinium шлёт драйверу только после чьего-нибудь glNormal3f (мод его не зовёт). Проверено прогоном 66
+     * (запрос текущего значения атрибута 4 у драйвера перед каждой такой частью, 7 тыс. раз в прежнем порядке и 8 тыс. в
+     * новом, с паком и без): оно одно и то же, (0, −1, 0), и от того, что нарисовано перед частью, не зависит —
+     * отрисовки с массивом нормалей его не меняют. Значит, эти грани получают ту же нормаль в любом порядке, и
+     * воспроизводить её не нужно (сборка e3d68e8 страховалась списком из вырожденной грани перед каждой частью —
+     * 117 лишних вызовов на кадр при 35 машинах; убрано). Оговорка: на драйвере, который оставляет в текущем значении
+     * нормаль последней вершины, эти грани и раньше получали случайную нормаль (чем кончилась предыдущая отрисовка).
      */
     /** Разрешены ли поздние части в этом вызове отрисовщика машины (ставит RenderReplicator: развёртывание не идёт). */
     static boolean lateAllowed;
@@ -135,7 +133,7 @@ final class CloneRenderer {
     private static final class Late {
         int kind, a, b, c, rgb;
         RevealMesh m;
-        float f, band, nx, ny, nz;
+        float f, band;
         int[] units;
         boolean heart, offset;
     }
@@ -149,154 +147,16 @@ final class CloneRenderer {
         }
     }
 
-    /** Нормаль, которой кончилась последняя отрисовка готового с текстурой в этой волне (curOk — известна). */
-    private static final float[] CUR = new float[3];
-    private static boolean curOk;
-    /** /mrtest load: поздних частей записано, заходов, не поместилось в очередь, нарисовано сразу из-за неизвестной нормали. */
-    static long dbgLateOps, dbgLateFlush, dbgLateOver, dbgLateNow, dbgLateNoEnd;
+    /** /mrtest load: поздних частей записано, заходов, не поместилось в очередь — с начала игры. */
+    static long dbgLateOps, dbgLateFlush, dbgLateOver;
 
-    /** Готовое с текстурой набора 0 сетки m по ключ hi только что нарисовано: запомнить, какой нормалью оно кончилось. */
-    private static void drewTextured(RevealMesh m, int hi) {
-        if (m.lastNormal(0, hi, CUR)) {
-            curOk = true; // ничего не нарисовано — текущая нормаль осталась прежней
-        }
-    }
-
-    /** Списки из одной вырожденной грани с нормалью (до 16 разных нормалей; у клона и проекторов их шесть). */
-    private static final float[] NL_N = new float[16 * 3];
-    private static final int[] NL_ID = new int[16];
-    private static int nlCount;
-    /** Нормаль, которой кончилась последняя отрисовка с нормалями в этом заходе (NaN — неизвестна). */
-    private static float estX, estY, estZ;
-
-    /**
-     * Оставить текущую нормаль такой, какой её оставила бы отрисовка списка, кончающегося нормалью (x, y, z): тем же
-     * путём — списком из вершин формата готовых кусочков. Грань вырожденная (все вершины в одной точке): на экран и
-     * в глубину ничего не попадает.
-     */
-    private static void normalTo(float x, float y, float z) {
-        if (x == estX && y == estY && z == estZ) {
-            return;
-        }
-        RevealMesh.pause(); // посреди пачки кромок или светодиодов: список рисуется без привязанного буфера сетки
-        int id = -1;
-        for (int i = 0; i < nlCount; i++) {
-            if (NL_N[i * 3] == x && NL_N[i * 3 + 1] == y && NL_N[i * 3 + 2] == z) {
-                id = NL_ID[i];
-                break;
-            }
-        }
-        if (id < 0) {
-            int i = nlCount < 16 ? nlCount++ : 15; // семнадцатая нормаль (не бывает) занимает последнее место
-            if (NL_ID[i] == 0) {
-                NL_ID[i] = GLAllocation.generateDisplayLists(1);
-            }
-            id = NL_ID[i];
-            NL_N[i * 3] = x;
-            NL_N[i * 3 + 1] = y;
-            NL_N[i * 3 + 2] = z;
-            GlStateManager.glNewList(id, GL11.GL_COMPILE);
-            Tessellator tess = Tessellator.getInstance();
-            BufferBuilder buf = tess.getBuffer();
-            buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_TEX_COLOR_NORMAL);
-            for (int v = 0; v < 4; v++) {
-                buf.pos(0, 0, 0).tex(0, 0).color(1F, 1F, 1F, 1F).normal(x, y, z).endVertex();
-            }
-            tess.draw();
-            GlStateManager.glEndList();
-        }
-        int prev = RenderDebug.src(RenderDebug.WAVE);
-        RenderDebug.list(id);
-        RenderDebug.src(prev);
-        estX = x;
-        estY = y;
-        estZ = z;
-    }
-
-    /**
-     * /mrtest load, проверка нормали: текущее значение атрибута 4 (нормаль программ пака в Actinium) спрашивается у
-     * драйвера перед частями печати в прежнем порядке (0 — изнанка, 1 — кромка, 2 — светодиоды) и перед поздними
-     * частями в новом (3); считается, сколько раз оно равно нормали, которой кончилось готовое с текстурой, и какие
-     * значения встречались. Только на шагах проверки.
-     */
-    static boolean dbgNormProbe;
-    static String dbgNormProbeFail;
-    static final long[][] dbgNormMatch = new long[4][3]; // равно ожидаемой, не равно, ожидаемая неизвестна
-    static final float[][] dbgNormSeen = new float[4][24];
-    static final long[][] dbgNormCnt = new long[4][9];
-    private static final java.nio.FloatBuffer NRM_FB = org.lwjgl.BufferUtils.createFloatBuffer(16);
-
-    private static void normProbe(int where, boolean known, float x, float y, float z) {
-        if (!dbgNormProbe || CloneDissolve.shadow || dbgNormProbeFail != null) {
-            return;
-        }
-        float qx, qy, qz;
-        try {
-            NRM_FB.clear();
-            org.lwjgl.opengl.GL20.glGetVertexAttrib(4, org.lwjgl.opengl.GL20.GL_CURRENT_VERTEX_ATTRIB, NRM_FB);
-            qx = NRM_FB.get(0);
-            qy = NRM_FB.get(1);
-            qz = NRM_FB.get(2);
-        } catch (Throwable e) {
-            dbgNormProbeFail = e.toString();
-            return;
-        }
-        // нормаль в вершинах — байтами (n * 127): сравнение с допуском в один шаг байта
-        dbgNormMatch[where][!known ? 2 : Math.abs(qx - x) < 0.02F && Math.abs(qy - y) < 0.02F && Math.abs(qz - z) < 0.02F ? 0 : 1]++;
-        float[] a = dbgNormSeen[where];
-        long[] c = dbgNormCnt[where];
-        for (int i = 0; i < 8; i++) {
-            if (c[i] == 0) {
-                a[i * 3] = qx;
-                a[i * 3 + 1] = qy;
-                a[i * 3 + 2] = qz;
-            }
-            if (a[i * 3] == qx && a[i * 3 + 1] == qy && a[i * 3 + 2] == qz) {
-                c[i]++;
-                return;
-            }
-        }
-        c[8]++; // девятое и дальше — в общий счёт «прочие»
-    }
-
-    /** Строка журнала проверки нормали для места where (0–2 — части в прежнем порядке, 3 — поздние части). */
-    static String normProbeText(int where) {
-        StringBuilder sb = new StringBuilder();
-        sb.append(dbgNormMatch[where][0]).append(" equal to the normal the textured pieces ended with, ").append(dbgNormMatch[where][1])
-                .append(" not equal, ").append(dbgNormMatch[where][2]).append(" with that normal unknown; values seen: ");
-        boolean any = false;
-        for (int i = 0; i < 8 && dbgNormCnt[where][i] > 0; i++) {
-            sb.append(any ? ", " : "").append(String.format(java.util.Locale.ROOT, "(%.3f %.3f %.3f) x%d", dbgNormSeen[where][i * 3],
-                    dbgNormSeen[where][i * 3 + 1], dbgNormSeen[where][i * 3 + 2], dbgNormCnt[where][i]));
-            any = true;
-        }
-        if (dbgNormCnt[where][8] > 0) {
-            sb.append(", others x").append(dbgNormCnt[where][8]);
-        }
-        return sb.append(any ? "" : "none").toString();
-    }
-
-    static void normProbeReset() {
-        for (int w = 0; w < 4; w++) {
-            java.util.Arrays.fill(dbgNormCnt[w], 0);
-            java.util.Arrays.fill(dbgNormMatch[w], 0);
-        }
-        dbgNormProbeFail = null;
-    }
-
-    /** Место для поздней части; null — рисовать сразу (не тот кадр, очередь полна или нормаль печати неизвестна). */
+    /** Место для поздней части; null — рисовать сразу (не тот кадр или очередь полна). */
     private static Late lateSlot(int kind, RevealMesh m) {
         if (!late) {
-            normProbe(kind, curOk, CUR[0], CUR[1], CUR[2]);
             return null;
         }
-        boolean nrm = !CloneDissolve.shadow;
-        if (lateN >= LATE_MAX || nrm && !curOk) {
-            if (lateN >= LATE_MAX) {
-                dbgLateOver++;
-            } else {
-                dbgLateNow++;
-            }
+        if (lateN >= LATE_MAX) {
+            dbgLateOver++;
             return null;
         }
         Late o = LATE[lateN++];
@@ -304,11 +164,6 @@ final class CloneRenderer {
         o.m = m;
         o.heart = lateHeart;
         o.offset = false;
-        if (nrm) {
-            o.nx = CUR[0];
-            o.ny = CUR[1];
-            o.nz = CUR[2];
-        }
         dbgLateOps++;
         return o;
     }
@@ -325,12 +180,11 @@ final class CloneRenderer {
     }
 
     /**
-     * Поздние части печати машины te — на экран. Зовёт отрисовщик машины после проекторов, на матрицах модели машины;
-     * end — нормаль последней вершины проекторов (null — неизвестна: тогда после захода она не возвращается).
+     * Поздние части печати машины te — на экран. Зовёт отрисовщик машины после проекторов, на матрицах модели машины.
      * Состояние OpenGL после захода — как после проекторов (текстура включена, цвет белый, отсечение и освещение
-     * включены, карта света прежняя, нормаль прежняя).
+     * включены, карта света прежняя).
      */
-    static void flushLate(TileReplicator te, float[] end) {
+    static void flushLate(TileReplicator te) {
         int n = lateN;
         if (n == 0) {
             return;
@@ -340,17 +194,6 @@ final class CloneRenderer {
         if (lateTe != te) {
             RenderDebug.must(te, "late clone parts of another machine dropped: " + n);
             return;
-        }
-        boolean nrm = !CloneDissolve.shadow;
-        if (nrm) {
-            if (end != null) { // сейчас текущая нормаль — та, которой кончились проекторы
-                estX = end[0];
-                estY = end[1];
-                estZ = end[2];
-            } else {
-                estX = estY = estZ = Float.NaN;
-                dbgLateNoEnd++;
-            }
         }
         dbgLateFlush++;
         float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;
@@ -374,7 +217,7 @@ final class CloneRenderer {
             if (o.kind != L_CUT) {
                 continue;
             }
-            lateEnter(o, nrm);
+            lateEnter(o);
             if (o.offset) {
                 GlStateManager.enablePolygonOffset();
                 GlStateManager.doPolygonOffset(-1, -1);
@@ -391,7 +234,7 @@ final class CloneRenderer {
                 for (int i = 0; i < n; i++) {
                     Late o = LATE[i];
                     if (o.kind == L_GLOW) {
-                        lateEnter(o, nrm);
+                        lateEnter(o);
                         glowKeys(o.m, o.a, o.b, o.f, o.band, o.rgb);
                         lateLeave(o);
                     }
@@ -407,7 +250,7 @@ final class CloneRenderer {
                 for (int i = 0; i < n; i++) {
                     Late o = LATE[i];
                     if (o.kind == L_LEDS) {
-                        lateEnter(o, nrm);
+                        lateEnter(o);
                         ledsKeys(o.m, o.a, o.b, o.c, o.rgb, o.units, t);
                         lateLeave(o);
                     }
@@ -420,9 +263,6 @@ final class CloneRenderer {
             LATE[i].m = null;
             LATE[i].units = null;
         }
-        if (nrm && end != null) {
-            normalTo(end[0], end[1], end[2]);
-        }
         GlStateManager.enableTexture2D();
         GlStateManager.color(1, 1, 1, 1);
         GlStateManager.enableCull();
@@ -431,12 +271,8 @@ final class CloneRenderer {
         GlStateManager.popMatrix();
     }
 
-    /** Перед поздней частью: нормаль её печати и, у сердца, его сдвиг с наклоном (как в heartPrint). */
-    private static void lateEnter(Late o, boolean nrm) {
-        if (nrm) {
-            normalTo(o.nx, o.ny, o.nz);
-            normProbe(3, true, o.nx, o.ny, o.nz);
-        }
+    /** Перед поздней частью сердца — его сдвиг с наклоном (как в heartPrint). */
+    private static void lateEnter(Late o) {
         if (o.heart) {
             GlStateManager.pushMatrix();
             GlStateManager.translate(heartX, heartY, heartZ);
@@ -1605,7 +1441,7 @@ final class CloneRenderer {
     private static void body(TileReplicator te, float f, boolean growing, float left) {
         dbg = RenderDebug.on();
         DRAWN.setLength(0);
-        late = latePoly = lateHeart = curOk = false;
+        late = latePoly = lateHeart = false;
         boolean decaying = te.isDecaying();
         boolean dead = decaying && te.isDead();
         // 5н-9: тело под корзиной застыло таким, каким было (стадия и доля её роста), и режется двумя волнами
@@ -1877,7 +1713,6 @@ final class CloneRenderer {
         if (top < 0) {
             return;
         }
-        curOk = false; // до волны рисовались готовые слои, сердце, мозг: чем они кончились, не отслеживается
         RevealMesh m = layer == 1 ? skeletonWave() : shellWave(layer);
         drawn("wave " + LAYER_NAME[layer] + (layer == 2 ? " +brain" : "") + " +voxel print"
                 + (f < 0.999F ? (layer == 1 ? " +inside" : "") + " +edge" : ""));
@@ -1904,7 +1739,6 @@ final class CloneRenderer {
         if (lite || f >= 0.999F) {
             return;
         }
-        // нормаль — та, что осталась от готового с текстурой печати поверхности той же сетки (между ними отрисовки нет)
         leds(te, m, VOLUME_LEDS, Math.max(0, top - band + 1), top, cutColor(te), LED_VOLUME_UNITS);
     }
 
@@ -1920,7 +1754,6 @@ final class CloneRenderer {
         boolean open = f < 0.999F;
         if (lite) { // без светодиодов: готовые кусочки до фронта ровным срезом, изнанка в просветах остаётся
             m.draw(0, 0, top);
-            drewTextured(m, top);
             if (open && inside >= 0) {
                 insideCut(te, m, inside, top);
             }
@@ -1928,7 +1761,6 @@ final class CloneRenderer {
         }
         int low = open ? top - band + 1 : top + 1;
         m.draw(0, 0, low - 1);
-        drewTextured(m, low - 1);
         if (!open) {
             return;
         }
@@ -1950,7 +1782,6 @@ final class CloneRenderer {
             return;
         }
         drawn("heart led print" + (f < 0.999F ? " +edge" : ""));
-        curOk = false; // до сердца рисовались готовые слои: чем они кончились, не отслеживается
         RevealMesh m = heartWave();
         GlStateManager.pushMatrix();
         GlStateManager.translate(heartX, heartY, heartZ);
@@ -2072,7 +1903,6 @@ final class CloneRenderer {
         }
         bind(MUSCLE);
         ensureTrees();
-        curOk = false;
         GlStateManager.enablePolygonOffset();
         GlStateManager.doPolygonOffset(-1, -1);
         latePoly = true; // изнанка, записанная поздней частью, рисуется с этим же сдвигом (flushLate)
@@ -4324,7 +4154,6 @@ final class CloneRenderer {
             return;
         }
         drawn("wave organs +voxel print" + (f < 0.999F ? " +edge" : ""));
-        curOk = false;
         printWave(te, printMesh(2), ORGANS_PALETTE, f);
     }
 
@@ -4533,7 +4362,6 @@ final class CloneRenderer {
         bind(palette);
         RenderDebug.src(RenderDebug.WAVE);
         pm.mesh.draw(0, 0, low - 1);
-        drewTextured(pm.mesh, low - 1);
         if (open) {
             int rgb = cutColor(te);
             glowBand(pm.mesh, 1, low - 1, (low - 0.5F) / RevealMesh.KEYS, GLOW_BAND, rgb);

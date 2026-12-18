@@ -88,32 +88,6 @@ final class RevealMesh {
     /** Кусочки (до окончания загрузки; потом null). */
     private Builder src;
     /**
-     * Наборы FULL: нормаль последней грани ключа (по 3 числа на ключ) и самый старший непустой ключ не выше данного
-     * (−1 — нет). По ним lastNormal говорит, какую нормаль оставит после себя draw(set, 0, hi): последним вызывается
-     * список с самым старшим непустым ключом, а грани в списке идут по возрастанию ключа в порядке кусочков.
-     */
-    private final float[][] lastN;
-    private final int[][] lastKey;
-
-    /**
-     * Нормаль последней вершины, которую нарисует draw(set, 0, hi), — в out[0..2]; false — этот вызов ничего не нарисует
-     * (или набор без нормалей). Нужна тем, кто рисует следом грани без своей нормали не сразу, а позже
-     * (CloneRenderer.flushLate): они должны застать ту же текущую нормаль.
-     */
-    boolean lastNormal(int set, int hi, float[] out) {
-        if (lastKey[set] == null || hi < 0) {
-            return false;
-        }
-        int k = lastKey[set][Math.min(hi, KEYS - 1)];
-        if (k < 0) {
-            return false;
-        }
-        out[0] = lastN[set][k * 3];
-        out[1] = lastN[set][k * 3 + 1];
-        out[2] = lastN[set][k * 3 + 2];
-        return true;
-    }
-    /**
      * Загрузка по шагам (Антон 25.11: в кадре на старте стадии 11–47 мс уходило на списки OpenGL): набор, этап (0 —
      * ключи, 1…3 — блоки уровней), номер; после всех наборов с текстурой — буфер наборов POS (fill, ключ ck набора cs).
      */
@@ -139,8 +113,6 @@ final class RevealMesh {
         first = new int[sets][];
         hasKey = new boolean[sets][KEYS];
         hasBlock = new boolean[sets][BLOCK.length][];
-        lastN = new float[sets][];
-        lastKey = new int[sets][];
         int n = 0;
         for (int k = 0; k < KEYS; k++) {
             start[k] = n;
@@ -159,12 +131,6 @@ final class RevealMesh {
                 first[s] = new int[KEYS + 1];
                 base[s] = total;
             }
-            boolean full = formats[s] == FULL;
-            if (full) {
-                lastN[s] = new float[KEYS * 3];
-                lastKey[s] = new int[KEYS];
-            }
-            int top = -1;
             for (int k = 0; k < KEYS; k++) {
                 if (pos) {
                     first[s][k] = quads[s];
@@ -176,16 +142,6 @@ final class RevealMesh {
                         hasBlock[s][l][k / BLOCK[l]] = true;
                     }
                     quads[s] += list.size();
-                    if (full) {
-                        float[] q = list.get(list.size() - 1);
-                        lastN[s][k * 3] = q[21];
-                        lastN[s][k * 3 + 1] = q[22];
-                        lastN[s][k * 3 + 2] = q[23];
-                        top = k;
-                    }
-                }
-                if (full) {
-                    lastKey[s][k] = top;
                 }
             }
             if (pos) {
@@ -404,14 +360,6 @@ final class RevealMesh {
 
     static void end() {
         batch = false;
-        unbind();
-    }
-
-    /**
-     * Посреди пачки нужно нарисовать чем-то другим (список отображения, tess.draw): снять привязку буфера; следующий
-     * draw набора POS поставит её снова. Вне пачки ничего не делает.
-     */
-    static void pause() {
         unbind();
     }
 

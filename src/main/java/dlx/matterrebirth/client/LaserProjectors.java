@@ -154,8 +154,6 @@ final class LaserProjectors {
         final Projector[] p = new Projector[8];
         /** Вершины выдвинутых проекторов прошлой сборки и то, из чего они собраны (высота, выдвижение, цвет линзы × 8; атлас). */
         int[] solid;
-        /** Нормаль последней вершины этих готовых вершин (см. LAST_N). */
-        final float[] solidN = new float[3];
         final int[] solidKey = new int[24];
         int solidEpoch = -1;
         /** Отладка (RenderDebug): счётчики за секунду и за стадию, этапы выдвижения и калибровки. */
@@ -735,7 +733,6 @@ final class LaserProjectors {
      */
     static void renderSolid(TileReplicator te, float partialTicks) {
         State s = state(te);
-        lastOk = false;
         update(te, s, partialTicks);
         Minecraft mc = Minecraft.getMinecraft();
         if (!reloadHook && mc.getResourceManager() instanceof IReloadableResourceManager) {
@@ -770,12 +767,10 @@ final class LaserProjectors {
                 }
                 tess.draw();
                 GlStateManager.glEndList();
-                lastTo(DOCKED_N);
                 RenderDebug.event(null, "built docked projectors: 8 projectors, 1 list");
             }
             RenderDebug.src(RenderDebug.PROJ);
             RenderDebug.list(dockedList); // свет — текущий (lightmap задан выше), в списке его нет
-            System.arraycopy(DOCKED_N, 0, LAST_N, 0, 3);
         } else {
             sprites(mc);
             boolean rollback = s.beamRgb >= 0;
@@ -810,20 +805,17 @@ final class LaserProjectors {
                     }
                     System.arraycopy(W, 0, s.solid, 0, wn);
                     s.solidEpoch = spriteEpoch;
-                    lastTo(s.solidN);
                     dbgSolidBuilt++;
                 } else {
                     dbgSolidKept++;
                 }
                 buf.addVertexData(s.solid);
-                System.arraycopy(s.solidN, 0, LAST_N, 0, 3);
             } else {
                 for (int i = 0; i < 8; i++) {
                     Projector p = s.p[i];
                     int lens = p.on && p.show ? lit : s.out && p.out > 0.9F ? LENS_READY : LENS_OFF;
                     projector(buf, i, p.sy, smooth(p.out), lens, false);
                 }
-                lastTo(LAST_N);
                 if (fast >= 0 && fast < FAST_OK) {
                     fastCheck(buf, s, lit);
                 }
@@ -831,7 +823,6 @@ final class LaserProjectors {
             tess.draw();
             RenderDebug.drew();
         }
-        lastOk = true;
         GlStateManager.enableCull();
         GlStateManager.enableLighting();
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
@@ -856,27 +847,7 @@ final class LaserProjectors {
         return fast == FAST_OK ? "fast writer ok" : fast < 0 ? "fast writer is OFF, the game's vertex builder as before" : "fast writer is being checked";
     }
 
-    /**
-     * Нормаль последней вершины, нарисованной renderSolid в этом вызове (lastOk — известна). Грани без своей нормали,
-     * которые рисуются следом (частицы роста, экранчик), застают её текущей; CloneRenderer.flushLate, вставая между
-     * проекторами и ими, возвращает её после себя.
-     */
-    static final float[] LAST_N = new float[3];
-    static boolean lastOk;
-    private static final float[] DOCKED_N = new float[3];
-    private static float vnx, vny, vnz;
-
-    /** Нормаль последней вершины, прошедшей через vtx, — в out. */
-    private static void lastTo(float[] out) {
-        out[0] = vnx;
-        out[1] = vny;
-        out[2] = vnz;
-    }
-
     private static void vtx(BufferBuilder buf, float x, float y, float z, float u, float v, float r, float g, float b, float nx, float ny, float nz) {
-        vnx = nx;
-        vny = ny;
-        vnz = nz;
         if (buf != null) {
             buf.pos(x, y, z).tex(u, v).color(r, g, b, 1F).normal(nx, ny, nz).endVertex();
             return;

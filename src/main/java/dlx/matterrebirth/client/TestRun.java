@@ -1312,6 +1312,9 @@ public final class TestRun {
         }
         long t = System.nanoTime(), m = RenderReplicator.dbgNs + FieldOrder.dbgNs;
         lEndWall = t;
+        if (lOrderAb) {
+            ordFrame(t, m);
+        }
         if (HoldField.dbgAb) { // время расчёта полей этого кадра — тому способу, которым кадр считался
             long sh = HoldField.dbgShadeNs;
             if (lAbLast >= 0 && sh >= lAbLast) {
@@ -1384,7 +1387,7 @@ public final class TestRun {
         lWatchOn = false;
         HoldField.dbgAb = false;
         CloneRenderer.lateOff = false;
-        CloneRenderer.dbgNormProbe = false;
+        lOrderAb = false;
         FieldPar.limit = FieldPar.LIMIT_DEFAULT;
         RenderDebug.testWindow = false;
         RenderReplicator.dbgTiming = false;
@@ -1610,7 +1613,39 @@ public final class TestRun {
     }
 
     /** Счётчики поздних частей печати клона на начало окна роста (CloneRenderer.dbgLate*). */
-    private static final long[] lLate0 = new long[5];
+    private static final long[] lLate0 = new long[3];
+    /**
+     * Сравнение порядка частей печати кадрами по очереди: [порядок 0 прежний / 1 новый][кадр целиком, отрисовка мода, клон
+     * основного прохода, клон прохода теней], нс, и число кадров; lOrdLast — те же четыре счётчика на конец прошлого кадра.
+     */
+    private static final long[] lOrdNs = new long[8];
+    private static final int[] lOrdN = new int[2];
+    private static long[] lOrdLast;
+    private static int lOrdFrame;
+    private static boolean lOrderAb;
+
+    private static double ordMs(int order, int what) {
+        return lOrdN[order] == 0 ? 0 : lOrdNs[order * 4 + what] / 1e6 / lOrdN[order];
+    }
+
+    /** Конец кадра экрана в окне сравнения: его время — тому порядку, которым он нарисован; каждые 8 кадров порядок меняется. */
+    private static void ordFrame(long t, long mod) {
+        long clone = RenderReplicator.PART[RenderReplicator.P_CLONE], shClone = RenderReplicator.PART[RenderReplicator.P_SH_CLONE];
+        int order = CloneRenderer.lateOff ? 0 : 1;
+        if (lOrdLast != null && lOrdFrame % 8 != 0) { // первый кадр после смены порядка не в счёт
+            lOrdNs[order * 4] += t - lOrdLast[0];
+            lOrdNs[order * 4 + 1] += mod - lOrdLast[1];
+            lOrdNs[order * 4 + 2] += clone - lOrdLast[2];
+            lOrdNs[order * 4 + 3] += shClone - lOrdLast[3];
+            lOrdN[order]++;
+        }
+        lOrdLast = new long[] {t, mod, clone, shClone};
+        lOrdFrame++;
+        if (lOrdFrame % 8 == 0) {
+            CloneRenderer.lateOff = !CloneRenderer.lateOff;
+        }
+    }
+
     private static final int[] PROBE_4 = new int[4 * 4], PROBE_400 = new int[400 * 4], PROBE_4000 = new int[4000 * 4];
 
     /** Вырожденные грани (все вершины в начале модели машины, цвет 0): весь путь вызова отрисовки, на экране ничего. */
@@ -1898,31 +1933,32 @@ public final class TestRun {
                 }, 2500, none));
             }
             if (q == MRConfig.EffectsQuality.HIGH) {
-                // Оптимизация 13: изнанка, кромка и светодиоды печати рисуются после проекторов одним заходом. Сначала
-                // проверка нормали, которую застают эти грани (по секунде на прежний и новый порядок, вне замера), потом
-                // окно прежнего порядка с тем же ростом с 40 % — сравнить с обычным окном следом и снимок со снимком
-                s.add(new Step("load (" + mode + ") HIGH: normal seen by the print parts, old order, 1 s (not measured)", () -> true, () -> {
-                    CloneRenderer.normProbeReset();
-                    CloneRenderer.lateOff = true;
-                    CloneRenderer.dbgNormProbe = true;
-                }, 1000, none));
-                s.add(new Step("load (" + mode + ") HIGH: normal seen by the print parts, new order, 1 s (not measured)", () -> true,
-                        () -> CloneRenderer.lateOff = false, 1000, () -> {
-                    CloneRenderer.dbgNormProbe = false;
-                    RenderDebug.always(machine(), "mrtest load clone normals (" + mode + "): current value of vertex attribute 4 asked from the driver before the "
-                            + "faces of a print | old order, before the inside cut: " + CloneRenderer.normProbeText(0) + " | old order, before the edge glow: "
-                            + CloneRenderer.normProbeText(1) + " | old order, before the LEDs: " + CloneRenderer.normProbeText(2)
-                            + " | new order, before every late part (after the one-face list with the normal): " + CloneRenderer.normProbeText(3)
-                            + (CloneRenderer.dbgNormProbeFail != null ? " | the query failed: " + CloneRenderer.dbgNormProbeFail : ""));
-                }));
-                s.add(new Step("load (" + mode + ") HIGH: all machines grow, clone print parts in the old order, 5 s", () -> true, () -> {
+                // Оптимизация 13: изнанка, кромка и светодиоды печати рисуются после проекторов одним заходом. Сравнение с
+                // прежним порядком — кадрами по очереди (по 8 кадров, первый после смены не в счёт): фон ПК за окно плывёт
+                // (прогон 66: два окна подряд разошлись на 5–25 % в частях, которых правка не касалась), а так он общий
+                s.add(new Step("load (" + mode + ") HIGH: all machines grow, old and new order of the clone print parts by turns, 6 s", () -> true, () -> {
                     quality(q);
                     loadGrow();
+                    java.util.Arrays.fill(lOrdNs, 0);
+                    java.util.Arrays.fill(lOrdN, 0);
+                    lOrdLast = null;
+                    lOrdFrame = 0;
                     CloneRenderer.lateOff = true;
-                    loadMark(!shots);
-                }, 5000, () -> loadLine("growth, HIGH, clone print parts in the old order", mode)));
+                    lOrderAb = true;
+                    loadMark();
+                }, 6000, () -> {
+                    lOrderAb = false;
+                    CloneRenderer.lateOff = false;
+                    loadLine("growth, HIGH, old and new order of the print parts by turns", mode); // общая строка окна (и конец замера)
+                    RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load print parts order (%s), growth, HIGH, frames taken by turns, ms per screen frame: "
+                                    + "old order - frame %.3f, mod drawing %.3f, clone in the main pass %.3f, clone in the shadow pass %.3f (%d frames) | "
+                                    + "new order - frame %.3f, mod drawing %.3f, clone in the main pass %.3f, clone in the shadow pass %.3f (%d frames)", mode,
+                            ordMs(0, 0), ordMs(0, 1), ordMs(0, 2), ordMs(0, 3), lOrdN[0], ordMs(1, 0), ordMs(1, 1), ordMs(1, 2), ordMs(1, 3), lOrdN[1]));
+                    expect(lOrdN[0] > 20 && lOrdN[1] > 20, "load: too few frames in the comparison of the print parts order (" + mode + "): " + lOrdN[0] + " and " + lOrdN[1]);
+                }));
                 if (shots) {
-                    s.add(new Step("load (" + mode + "): overview shot, growth, old order", () -> true, none, 600, none).shots("load_growth_old" + tag, 0.5F));
+                    s.add(new Step("load (" + mode + "): overview shot, growth, old order", () -> true, () -> CloneRenderer.lateOff = true, 600, none)
+                            .shots("load_growth_old" + tag, 0.5F));
                 }
             }
             s.add(new Step("load (" + mode + ") " + q + ": all machines grow, stages 0-5 from 40%, 5 s", () -> true, () -> {
@@ -1931,17 +1967,14 @@ public final class TestRun {
                 CloneRenderer.lateOff = false;
                 lLate0[0] = CloneRenderer.dbgLateOps;
                 lLate0[1] = CloneRenderer.dbgLateFlush;
-                lLate0[2] = CloneRenderer.dbgLateNow;
-                lLate0[3] = CloneRenderer.dbgLateOver;
-                lLate0[4] = CloneRenderer.dbgLateNoEnd;
+                lLate0[2] = CloneRenderer.dbgLateOver;
                 loadMark(!shots);
             }, 5000, () -> {
                 loadLine("growth, " + q, mode);
                 long ops = CloneRenderer.dbgLateOps - lLate0[0], fl = CloneRenderer.dbgLateFlush - lLate0[1];
                 RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load late print parts growth, %s (%s): %d cut, edge glow and LED parts drawn after the "
-                                + "projectors in %d renderer passes (%.1f per pass); drawn at once as before since the normal was not known: %d; did not fit the queue: %d; "
-                                + "passes where the normal after the projectors was not known: %d", q, mode, ops, fl, fl == 0 ? 0 : ops / (double) fl,
-                        CloneRenderer.dbgLateNow - lLate0[2], CloneRenderer.dbgLateOver - lLate0[3], CloneRenderer.dbgLateNoEnd - lLate0[4]));
+                                + "projectors in %d renderer passes (%.1f per pass); did not fit the queue: %d", q, mode, ops, fl, fl == 0 ? 0 : ops / (double) fl,
+                        CloneRenderer.dbgLateOver - lLate0[2]));
                 if (q == MRConfig.EffectsQuality.HIGH) {
                     expect(ops > 0, "load: no late print parts in the growth window (" + mode + ")");
                 }
@@ -2043,7 +2076,7 @@ public final class TestRun {
         }
         st = new Step("destr: the waves meet at the belt" + p, () -> machine() != null && (!machine().isDecaying()
                 || machine().getDecayLeft(0) <= 0.06F * machine().getDecayFrom()), none, 1500, none);
-        s.add(shots ? st.shots("destr_meet", 0.1F, 0.4F, 0.7F, 1F) : st);
+        s.add(shots ? st.shots("destr_meet", 0.1F, 0.4F, 0.7F, 0.95F) : st);
         st = new Step("destr: the field collapses, 3 s" + p, () -> machine() != null && !machine().isDecaying(), none, 3000, () -> server("pattern"));
         s.add(shots ? st.shots("destr_end", 0.05F, 0.15F, 0.3F, 0.5F, 0.8F) : st);
     }

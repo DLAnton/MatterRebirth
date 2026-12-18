@@ -421,7 +421,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         }
         long pe = tm ? System.nanoTime() : 0;
         // изнанка, кромка и светодиоды печати — одним заходом без текстуры, сразу перед частицами роста и экранчиком
-        CloneRenderer.flushLate(te, LaserProjectors.lastOk ? LaserProjectors.LAST_N : null);
+        CloneRenderer.flushLate(te);
         if (tm) {
             cnt(tmShadow ? P_SH_CLONE : P_CLONE);
         }
