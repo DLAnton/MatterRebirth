@@ -1964,6 +1964,13 @@ public final class TestRun {
             RenderDebug.always(te, String.format(Locale.ROOT, "mrtest destr: %.3f of the body left, field %s", te.getDecayLeft(0), HoldField.debugState(te)));
             expect(te.isTrashing() && te.isDestroying(), "destr: the trash did not start the destructor on the ready clone");
         }).shots("destr_waves", 0.05F, 0.2F, 0.35F, 0.5F, 0.65F, 0.8F, 0.95F));
+        // вторая половина разборки (прогон 63 её не снимал: 9 с без снимков) — по доле оставшегося тела
+        float[] left = {0.5F, 0.38F, 0.28F, 0.2F, 0.14F, 0.1F};
+        for (int i = 0; i < left.length; i++) {
+            float l = left[i];
+            s.add(new Step(String.format(Locale.ROOT, "destr: %.0f%% of the body left", l * 100), () -> machine() != null && (!machine().isDecaying()
+                    || machine().getDecayLeft(0) <= l * machine().getDecayFrom()), none, 150, none).shots(String.format(Locale.ROOT, "destr_left%02d", Math.round(l * 100)), 0.5F));
+        }
         s.add(new Step("destr: the waves meet at the belt", () -> machine() != null && (!machine().isDecaying()
                 || machine().getDecayLeft(0) <= 0.06F * machine().getDecayFrom()), none, 1500, none).shots("destr_meet", 0.1F, 0.4F, 0.7F, 1F));
         s.add(new Step("destr: the field collapses, 3 s", () -> machine() != null && !machine().isDecaying(), none, 3000, () -> {
