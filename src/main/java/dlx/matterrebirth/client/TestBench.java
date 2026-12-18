@@ -470,6 +470,27 @@ public final class TestBench {
      * Куда держать взгляд: середина клона уходит от центра кадра вправо на x и вниз на y (доли половины кадра).
      * 0, 0 — машина по центру.
      */
+    /**
+     * Время суток на время шага теста (тест «destr»: ночь, как фон раскадровки): ставит сервер, тик дня стоит.
+     * В конце теста время и так возвращается к тому, что было до него.
+     */
+    public static void timeOfDay(long t) {
+        net.minecraft.server.MinecraftServer server = Minecraft.getMinecraft().getIntegratedServer();
+        if (server == null) {
+            return;
+        }
+        server.addScheduledTask(() -> {
+            for (net.minecraft.world.WorldServer w : server.worlds) {
+                long now = w.getWorldTime();
+                w.setWorldTime(now - Math.floorMod(now, 24000L) + t);
+            }
+        });
+    }
+
+    public static long noon() {
+        return NOON;
+    }
+
     public static void aim(double x, double y) {
         aimX = x;
         aimY = y;
