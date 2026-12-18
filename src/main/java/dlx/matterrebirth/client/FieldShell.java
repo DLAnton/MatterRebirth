@@ -518,7 +518,7 @@ final class FieldShell {
                 d = dd;
             }
             if (cut >= 0) {
-                fd = wave[i] - cut;
+                fd = em[i] - cut; // срыв посреди разборки: пройденное волнами (путь от излучателей) открыто
                 d = Math.min(d, fd);
             } else if (form >= 0) {
                 fd = form - em[i];
@@ -975,7 +975,7 @@ final class FieldShell {
                     edge = true;
                 } else if (mode == 3) { // волны деструктора (и полосой)
                     k.diss = r.nextFloat() * s.emMax * 1.04F;
-                    k.waveMode = true;
+                    k.waveMode = false; // как HoldField: фронт по пути от излучателей
                     k.soft = 0.36F;
                     k.band = r.nextBoolean() ? 2.5F : 0;
                     k.gain = 0.5F / 0.9F;
