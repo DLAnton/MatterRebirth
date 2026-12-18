@@ -1948,37 +1948,56 @@ public final class TestRun {
      */
     private static List<Step> planDestr() {
         List<Step> s = new ArrayList<>();
+        // первый проход со снимками, затем ещё два без снимков — смотреть глазами (Антон 18.12: «толком разглядеть
+        // поведение в моде не могу» — камера ближе, на уровне пояса)
+        for (int pass = 0; pass < 3; pass++) {
+            destrPass(s, pass);
+        }
+        s.add(new Step("destr: back to noon", () -> true, () -> {
+            TestBench.timeOfDay(TestBench.noon());
+            server("pattern");
+            viewBack();
+        }, 500, () -> {
+        }));
+        return s;
+    }
+
+    private static void destrPass(List<Step> s, int pass) {
         Runnable none = () -> {
         };
-        s.add(new Step("destr: night, close view, a ready clone, 3 s", () -> machine() != null && !machine().getPattern().isEmpty(), () -> {
+        boolean shots = pass == 0;
+        String p = " (pass " + (pass + 1) + "/3" + (shots ? ", shots" : ", watch") + ")";
+        Step st = new Step("destr: night, close view, a ready clone, 3 s" + p, () -> machine() != null && !machine().getPattern().isEmpty()
+                && !machine().isDecaying(), () -> {
             TestBench.timeOfDay(18000);
-            viewTo(3, 0);
+            viewTo(1.7, 0);
             server("poweron");
             server("ready");
-        }, 3000, none).shots("destr_ready", 0.9F));
-        s.add(new Step("destr: trash on the ready clone, waves from the emitters, 5 s", () -> true, () -> server("trash"), 5000, () -> {
+        }, 3000, none);
+        s.add(shots ? st.shots("destr_ready", 0.9F) : st);
+        st = new Step("destr: trash on the ready clone, waves from the emitters, 5 s" + p, () -> true, () -> server("trash"), 5000, () -> {
             TileReplicator te = machine();
             if (te == null) {
                 return;
             }
             RenderDebug.always(te, String.format(Locale.ROOT, "mrtest destr: %.3f of the body left, field %s", te.getDecayLeft(0), HoldField.debugState(te)));
             expect(te.isTrashing() && te.isDestroying(), "destr: the trash did not start the destructor on the ready clone");
-        }).shots("destr_waves", 0.05F, 0.2F, 0.35F, 0.5F, 0.65F, 0.8F, 0.95F));
-        // вторая половина разборки (прогон 63 её не снимал: 9 с без снимков) — по доле оставшегося тела
-        float[] left = {0.5F, 0.38F, 0.28F, 0.2F, 0.14F, 0.1F};
-        for (int i = 0; i < left.length; i++) {
-            float l = left[i];
-            s.add(new Step(String.format(Locale.ROOT, "destr: %.0f%% of the body left", l * 100), () -> machine() != null && (!machine().isDecaying()
-                    || machine().getDecayLeft(0) <= l * machine().getDecayFrom()), none, 150, none).shots(String.format(Locale.ROOT, "destr_left%02d", Math.round(l * 100)), 0.5F));
+        });
+        s.add(shots ? st.shots("destr_waves", 0.05F, 0.2F, 0.35F, 0.5F, 0.65F, 0.8F, 0.95F) : st);
+        if (shots) {
+            // вторая половина разборки (прогон 63 её не снимал: 9 с без снимков) — по доле оставшегося тела
+            float[] left = {0.5F, 0.38F, 0.28F, 0.2F, 0.14F, 0.1F};
+            for (int i = 0; i < left.length; i++) {
+                float l = left[i];
+                s.add(new Step(String.format(Locale.ROOT, "destr: %.0f%% of the body left", l * 100), () -> machine() != null && (!machine().isDecaying()
+                        || machine().getDecayLeft(0) <= l * machine().getDecayFrom()), none, 150, none).shots(String.format(Locale.ROOT, "destr_left%02d", Math.round(l * 100)), 0.5F));
+            }
         }
-        s.add(new Step("destr: the waves meet at the belt", () -> machine() != null && (!machine().isDecaying()
-                || machine().getDecayLeft(0) <= 0.06F * machine().getDecayFrom()), none, 1500, none).shots("destr_meet", 0.1F, 0.4F, 0.7F, 1F));
-        s.add(new Step("destr: the field collapses, 3 s", () -> machine() != null && !machine().isDecaying(), none, 3000, () -> {
-            TestBench.timeOfDay(TestBench.noon());
-            server("pattern");
-            viewBack();
-        }).shots("destr_end", 0.05F, 0.15F, 0.3F, 0.5F, 0.8F));
-        return s;
+        st = new Step("destr: the waves meet at the belt" + p, () -> machine() != null && (!machine().isDecaying()
+                || machine().getDecayLeft(0) <= 0.06F * machine().getDecayFrom()), none, 1500, none);
+        s.add(shots ? st.shots("destr_meet", 0.1F, 0.4F, 0.7F, 1F) : st);
+        st = new Step("destr: the field collapses, 3 s" + p, () -> machine() != null && !machine().isDecaying(), none, 3000, () -> server("pattern"));
+        s.add(shots ? st.shots("destr_end", 0.05F, 0.15F, 0.3F, 0.5F, 0.8F) : st);
     }
 
     private static List<Step> planDust() {
