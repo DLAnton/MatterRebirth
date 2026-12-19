@@ -1396,9 +1396,9 @@ public final class TestRun {
         MachineCull.queryOff = false;
         TestBench.away(false);
         TestBench.aim(0, 0);
-        if (TestField.buried() > 0) {
+        if (TestField.room()) {
             TestField.unbury();
-            RenderDebug.always(machine(), "mrtest load: the run ended with machines still buried under the field - they are removed");
+            RenderDebug.always(machine(), "mrtest load: the run ended with the closed room still standing behind the field - it is removed");
         }
         FieldPar.limit = FieldPar.LIMIT_DEFAULT;
         RenderDebug.testWindow = false;
@@ -2083,6 +2083,7 @@ public final class TestRun {
                 // заодно сверка расчёта видеокарты с процессором на трёх машинах (строки «check against the processor»)
                 s.add(new Step("load (" + mode + "): overview shot, growth", () -> true, () -> HoldField.dbgGpuCheck = 3, 600, none).shots("load_growth" + tag, 0.5F));
             }
+            lensShots(s, mode, tag, false); // линзы вблизи при росте — до окон отсечения: их снимки нужны, даже если дальше сбой
             hiddenSteps(s, mode, tag, shots);
             s.add(new Step("load (" + mode + ") HIGH: every second machine loses power, its field tears, 3 s", () -> true, () -> {
                 TestField.each(i -> i % 2 == 0 ? "poweroff" : null);
@@ -2112,13 +2113,14 @@ public final class TestRun {
                     }, 1000, none));
         }
         s.add(new Step("load (" + mode + "): back to HIGH, the chambers open, 1.5 s", () -> true, () -> quality(MRConfig.EffectsQuality.HIGH), 1500, none));
-        lensShots(s, mode, tag);
+        lensShots(s, mode, tag, true);
     }
 
     /**
      * Отсечение невидимого (Антон 18.12), три окна на Высоком при росте: камера за рядами машин (видны глухие задние
-     * стенки) — проверка задней стенки выключена и включена по очереди; камера отвёрнута от машин; под полем закопаны
-     * машины (закрыты блоками со всех сторон) — запрос видимости выключен и включён по очереди.
+     * стенки) — проверка задней стенки выключена и включена по очереди; камера отвёрнута от машин; за полем машины в
+     * глухой каменной комнате (как подземная база: закрыты блоками со всех сторон) — запрос видимости выключен и включён
+     * по очереди.
      */
     private static void hiddenSteps(List<Step> s, String mode, String tag, boolean shots) {
         Runnable none = () -> {
@@ -2151,62 +2153,58 @@ public final class TestRun {
             loadLine("growth, HIGH, camera turned away from the machines", mode);
             TestBench.away(false);
         }));
-        s.add(new Step("load (" + mode + ") HIGH: machines are buried under the field", () -> true, () -> TestField.bury(LOAD_COLS, LOAD_ROWS, LOAD_STEP), 300, none));
-        s.add(new Step("load (" + mode + ") HIGH: the buried machines deploy, 7.5 s (not measured)", TestField::ready, () ->
+        s.add(new Step("load (" + mode + ") HIGH: a closed stone room with machines is built behind the field", () -> true, () -> TestField.bury(LOAD_COLS, LOAD_ROWS, LOAD_STEP), 300, none));
+        s.add(new Step("load (" + mode + ") HIGH: the machines in the closed room deploy, 7.5 s (not measured)", TestField::ready, () ->
                 RenderDebug.always(machine(), "mrtest load: " + TestField.note()), 7500, none));
         s.add(new Step("load (" + mode + ") HIGH: all machines grow, the fields form, 2.5 s (not measured)", () -> true, TestRun::loadGrow, 2500, none));
-        s.add(new Step("load (" + mode + ") HIGH: machines buried under the field, the visibility query off and on by turns, 6 s", () -> true, () -> {
+        s.add(new Step("load (" + mode + ") HIGH: machines in a closed room, the visibility query off and on by turns, 6 s", () -> true, () -> {
             loadMark();
             turnsStart(16, v -> MachineCull.queryOff = v == 0);
         }, 6000, () -> {
             turnsStop();
-            loadLine("growth, HIGH, machines buried under the field", mode);
-            RenderDebug.always(machine(), turnsLine("mrtest load covered machines (" + mode + "), " + TestField.buried() + " machines under the ground",
+            loadLine("growth, HIGH, machines in a closed room behind the field", mode);
+            RenderDebug.always(machine(), turnsLine("mrtest load covered machines (" + mode + "), " + TestField.buried() + " machines in the closed room",
                     "no visibility queries, every machine the game hands over is drawn", "machines covered by blocks are skipped"));
-            expect(TestField.buried() > 0, "load: no machines were buried under the field (" + mode + ") - " + TestField.note());
+            expect(TestField.buried() > 0, "load: no machines stand in the closed room behind the field (" + mode + ") - " + TestField.note());
             expect(tN[0] > 20 && tN[1] > 20, "load: too few frames in the comparison of the visibility query (" + mode + "): " + tN[0] + " and " + tN[1]);
         }));
-        s.add(new Step("load (" + mode + ") HIGH: the buried machines are removed", () -> true, TestField::unbury, 300, none));
+        s.add(new Step("load (" + mode + ") HIGH: the closed room is removed", () -> true, TestField::unbury, 300, none));
         s.add(new Step("load (" + mode + ") HIGH: the ground is back, 1 s", TestField::ready, () -> {
             RenderDebug.always(machine(), "mrtest load: " + TestField.note());
-            expect(TestField.buried() == 0, "load: the buried machines were not removed - " + TestField.note());
+            expect(!TestField.room(), "load: the closed room was not removed - " + TestField.note());
         }, 1000, none));
     }
 
     /**
-     * Линзы излучателей вблизи (18.12): пол сверху через стекло и потолок снизу, при росте (свои цвета ядра) и у готового
-     * клона (зелёное состояние). По журналу — что линзы посчитаны и нарисованы; вид — по снимкам lens_*.
+     * Линзы излучателей вблизи (18.12): пол сверху через стекло и потолок снизу, при росте (свои цвета ядра) или у готового
+     * клона (ready: зелёное состояние). По журналу — что линзы посчитаны и нарисованы; вид — по снимкам lens_*.
      */
-    private static void lensShots(List<Step> s, String mode, String tag) {
+    private static void lensShots(List<Step> s, String mode, String tag, boolean ready) {
         Runnable none = () -> {
         };
-        String[] states = {"growth", "ready clone"};
-        for (int st = 0; st < 2; st++) {
-            boolean ready = st == 1;
-            String name = ready ? "_ok" : "";
-            s.add(new Step("load (" + mode + "): emitter lens of the floor close up, " + states[st] + ", 2 s", () -> true, () -> {
-                if (ready) {
-                    TestField.each(i -> "ready");
-                    server("ready");
-                } else {
-                    loadGrow();
-                }
-                TestBench.view(1.3, 0);
-                TestBench.aim(0, -0.86);
-                emitterMark(L_EM0);
-            }, 2000, () -> {
-                long[] em = new long[L_EM0.length];
-                emitterMark(em);
-                RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load lens close up, %s (%s): lens cells %d in %d frames, plate faces %d, glow faces %d; %s",
-                        ready ? "ready clone" : "growth", mode, em[1] - L_EM0[1], em[0] - L_EM0[0], em[3] - L_EM0[3], em[4] - L_EM0[4], EmitterLens.status()));
-                expect(!MRConfig.PERFORMANCE.emitterLens || em[3] > L_EM0[3] && em[4] > L_EM0[4],
-                        "load: the emitter lens was not drawn in the close-up (" + mode + "): " + EmitterLens.status());
-            }).shots("lens_floor" + name + tag, 0.5F));
-            s.add(new Step("load (" + mode + "): emitter lens of the ceiling close up, " + states[st] + ", 1.5 s", () -> true, () -> {
-                TestBench.view(0.9, 0);
-                TestBench.aim(0, 1.23);
-            }, 1500, none).shots("lens_ceiling" + name + tag, 0.5F));
-        }
+        String state = ready ? "ready clone" : "growth", name = ready ? "_ok" : "";
+        s.add(new Step("load (" + mode + "): emitter lens of the floor close up, " + state + ", 2 s", () -> true, () -> {
+            if (ready) {
+                TestField.each(i -> "ready");
+                server("ready");
+            } else {
+                loadGrow();
+            }
+            TestBench.view(1.3, 0);
+            TestBench.aim(0, -0.86);
+            emitterMark(L_EM0);
+        }, 2000, () -> {
+            long[] em = new long[L_EM0.length];
+            emitterMark(em);
+            RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load lens close up, %s (%s): lens cells %d in %d frames, plate faces %d, glow faces %d; %s",
+                    state, mode, em[1] - L_EM0[1], em[0] - L_EM0[0], em[3] - L_EM0[3], em[4] - L_EM0[4], EmitterLens.status()));
+            expect(!MRConfig.PERFORMANCE.emitterLens || em[3] > L_EM0[3] && em[4] > L_EM0[4],
+                    "load: the emitter lens was not drawn in the close-up (" + mode + "): " + EmitterLens.status());
+        }).shots("lens_floor" + name + tag, 0.5F));
+        s.add(new Step("load (" + mode + "): emitter lens of the ceiling close up, " + state + ", 1.5 s", () -> true, () -> {
+            TestBench.view(0.9, 0);
+            TestBench.aim(0, 1.23);
+        }, 1500, none).shots("lens_ceiling" + name + tag, 0.5F));
         s.add(new Step("load (" + mode + "): the camera is back, 1 s", () -> true, () -> {
             TestBench.aim(0, 0);
             TestBench.view(9, 0);

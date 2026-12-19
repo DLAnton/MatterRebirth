@@ -48,24 +48,32 @@ final class TestField {
     }
 
     /**
-     * Машины под землёй (окно «закрыто блоками» теста нагрузки): под местами поля, на три блока ниже — над ними остаётся
-     * слой грунта, на котором стоит поле. Пишет поток сервера. buriedOld — что стояло на месте нижней и верхней части.
+     * Машины в закрытой комнате (окно «закрыто блоками» теста нагрузки; для отрисовки то же, что подземная база): за
+     * полем тест сам строит глухую коробку из камня и ставит в неё машины в шаге 2 блока. Глубина грунта мира не важна
+     * (прогон 68: в плоском мире из двух слоёв закопать машины было некуда). Пишет поток сервера.
+     * buriedAt, buriedOld — каждый изменённый блок и что стояло на его месте (возвращается в обратном порядке).
      */
     private static volatile BlockPos[] buried = new BlockPos[0];
+    private static volatile BlockPos[] buriedAt = new BlockPos[0];
     private static volatile IBlockState[] buriedOld = new IBlockState[0];
 
     static int buried() {
         return buried.length;
     }
 
-    /** Закопать машины под полем: cols × rows мест с шагом step, как у поля (вместе с местом под машиной теста). */
+    /** Комната стоит (в мире есть изменённые тестом блоки), даже если ни одна машина в ней не собралась. */
+    static boolean room() {
+        return buriedAt.length > 0;
+    }
+
+    /** Комната с машинами за полем: cols × rows машин; поле — cols × rows мест с шагом step (комната начинается за ним). */
     static void bury(int cols, int rows, int step) {
         Minecraft mc = Minecraft.getMinecraft();
         MinecraftServer server = mc.getIntegratedServer();
         BlockPos main = TestBench.pos();
         done = false;
         if (server == null || mc.player == null || main == null) {
-            note = "no machines were buried: no integrated server or no test machine";
+            note = "no closed room was built: no integrated server or no test machine";
             done = true;
             return;
         }
@@ -75,7 +83,7 @@ final class TestField {
             try {
                 serverBury(server, id, d, main, cols, rows, step);
             } catch (Throwable t) {
-                note = "no machines were buried: " + t;
+                note = "no closed room was built: " + t;
             }
             done = true;
         });
@@ -86,77 +94,123 @@ final class TestField {
         World w = server.getWorld(d);
         IBlockState st = w.getBlockState(main);
         if (p == null || st.getBlock() != MRContent.replicator) {
-            note = "no machines were buried: the player or the test machine is gone";
+            note = "no closed room was built: the player or the test machine is gone";
             return;
         }
         EnumFacing f = st.getValue(BlockReplicator.FACING), r = f.rotateY();
         ItemStack sample = ((ItemBloodSample) MRContent.bloodSample).create(p);
         IBlockState casing = MRContent.replicatorCasing.getDefaultState();
-        List<BlockPos> list = new ArrayList<>();
+        IBlockState stone = net.minecraft.init.Blocks.STONE.getDefaultState(), air = net.minecraft.init.Blocks.AIR.getDefaultState();
+        // нутро комнаты: поперёк −half·2..half·2, вглубь start..start + (rows − 1)·2 за машиной теста, высота 2 блока;
+        // вокруг — стены, сверху крыша, снизу пол (грунт мира; где он не сплошной — камень). Между полем и стеной 3 блока
+        int half = cols / 2, side = half * 2 + 1, start = (rows - 1) * step + 5, deep = (rows - 1) * 2;
+        List<BlockPos> places = new ArrayList<>();
+        for (int j = 0; j < rows; j++) {
+            for (int c = -half; c <= half; c++) {
+                places.add(main.offset(r, c * 2).offset(f, -(start + j * 2)));
+            }
+        }
+        int left = 0;
+        for (BlockPos lower : places) {
+            IBlockState a = w.getBlockState(lower);
+            if (a.getBlock() == MRContent.replicator && a.getValue(BlockReplicator.PART) == BlockReplicator.Part.LOWER && w.getTileEntity(lower) instanceof TileReplicator) {
+                left++;
+            }
+        }
+        // осталась от оборванного прогона (в ней стоят машины): её камень и машины — тоже тестовые, после окна уберутся
+        boolean adopt = left > 0;
+        List<BlockPos> at = new ArrayList<>();
         List<IBlockState> old = new ArrayList<>();
-        int skipped = 0, adopted = 0;
+        // сначала проверка всего места (чужие постройки не трогаем), потом постройка
+        for (int pass = 0; pass < 2; pass++) {
+            for (int dy = -1; dy <= 2; dy++) {
+                for (int dz = -1; dz <= deep + 1; dz++) {
+                    for (int dx = -side; dx <= side; dx++) {
+                        BlockPos q = main.offset(r, dx).offset(f, -(start + dz)).up(dy);
+                        IBlockState now = w.getBlockState(q);
+                        boolean shell = dy == -1 || dy == 2 || dz == -1 || dz == deep + 1 || dx == -side || dx == side;
+                        boolean machine = !shell && (dx + side) % 2 == 1 && dz % 2 == 0;
+                        boolean ours = adopt && (now.getBlock() == net.minecraft.init.Blocks.STONE || now.getBlock() == MRContent.replicator
+                                || now.getBlock() == MRContent.replicatorCasing);
+                        boolean free = w.isAirBlock(q) || now.getBlock().isReplaceable(w, q) && w.getTileEntity(q) == null;
+                        if (pass == 0) {
+                            boolean ok = shell ? free || ours || now.isOpaqueCube() && w.getTileEntity(q) == null : free || ours;
+                            if (!ok || q.getY() < 0 || q.getY() > 255) {
+                                note = "no closed room was built: the place behind the field is taken at " + q.getX() + " " + q.getY() + " " + q.getZ()
+                                        + " (" + now.getBlock().getRegistryName() + ")";
+                                return;
+                            }
+                            continue;
+                        }
+                        if (shell) {
+                            if (ours && now.getBlock() == net.minecraft.init.Blocks.STONE) {
+                                at.add(q);
+                                old.add(dy == -1 ? now : air); // пол прежней комнаты мог быть грунтом мира из камня — он остаётся
+                            } else if (!now.isOpaqueCube()) {
+                                at.add(q);
+                                old.add(ours ? air : now);
+                                w.setBlockState(q, stone, 3);
+                            }
+                        } else if (!machine && !w.isAirBlock(q)) {
+                            at.add(q);
+                            old.add(ours ? air : now);
+                            w.setBlockState(q, air, 3);
+                        }
+                    }
+                }
+            }
+        }
+        List<BlockPos> list = new ArrayList<>();
+        int skipped = 0;
         int limit = MRConfig.BALANCE.maxReplicatorsPerPlayer;
         MRConfig.BALANCE.maxReplicatorsPerPlayer = 0;
         try {
-            for (int j = 0; j < rows; j++) {
-                for (int c = -(cols / 2); c <= cols / 2; c++) {
-                    BlockPos lower = main.offset(r, c * step).offset(f, -j * step).down(3);
-                    IBlockState a = w.getBlockState(lower), b = w.getBlockState(lower.up());
-                    if (a.getBlock() == MRContent.replicator && a.getValue(BlockReplicator.PART) == BlockReplicator.Part.LOWER
-                            && w.getTileEntity(lower) instanceof TileReplicator) {
-                        adopted++; // осталась от оборванного прогона: что стояло до неё, неизвестно — вернётся земля
-                        a = b = net.minecraft.init.Blocks.DIRT.getDefaultState();
-                    } else {
-                        // со всех сторон должен быть сплошной грунт: сама пара блоков, слой над ней и опора под ней
-                        boolean solid = lower.getY() >= 1 && a.isOpaqueCube() && b.isOpaqueCube() && w.getBlockState(lower.up(2)).isOpaqueCube()
-                                && w.getBlockState(lower.down()).isOpaqueCube() && w.getTileEntity(lower) == null && w.getTileEntity(lower.up()) == null;
-                        for (EnumFacing side : EnumFacing.HORIZONTALS) {
-                            solid = solid && w.getBlockState(lower.offset(side)).isOpaqueCube() && w.getBlockState(lower.up().offset(side)).isOpaqueCube();
-                        }
-                        if (!solid) {
-                            skipped++;
-                            continue;
-                        }
-                        w.setBlockState(lower, casing, 3);
-                        w.setBlockState(lower.up(), casing, 3);
-                        BlockReplicator.tryForm(w, lower.up(), p);
-                    }
-                    TileEntity t = w.getTileEntity(lower);
-                    if (!(t instanceof TileReplicator)) {
-                        w.setBlockState(lower.up(), b, 3);
-                        w.setBlockState(lower, a, 3);
-                        skipped++;
-                        continue;
-                    }
-                    TileReplicator te = (TileReplicator) t;
-                    if (te.isDecaying() || te.isTrashing()) {
-                        te.debugReset(0, 0);
-                    }
-                    te.debugPattern(sample);
-                    list.add(lower);
-                    old.add(a);
-                    old.add(b);
+            for (BlockPos lower : places) {
+                IBlockState a = w.getBlockState(lower), b = w.getBlockState(lower.up());
+                boolean has = a.getBlock() == MRContent.replicator && a.getValue(BlockReplicator.PART) == BlockReplicator.Part.LOWER
+                        && w.getTileEntity(lower) instanceof TileReplicator;
+                at.add(lower);
+                old.add(adopt ? air : a);
+                at.add(lower.up());
+                old.add(adopt ? air : b);
+                if (!has) {
+                    w.setBlockState(lower, casing, 3);
+                    w.setBlockState(lower.up(), casing, 3);
+                    BlockReplicator.tryForm(w, lower.up(), p);
                 }
+                TileEntity t = w.getTileEntity(lower);
+                if (!(t instanceof TileReplicator)) {
+                    skipped++;
+                    continue;
+                }
+                TileReplicator te = (TileReplicator) t;
+                if (te.isDecaying() || te.isTrashing()) {
+                    te.debugReset(0, 0);
+                }
+                te.debugPattern(sample);
+                list.add(lower);
             }
         } finally {
             MRConfig.BALANCE.maxReplicatorsPerPlayer = limit;
         }
         dim = d;
+        buriedAt = at.toArray(new BlockPos[0]);
         buriedOld = old.toArray(new IBlockState[0]);
         buried = list.toArray(new BlockPos[0]);
-        note = list.size() + " machines buried three blocks under the field (closed by blocks on every side), places skipped " + skipped
-                + ", machines left by a broken run " + adopted;
+        note = list.size() + " machines stand in a closed stone room behind the field (blocks changed " + at.size() + "), machines that did not form " + skipped
+                + ", machines left by a broken run " + left;
     }
 
-    /** Убрать закопанные машины и вернуть грунт на место. */
+    /** Убрать комнату с машинами: всё изменённое возвращается как было. */
     static void unbury() {
         MinecraftServer server = Minecraft.getMinecraft().getIntegratedServer();
-        BlockPos[] list = buried;
+        BlockPos[] list = buried, at = buriedAt;
         IBlockState[] old = buriedOld;
         int d = dim;
         buried = new BlockPos[0];
+        buriedAt = new BlockPos[0];
         buriedOld = new IBlockState[0];
-        if (server == null || list.length == 0) {
+        if (server == null || at.length == 0) {
             done = true;
             return;
         }
@@ -165,21 +219,26 @@ final class TestField {
             try {
                 World w = server.getWorld(d);
                 int gone = 0;
-                for (int i = 0; i < list.length; i++) {
-                    TileEntity t = w.getTileEntity(list[i]);
+                for (BlockPos q : list) {
+                    TileEntity t = w.getTileEntity(q);
                     if (t instanceof TileReplicator) {
                         ((TileReplicator) t).debugReset(0, 0);
                         gone++;
                     }
-                    w.setBlockState(list[i].up(), old[i * 2 + 1], 3);
-                    w.setBlockState(list[i], old[i * 2], 3);
-                    for (EntityItem e : w.getEntitiesWithinAABB(EntityItem.class, new AxisAlignedBB(list[i]).grow(2, 4, 2), it -> it.ticksExisted < 40)) {
+                }
+                AxisAlignedBB box = null;
+                for (int i = at.length - 1; i >= 0; i--) {
+                    w.setBlockState(at[i], old[i], 3);
+                    box = box == null ? new AxisAlignedBB(at[i]) : box.union(new AxisAlignedBB(at[i]));
+                }
+                if (box != null) {
+                    for (EntityItem e : w.getEntitiesWithinAABB(EntityItem.class, box.grow(2, 2, 2), it -> it.ticksExisted < 600)) {
                         e.setDead();
                     }
                 }
-                note = "buried machines removed: " + gone + ", the ground is back";
+                note = "the closed room is removed: machines " + gone + ", blocks put back " + at.length;
             } catch (Throwable t) {
-                note = "the buried machines were NOT removed cleanly: " + t;
+                note = "the closed room was NOT removed cleanly: " + t;
             }
             done = true;
         });
