@@ -11,7 +11,7 @@ const {chromium} = require('playwright');
 const ROOT = path.resolve(__dirname, '../../..');
 const HW = [15, 15, 15, 15, 15, 14, 13, 13, 13, 12, 11, 10, 9, 6, 5, 0]; // как EmitterLens.HW
 const hwText = '    return ' + HW.map((w, j) => j < 15 ? `j < ${j + 1}.0 ? ${w}.0 : ` : `${w}.0;`).join('');
-const frag = 'precision highp float;\n' + fs.readFileSync(ROOT + '/src/main/resources/assets/matterrebirth/shaders/emitter_lens.fsh', 'utf8')
+const frag = 'precision highp float;\n' + fs.readFileSync(process.env.LENS || ROOT + '/src/main/resources/assets/matterrebirth/shaders/emitter_lens.fsh', 'utf8')
     .replace('#version 120\n', '').replace('//HW', hwText);
 const mode = process.argv[2], out = process.argv[3];
 const texFile = process.env.PLATE || ROOT + '/src/main/resources/assets/matterrebirth/textures/blocks/replicator_floor_grow.png';
