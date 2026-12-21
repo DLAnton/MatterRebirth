@@ -49,6 +49,11 @@ final class MachineCull {
     static final int SHOWN = 0, BEHIND_BACK = 1, COVERED = 2;
     /** Для /mrtest load: выключить одно из отсечений (сравнение кадрами по очереди). */
     static boolean backOff, queryOff, shadowOff;
+    /**
+     * Только для /mrtest load: в проход теней не рисуется нутро ни одной машины — потолок выигрыша от упрощённой тени
+     * клона и проекторов (сравнение кадрами по очереди при машинах в кадре). У игрока всегда false.
+     */
+    static boolean shadowNone;
     private static final float GROW = 3F, NEAR = 2F;
     private static final int FRESH = 3;
 
@@ -201,74 +206,26 @@ final class MachineCull {
      * её рисует игра, она остаётся всегда. Вид от третьего лица, нет данных или солнце у горизонта — рисовать.
      */
     static boolean shadowAway(TileReplicator te, float pt) {
-        if (!MRConfig.PERFORMANCE.skipHidden || shadowOff) {
+        if (shadowNone) {
+            dbgShadowSkip++;
+            return true;
+        }
+        if (!MRConfig.PERFORMANCE.skipHidden || shadowOff || !shadowView(pt)) {
             dbgShadowDrawn++;
             return false;
         }
-        Minecraft mc = Minecraft.getMinecraft();
-        Entity e = mc.getRenderViewEntity();
-        if (e == null || mc.gameSettings.thirdPersonView != 0) {
-            dbgShadowDrawn++;
-            return false;
-        }
-        MV.clear();
-        GlStateManager.getFloat(GL11.GL_MODELVIEW_MATRIX, MV);
-        float dx = -MV.get(2), dy = -MV.get(6), dz = -MV.get(10);
-        float dl = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
-        if (dl < 1e-4F) {
-            dbgShadowDrawn++;
-            return false;
-        }
-        dx /= dl;
-        dy /= dl;
-        dz /= dl;
-        if (dy > 0) { // тень падает вниз; знак строки у разных паков может быть обратным
-            dx = -dx;
-            dy = -dy;
-            dz = -dz;
-        }
-        dbgLx = dx;
-        dbgLy = dy;
-        dbgLz = dz;
-        if (dy > -0.035F) { // солнце у горизонта: тень почти бесконечна
-            dbgShadowDrawn++;
-            return false;
-        }
-        // камера: глаз и базис взгляда (как у игры: рыскание 0 — взгляд на юг, +z)
-        double ex = e.lastTickPosX + (e.posX - e.lastTickPosX) * pt, ey = e.lastTickPosY + (e.posY - e.lastTickPosY) * pt + e.getEyeHeight(),
-                ez = e.lastTickPosZ + (e.posZ - e.lastTickPosZ) * pt;
-        float yaw = (float) Math.toRadians(e.prevRotationYaw + (e.rotationYaw - e.prevRotationYaw) * pt),
-                pitch = (float) Math.toRadians(e.prevRotationPitch + (e.rotationPitch - e.prevRotationPitch) * pt);
-        float cp = (float) Math.cos(pitch), fx = -(float) Math.sin(yaw) * cp, fy = -(float) Math.sin(pitch), fz = (float) Math.cos(yaw) * cp;
-        float rl = (float) Math.sqrt(fx * fx + fz * fz);
-        if (rl < 1e-3F) { // взгляд отвесно: правое направление — по рысканию
-            fx = -(float) Math.sin(yaw) * 1e-3F;
-            fz = (float) Math.cos(yaw) * 1e-3F;
-            rl = 1e-3F;
-        }
-        float rx = -fz / rl, rz = fx / rl;                      // правое = взгляд × верх (горизонтально)
-        float ux = -rz * fy, uy = rz * fx - rx * fz, uz = rx * fy; // верх кадра = правое × взгляд
-        float tx, ty;
-        if (projRead) {
-            tx = 1F / PR[0];
-            ty = 1F / PR[5];
-        } else {
-            ty = (float) Math.tan(Math.toRadians(mc.gameSettings.fovSetting * 1.15F) / 2);
-            tx = ty * mc.displayWidth / Math.max(1, mc.displayHeight);
-        }
-        tx = Math.abs(tx) * FOV_K;
-        ty = Math.abs(ty) * FOV_K;
         // 16 точек: углы коробки машины (два блока, с запасом) и они же, сдвинутые вдоль луча солнца
         BlockPos p = te.getPos();
-        float x0 = (float) (p.getX() - ex) - BOX_PAD, y0 = (float) (p.getY() - ey) - BOX_PAD, z0 = (float) (p.getZ() - ez) - BOX_PAD;
+        float x0 = (float) (p.getX() - sEx) - BOX_PAD, y0 = (float) (p.getY() - sEy) - BOX_PAD, z0 = (float) (p.getZ() - sEz) - BOX_PAD;
         float sx = 1 + 2 * BOX_PAD, sy = 2 + 2 * BOX_PAD, sz = 1 + 2 * BOX_PAD;
         for (int i = 0; i < 16; i++) {
             float k = i < 8 ? 0 : SHADOW_LEN;
-            PT[i * 3] = x0 + ((i & 1) != 0 ? sx : 0) + dx * k;
-            PT[i * 3 + 1] = y0 + ((i & 2) != 0 ? sy : 0) + dy * k;
-            PT[i * 3 + 2] = z0 + ((i & 4) != 0 ? sz : 0) + dz * k;
+            PT[i * 3] = x0 + ((i & 1) != 0 ? sx : 0) + sDx * k;
+            PT[i * 3 + 1] = y0 + ((i & 2) != 0 ? sy : 0) + sDy * k;
+            PT[i * 3 + 2] = z0 + ((i & 4) != 0 ? sz : 0) + sDz * k;
         }
         // вне кадра, если все точки по одну внешнюю сторону одной плоскости: за спиной, правее, левее, выше, ниже
+        float fx = sF[0], fy = sF[1], fz = sF[2], rx = sR[0], rz = sR[2], ux = sU[0], uy = sU[1], uz = sU[2], tx = sTx, ty = sTy;
         boolean behind = true, right = true, left = true, up = true, down = true;
         for (int i = 0; i < 16 && (behind || right || left || up || down); i++) {
             float x = PT[i * 3], y = PT[i * 3 + 1], z = PT[i * 3 + 2];
@@ -286,6 +243,90 @@ final class MachineCull {
         }
         dbgShadowDrawn++;
         return false;
+    }
+
+    /**
+     * Луч солнца и поле зрения игрока для прохода теней — один раз за кадр (FieldOrder.frame): матрица прохода теней и
+     * взгляд игрока в пределах кадра одни и те же для всех машин. false — проверять нечего, рисовать (вид от третьего
+     * лица, нет данных, солнце у горизонта).
+     */
+    private static long sFrame = -1;
+    private static boolean sOk;
+    private static double sEx, sEy, sEz;
+    private static float sDx, sDy, sDz, sTx, sTy;
+    private static final float[] sF = new float[3], sR = new float[3], sU = new float[3];
+
+    private static boolean shadowView(float pt) {
+        long fr = FieldOrder.frame();
+        if (fr == sFrame) {
+            return sOk;
+        }
+        sFrame = fr;
+        sOk = false;
+        Minecraft mc = Minecraft.getMinecraft();
+        Entity e = mc.getRenderViewEntity();
+        if (e == null || mc.gameSettings.thirdPersonView != 0) {
+            return false;
+        }
+        MV.clear();
+        GlStateManager.getFloat(GL11.GL_MODELVIEW_MATRIX, MV);
+        float dx = -MV.get(2), dy = -MV.get(6), dz = -MV.get(10);
+        float dl = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (dl < 1e-4F) {
+            return false;
+        }
+        dx /= dl;
+        dy /= dl;
+        dz /= dl;
+        if (dy > 0) { // тень падает вниз; знак строки у разных паков может быть обратным
+            dx = -dx;
+            dy = -dy;
+            dz = -dz;
+        }
+        dbgLx = dx;
+        dbgLy = dy;
+        dbgLz = dz;
+        if (dy > -0.035F) { // солнце у горизонта: тень почти бесконечна
+            return false;
+        }
+        sDx = dx;
+        sDy = dy;
+        sDz = dz;
+        // камера: глаз и базис взгляда (как у игры: рыскание 0 — взгляд на юг, +z)
+        sEx = e.lastTickPosX + (e.posX - e.lastTickPosX) * pt;
+        sEy = e.lastTickPosY + (e.posY - e.lastTickPosY) * pt + e.getEyeHeight();
+        sEz = e.lastTickPosZ + (e.posZ - e.lastTickPosZ) * pt;
+        float yaw = (float) Math.toRadians(e.prevRotationYaw + (e.rotationYaw - e.prevRotationYaw) * pt),
+                pitch = (float) Math.toRadians(e.prevRotationPitch + (e.rotationPitch - e.prevRotationPitch) * pt);
+        float cp = (float) Math.cos(pitch), fx = -(float) Math.sin(yaw) * cp, fy = -(float) Math.sin(pitch), fz = (float) Math.cos(yaw) * cp;
+        float rl = (float) Math.sqrt(fx * fx + fz * fz);
+        if (rl < 1e-3F) { // взгляд отвесно: правое направление — по рысканию
+            fx = -(float) Math.sin(yaw) * 1e-3F;
+            fz = (float) Math.cos(yaw) * 1e-3F;
+            rl = 1e-3F;
+        }
+        float rx = -fz / rl, rz = fx / rl;                      // правое = взгляд × верх (горизонтально)
+        sF[0] = fx;
+        sF[1] = fy;
+        sF[2] = fz;
+        sR[0] = rx;
+        sR[1] = 0;
+        sR[2] = rz;
+        sU[0] = -rz * fy;                                       // верх кадра = правое × взгляд
+        sU[1] = rz * fx - rx * fz;
+        sU[2] = rx * fy;
+        float tx, ty;
+        if (projRead) {
+            tx = 1F / PR[0];
+            ty = 1F / PR[5];
+        } else {
+            ty = (float) Math.tan(Math.toRadians(mc.gameSettings.fovSetting * 1.15F) / 2);
+            tx = ty * mc.displayWidth / Math.max(1, mc.displayHeight);
+        }
+        sTx = Math.abs(tx) * FOV_K;
+        sTy = Math.abs(ty) * FOV_K;
+        sOk = true;
+        return true;
     }
 
     /** Есть ли машины этого кадра, ждущие запроса (точка линзы ещё не пройдена). */

@@ -444,9 +444,13 @@ final class LaserProjectors {
                     } else {
                         target[0] = Float.NaN;
                     }
+                    long g0 = timed ? System.nanoTime() : 0;
                     int r = CloneRenderer.laserTarget(te, partialTicks, ph, i, CX[ci], CZ[ci],
                             CX[ci] + M_X[ci] * d + IN_X[ci] * LENS_OUT, p.sy, CZ[ci] + IN_Z[ci] * d + IN_Z[ci] * LENS_OUT, target,
                             p.hold);
+                    if (timed) {
+                        dbgTargetNs += System.nanoTime() - g0;
+                    }
                     p.vox = r == 2;
                     if (p.vox) {
                         System.arraycopy(target, 0, p.vt, 0, 3);
@@ -594,8 +598,12 @@ final class LaserProjectors {
                 }
                 p.stOk = true;
                 float d = reach(ci, smooth(p.out));
+                long c0 = timed ? System.nanoTime() : 0;
                 String hit = CloneRenderer.beamCrosses(te, partialTicks, CX[ci] + M_X[ci] * d + IN_X[ci] * LENS_OUT, p.sy,
                         CZ[ci] + IN_Z[ci] * d + IN_Z[ci] * LENS_OUT, p.st);
+                if (timed) {
+                    dbgCrossNs += System.nanoTime() - c0;
+                }
                 p.show = hit == null;
                 s.anyBeam |= p.show;
                 if (dbg && !snap) {
@@ -733,7 +741,11 @@ final class LaserProjectors {
      */
     static void renderSolid(TileReplicator te, float partialTicks) {
         State s = state(te);
+        long u0 = timed ? System.nanoTime() : 0;
         update(te, s, partialTicks);
+        if (timed) {
+            dbgUpdNs += System.nanoTime() - u0;
+        }
         Minecraft mc = Minecraft.getMinecraft();
         if (!reloadHook && mc.getResourceManager() instanceof IReloadableResourceManager) {
             reloadHook = true; // F3+T: атлас пересобран — список спящих проекторов собрать заново (в нём координаты атласа)
@@ -795,6 +807,7 @@ final class LaserProjectors {
                     }
                 }
                 if (!same) {
+                    long b0 = timed ? System.nanoTime() : 0;
                     wn = 0;
                     for (int i = 0; i < 8; i++) {
                         Projector p = s.p[i];
@@ -806,6 +819,9 @@ final class LaserProjectors {
                     System.arraycopy(W, 0, s.solid, 0, wn);
                     s.solidEpoch = spriteEpoch;
                     dbgSolidBuilt++;
+                    if (timed) {
+                        dbgBuildNs += System.nanoTime() - b0;
+                    }
                 } else {
                     dbgSolidKept++;
                 }
@@ -842,6 +858,12 @@ final class LaserProjectors {
     private static int spriteEpoch;
     /** /mrtest load: сборок вершин выдвинутых проекторов и заходов, где взяты готовые. */
     static int dbgSolidBuilt, dbgSolidKept;
+    /**
+     * /mrtest load (замер по частям, ставит RenderReplicator): нс с начала игры — обновление положений целиком, внутри него
+     * поиск цели луча (CloneRenderer.laserTarget) и проверка, не идёт ли луч сквозь другую часть (beamCrosses); сборка вершин.
+     */
+    static boolean timed;
+    static long dbgUpdNs, dbgTargetNs, dbgCrossNs, dbgBuildNs;
 
     static String fastStatus() {
         return fast == FAST_OK ? "fast writer ok" : fast < 0 ? "fast writer is OFF, the game's vertex builder as before" : "fast writer is being checked";

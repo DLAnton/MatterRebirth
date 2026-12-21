@@ -1174,7 +1174,7 @@ public final class TestRun {
     private static final int[] L_MOD = new int[8192], L_FRAME = new int[8192];
     private static int lN, lPasses0, lOrderFrames0, lOrderJobs0, lLensFrames0, lLensEntries0;
     private static long lLastMod, lLastT;
-    private static final long[] L_PART0 = new long[RenderReplicator.PART.length + 11];
+    private static final long[] L_PART0 = new long[RenderReplicator.PART.length + 15];
     private static int lWarm0, lGpuJobs0;
     private static long lGpuNs0, lLists0, lDraws0, lQuads0;
     private static final long[] L_LISTS0 = new long[RenderReplicator.PART_LISTS.length], L_DRAWS0 = new long[RenderReplicator.PART_DRAWS.length];
@@ -1295,6 +1295,10 @@ public final class TestRun {
         to[n + 8] = FieldOrder.dbgNs;
         to[n + 9] = HoldField.dbgRippleNs;
         to[n + 10] = HoldField.dbgDrawNs;
+        to[n + 11] = LaserProjectors.dbgUpdNs;
+        to[n + 12] = LaserProjectors.dbgTargetNs;
+        to[n + 13] = LaserProjectors.dbgCrossNs;
+        to[n + 14] = LaserProjectors.dbgBuildNs;
     }
     private static boolean lSampling;
     private static int wasFps = -1;
@@ -1395,6 +1399,7 @@ public final class TestRun {
         MachineCull.backOff = false;
         MachineCull.queryOff = false;
         MachineCull.shadowOff = false;
+        MachineCull.shadowNone = false;
         TestBench.away(false);
         TestBench.aim(0, 0);
         if (TestField.room()) {
@@ -1549,12 +1554,14 @@ public final class TestRun {
                         + "at the lens point - dust glow %.3f, field or hologram %.3f, beams %.3f, lens and the rest %.3f | inside these: voxels and dust by their own count %.3f "
                         + "(voxel body %.3f, meshes and lists %.3f, matter particles %.3f, dust step %.3f, dust drawing %.3f); volume field %.3f (of it vertex colours and the model %.3f, "
                         + "ripple %.3f, drawing calls %.3f; computed on one thread while the code warms up in the background: %d calls) | the rest of the main pass, of it: record for the lens point %.3f, "
-                        + "screen %.3f, ring lights and charge %.3f | shadow pass, of it: clone %.3f, dust %.3f, projectors %.3f",
+                        + "screen %.3f, ring lights and charge %.3f | shadow pass, of it: clone %.3f, dust %.3f, projectors %.3f | projectors of both passes, of it: "
+                        + "position update %.3f (beam target search %.3f, check that the beam does not pass through another part %.3f), vertex build %.3f",
                 what, mode, p[RenderReplicator.P_CLONE], p[RenderReplicator.P_DUST], p[RenderReplicator.P_PROJ], p[RenderReplicator.P_REST], p[RenderReplicator.P_PASS1],
                 p[RenderReplicator.P_SHADOW], p[RenderReplicator.P_GLOW], p[RenderReplicator.P_FIELD], p[RenderReplicator.P_BEAMS], Math.max(0, p[b + 8] - atLens),
                 p[b], p[b + 1], p[b + 2], p[b + 3], p[b + 4], p[b + 5], p[b + 6], p[b + 7], p[b + 9], p[b + 10], HoldField.dbgWarmCalls - lWarm0,
                 p[RenderReplicator.P_NOTE], p[RenderReplicator.P_SCREEN], p[RenderReplicator.P_RING],
-                p[RenderReplicator.P_SH_CLONE], p[RenderReplicator.P_SH_DUST], p[RenderReplicator.P_SH_PROJ]));
+                p[RenderReplicator.P_SH_CLONE], p[RenderReplicator.P_SH_DUST], p[RenderReplicator.P_SH_PROJ],
+                p[b + 11], p[b + 12], p[b + 13], p[b + 14]));
         // вызовы отрисовки по частям: «списки + прямые» на кадр экрана на все машины; остальное — линза, части лучей перед полем
         StringBuilder cs = new StringBuilder();
         String[] names = {"clone", "solid particles", "projectors", null, null, "shadow pass: screen and lights", "dust glow", "field", "beams", null, "screen",
@@ -2166,6 +2173,23 @@ public final class TestRun {
             expect(tN[0] > 20 && tN[1] > 20, "load: too few frames in the comparison of the shadow check (" + mode + "): " + tN[0] + " and " + tN[1]);
             TestBench.away(false);
         }));
+        if ("shaders on".equals(mode)) { // без пака прохода теней нет
+            // Оптимизация 15 (21.12): сколько вообще стоит нутро машин в проходе теней, когда машины в кадре, — потолок
+            // выигрыша от упрощённой тени клона и проекторов; в половине кадров нутро в проход теней не рисуется (только тест)
+            s.add(new Step("load (" + mode + ") HIGH: the camera looks at the machines again, 1 s (not measured)", () -> true, none, 1000, none));
+            s.add(new Step("load (" + mode + ") HIGH: machines in view, the interior in the shadow pass off and on by turns, 4 s", () -> true, () -> {
+                loadMark();
+                turnsStart(8, v -> MachineCull.shadowNone = v == 0);
+            }, 4000, () -> {
+                turnsStop();
+                MachineCull.shadowNone = false;
+                loadLine("growth, HIGH, the interior in the shadow pass by turns", mode);
+                RenderDebug.always(machine(), turnsLine("mrtest load interior in the shadow pass (" + mode + ")",
+                        "no machine draws its interior into the shadow pass (test only: the ceiling of a simpler shadow)",
+                        "the interior is drawn into the shadow pass as the player sees it"));
+                expect(tN[0] > 20 && tN[1] > 20, "load: too few frames in the comparison of the interior in the shadow pass (" + mode + "): " + tN[0] + " and " + tN[1]);
+            }));
+        }
         s.add(new Step("load (" + mode + ") HIGH: a closed stone room with machines is built behind the field", () -> true, () -> TestField.bury(LOAD_COLS, LOAD_ROWS, LOAD_STEP), 300, none));
         s.add(new Step("load (" + mode + ") HIGH: the machines in the closed room deploy, 7.5 s (not measured)", TestField::ready, () ->
                 RenderDebug.always(machine(), "mrtest load: " + TestField.note()), 7500, none));

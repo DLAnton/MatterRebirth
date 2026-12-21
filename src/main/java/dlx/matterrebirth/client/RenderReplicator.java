@@ -438,6 +438,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         if (tm) {
             cnt(tmShadow ? P_SH_DUST : P_DUST);
         }
+        LaserProjectors.timed = tm;
         LaserProjectors.renderSolid(te, partialTicks); // проекторы и штанги (5з); положения — раз за кадр, здесь
         if (tm) {
             cnt(tmShadow ? P_SH_PROJ : P_PROJ);
