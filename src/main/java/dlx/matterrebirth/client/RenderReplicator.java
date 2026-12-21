@@ -305,6 +305,13 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             }
             return;
         }
+        if (shadowPass() && MachineCull.shadowAway(te, partialTicks)) {
+            // тень нутра этой машины не может попасть в кадр (машина за спиной или сбоку, тень падает туда же)
+            if (RenderDebug.on()) {
+                RenderDebug.time("shadow pass skipped: the shadow cannot reach the view", 0);
+            }
+            return;
+        }
         EnumFacing facing = state.getValue(BlockReplicator.FACING);
         // 5и: секунды развёртывания после сборки (−1 — не идёт); пока машина закрыта, кольца погашены
         float deploy = te.getDeployTime(partialTicks);

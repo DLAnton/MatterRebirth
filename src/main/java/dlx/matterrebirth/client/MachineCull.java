@@ -2,7 +2,10 @@ package dlx.matterrebirth.client;
 
 import dlx.matterrebirth.init.MRConfig;
 import dlx.matterrebirth.tile.TileReplicator;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GlStateManager;
+import net.minecraft.entity.Entity;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.client.renderer.OpenGlHelper;
 import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
@@ -45,7 +48,7 @@ final class MachineCull {
 
     static final int SHOWN = 0, BEHIND_BACK = 1, COVERED = 2;
     /** Для /mrtest load: выключить одно из отсечений (сравнение кадрами по очереди). */
-    static boolean backOff, queryOff;
+    static boolean backOff, queryOff, shadowOff;
     private static final float GROW = 3F, NEAR = 2F;
     private static final int FRESH = 3;
 
@@ -69,6 +72,12 @@ final class MachineCull {
 
     /** Для журнала теста: заходов отрисовщика — нарисовано / за задней стенкой / закрыто блоками; запросов, время. */
     static long dbgShown, dbgBack, dbgCovered, dbgQueries, dbgAnswers, dbgNs;
+    /** Для журнала теста: заходов прохода теней — нарисовано / пропущено (тень не может попасть в кадр). */
+    static long dbgShadowDrawn, dbgShadowSkip;
+    /** Для журнала теста: направление луча солнца из матрицы прохода теней (последнее прочитанное). */
+    static float dbgLx, dbgLy, dbgLz;
+    /** Проекция основного прохода прошлого кадра (точка линзы): прочитана ли. */
+    private static boolean projRead;
 
     /** Сбой общего состояния OpenGL в точке линзы (EmitterLens.gl): запросы выключить. */
     static void off(Throwable t) {
@@ -176,6 +185,109 @@ final class MachineCull {
         return xa > 0.1F && xa < 15.9F && xb > 0.1F && xb < 15.9F && ya > 0.1F && ya < 31.9F && yb > 0.1F && yb < 31.9F;
     }
 
+    // --- 3. Проход теней шейдерпака (Антон 18.12: «что не в кадре — не отрисовывается вовсе») ---
+
+    /** Длина тени, которую ещё учитываем, блоки (солнце выше ~2° над горизонтом); запас коробки и раствора кадра. */
+    private static final float SHADOW_LEN = 64F, BOX_PAD = 0.5F, FOV_K = 1.25F, FOV_PAD = 1F;
+    private static final float[] PT = new float[48];
+
+    /**
+     * Заход прохода теней шейдерпака, матрица вида ещё не сдвинута на модель машины. Тень нутра машины (клон, проекторы,
+     * лучи) может попасть в кадр, только если в поле зрения камеры заходит тело, которое машина заметает вдоль луча
+     * солнца: коробка машины и та же коробка, сдвинутая на SHADOW_LEN блоков по лучу. Луч берётся из самой матрицы прохода
+     * теней (её третья строка — направление взгляда «камеры теней»), поэтому наклон пути солнца у пака учтён сам. Поле
+     * зрения — по взгляду игрока этого кадра и проекции основного прохода прошлого кадра (с запасом FOV_K и FOV_PAD:
+     * покачивание камеры, смена угла обзора). Ответ true — нутро в проход теней не рисовать. Тень корпуса — модель блока,
+     * её рисует игра, она остаётся всегда. Вид от третьего лица, нет данных или солнце у горизонта — рисовать.
+     */
+    static boolean shadowAway(TileReplicator te, float pt) {
+        if (!MRConfig.PERFORMANCE.skipHidden || shadowOff) {
+            dbgShadowDrawn++;
+            return false;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        Entity e = mc.getRenderViewEntity();
+        if (e == null || mc.gameSettings.thirdPersonView != 0) {
+            dbgShadowDrawn++;
+            return false;
+        }
+        MV.clear();
+        GlStateManager.getFloat(GL11.GL_MODELVIEW_MATRIX, MV);
+        float dx = -MV.get(2), dy = -MV.get(6), dz = -MV.get(10);
+        float dl = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (dl < 1e-4F) {
+            dbgShadowDrawn++;
+            return false;
+        }
+        dx /= dl;
+        dy /= dl;
+        dz /= dl;
+        if (dy > 0) { // тень падает вниз; знак строки у разных паков может быть обратным
+            dx = -dx;
+            dy = -dy;
+            dz = -dz;
+        }
+        dbgLx = dx;
+        dbgLy = dy;
+        dbgLz = dz;
+        if (dy > -0.035F) { // солнце у горизонта: тень почти бесконечна
+            dbgShadowDrawn++;
+            return false;
+        }
+        // камера: глаз и базис взгляда (как у игры: рыскание 0 — взгляд на юг, +z)
+        double ex = e.lastTickPosX + (e.posX - e.lastTickPosX) * pt, ey = e.lastTickPosY + (e.posY - e.lastTickPosY) * pt + e.getEyeHeight(),
+                ez = e.lastTickPosZ + (e.posZ - e.lastTickPosZ) * pt;
+        float yaw = (float) Math.toRadians(e.prevRotationYaw + (e.rotationYaw - e.prevRotationYaw) * pt),
+                pitch = (float) Math.toRadians(e.prevRotationPitch + (e.rotationPitch - e.prevRotationPitch) * pt);
+        float cp = (float) Math.cos(pitch), fx = -(float) Math.sin(yaw) * cp, fy = -(float) Math.sin(pitch), fz = (float) Math.cos(yaw) * cp;
+        float rl = (float) Math.sqrt(fx * fx + fz * fz);
+        if (rl < 1e-3F) { // взгляд отвесно: правое направление — по рысканию
+            fx = -(float) Math.sin(yaw) * 1e-3F;
+            fz = (float) Math.cos(yaw) * 1e-3F;
+            rl = 1e-3F;
+        }
+        float rx = -fz / rl, rz = fx / rl;                      // правое = взгляд × верх (горизонтально)
+        float ux = -rz * fy, uy = rz * fx - rx * fz, uz = rx * fy; // верх кадра = правое × взгляд
+        float tx, ty;
+        if (projRead) {
+            tx = 1F / PR[0];
+            ty = 1F / PR[5];
+        } else {
+            ty = (float) Math.tan(Math.toRadians(mc.gameSettings.fovSetting * 1.15F) / 2);
+            tx = ty * mc.displayWidth / Math.max(1, mc.displayHeight);
+        }
+        tx = Math.abs(tx) * FOV_K;
+        ty = Math.abs(ty) * FOV_K;
+        // 16 точек: углы коробки машины (два блока, с запасом) и они же, сдвинутые вдоль луча солнца
+        BlockPos p = te.getPos();
+        float x0 = (float) (p.getX() - ex) - BOX_PAD, y0 = (float) (p.getY() - ey) - BOX_PAD, z0 = (float) (p.getZ() - ez) - BOX_PAD;
+        float sx = 1 + 2 * BOX_PAD, sy = 2 + 2 * BOX_PAD, sz = 1 + 2 * BOX_PAD;
+        for (int i = 0; i < 16; i++) {
+            float k = i < 8 ? 0 : SHADOW_LEN;
+            PT[i * 3] = x0 + ((i & 1) != 0 ? sx : 0) + dx * k;
+            PT[i * 3 + 1] = y0 + ((i & 2) != 0 ? sy : 0) + dy * k;
+            PT[i * 3 + 2] = z0 + ((i & 4) != 0 ? sz : 0) + dz * k;
+        }
+        // вне кадра, если все точки по одну внешнюю сторону одной плоскости: за спиной, правее, левее, выше, ниже
+        boolean behind = true, right = true, left = true, up = true, down = true;
+        for (int i = 0; i < 16 && (behind || right || left || up || down); i++) {
+            float x = PT[i * 3], y = PT[i * 3 + 1], z = PT[i * 3 + 2];
+            float a = x * fx + y * fy + z * fz, bx = x * rx + z * rz, by = x * ux + y * uy + z * uz;
+            float hx = a * tx + FOV_PAD, hy = a * ty + FOV_PAD;
+            behind &= a < -FOV_PAD;
+            right &= bx > hx;
+            left &= bx < -hx;
+            up &= by > hy;
+            down &= by < -hy;
+        }
+        if (behind || right || left || up || down) {
+            dbgShadowSkip++;
+            return true;
+        }
+        dbgShadowDrawn++;
+        return false;
+    }
+
     /** Есть ли машины этого кадра, ждущие запроса (точка линзы ещё не пройдена). */
     static boolean waiting() {
         return !FRAME.isEmpty() && frameOf == FieldOrder.frame() && !staged && MRConfig.PERFORMANCE.skipHidden && queriesOk();
@@ -197,6 +309,7 @@ final class MachineCull {
             FB16.clear();
             GlStateManager.getFloat(GL11.GL_PROJECTION_MATRIX, FB16);
             FB16.get(PR);
+            projRead = PR[0] != 0 && PR[5] != 0;
             GlStateManager.colorMask(false, false, false, false);
             masked = true;
             GL11.glEnable(GL11.GL_DEPTH_TEST);

@@ -1394,6 +1394,7 @@ public final class TestRun {
         tSet = null;
         MachineCull.backOff = false;
         MachineCull.queryOff = false;
+        MachineCull.shadowOff = false;
         TestBench.away(false);
         TestBench.aim(0, 0);
         if (TestField.room()) {
@@ -1630,14 +1631,16 @@ public final class TestRun {
         RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load emitters %s (%s): lens cells drawn per screen frame %.1f (%.0f thousand points of their own texture), "
                         + "plate faces %.1f, glow faces %.1f, emitters the camera cannot look into %.1f, cells made smaller to fit %d times, lens work on the processor %.3f ms per screen frame; %s | "
                         + "hidden machines, renderer calls of both passes per screen frame: drawn %.1f, skipped behind the blind back wall %.1f, skipped as covered by blocks %.1f; "
-                        + "visibility queries %.1f per screen frame, answers read %.1f, %.3f ms per screen frame; %s",
+                        + "visibility queries %.1f per screen frame, answers read %.1f, %.3f ms per screen frame; %s | "
+                        + "shadow pass of the pack, machines per screen frame: drawn %.1f, skipped as their shadow cannot reach the view %.1f",
                 what, mode, em[1] / (double) fr, em[2] / 1000.0 / fr, em[3] / (double) fr, em[4] / (double) fr, em[5] / (double) fr, em[7], em[6] / 1e6 / fr, EmitterLens.status(),
-                em[8] / (double) fr, em[9] / (double) fr, em[10] / (double) fr, em[11] / (double) fr, em[12] / (double) fr, em[13] / 1e6 / fr, MachineCull.status()));
+                em[8] / (double) fr, em[9] / (double) fr, em[10] / (double) fr, em[11] / (double) fr, em[12] / (double) fr, em[13] / 1e6 / fr, MachineCull.status(),
+                em[14] / (double) fr, em[15] / (double) fr));
         expect(n > 0, "load: no screen frames were measured in the window (" + what + ", " + mode + ")");
     }
 
     /** Счётчики линз излучателей и отсечения невидимых машин на начало окна. */
-    private static final long[] L_EM0 = new long[14];
+    private static final long[] L_EM0 = new long[16];
 
     private static void emitterMark(long[] to) {
         to[0] = EmitterLens.dbgFrames;
@@ -1654,6 +1657,8 @@ public final class TestRun {
         to[11] = MachineCull.dbgQueries;
         to[12] = MachineCull.dbgAnswers;
         to[13] = MachineCull.dbgNs;
+        to[14] = MachineCull.dbgShadowDrawn;
+        to[15] = MachineCull.dbgShadowSkip;
     }
 
     /**
@@ -2149,8 +2154,16 @@ public final class TestRun {
             TestBench.view(9, 0);
             TestBench.away(true);
         }, 1500, none));
-        s.add(new Step("load (" + mode + ") HIGH: camera turned away from the machines, 3 s", () -> true, TestRun::loadMark, 3000, () -> {
+        s.add(new Step("load (" + mode + ") HIGH: camera turned away from the machines, the shadow check off and on by turns, 4 s", () -> true, () -> {
+            loadMark();
+            turnsStart(8, v -> MachineCull.shadowOff = v == 0);
+        }, 4000, () -> {
+            turnsStop();
             loadLine("growth, HIGH, camera turned away from the machines", mode);
+            RenderDebug.always(machine(), turnsLine("mrtest load shadows out of view (" + mode + ")", "every machine is drawn into the shadow pass",
+                    "machines whose shadow cannot reach the view are skipped") + String.format(Locale.ROOT,
+                    "; the sun ray from the shadow pass matrix (%.3f, %.3f, %.3f)", MachineCull.dbgLx, MachineCull.dbgLy, MachineCull.dbgLz));
+            expect(tN[0] > 20 && tN[1] > 20, "load: too few frames in the comparison of the shadow check (" + mode + "): " + tN[0] + " and " + tN[1]);
             TestBench.away(false);
         }));
         s.add(new Step("load (" + mode + ") HIGH: a closed stone room with machines is built behind the field", () -> true, () -> TestField.bury(LOAD_COLS, LOAD_ROWS, LOAD_STEP), 300, none));
