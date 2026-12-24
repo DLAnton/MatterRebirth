@@ -291,7 +291,13 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         }
     }
 
+    /** Только /mrtest load: отрисовщик машин не рисует ничего — проверить, наша ли помеха на экране (артефакт неба, прогон 72). */
+    static boolean dbgHide;
+
     private void draw(TileReplicator te, double x, double y, double z, float partialTicks, int destroyStage, float alpha) {
+        if (dbgHide) {
+            return;
+        }
         IBlockState state = te.getWorld().getBlockState(te.getPos());
         if (state.getBlock() != MRContent.replicator || state.getValue(BlockReplicator.PART) != BlockReplicator.Part.LOWER) {
             return;
@@ -339,12 +345,13 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             return;
         }
         if (!potato && !shadowPass()) {
-            // камера за глухой задней стенкой или машина закрыта блоками (запрос видимости): нутро капсулы, экранчик и
+            // машина вне поля зрения, камера за глухой задней стенкой или машина закрыта блоками (запрос видимости): нутро капсулы, экранчик и
             // свечения не рисуются вовсе; в проходе теней шейдерпака «камера» — солнце, там всё как было
             int hidden = MachineCull.check(te, deploy, MinecraftForgeClient.getRenderPass() == 0);
             if (hidden != MachineCull.SHOWN) {
                 if (dbg) {
-                    RenderDebug.state(te, "hidden", hidden == MachineCull.BEHIND_BACK ? "the camera is behind the blind back wall: nothing is drawn inside"
+                    RenderDebug.state(te, "hidden", hidden == MachineCull.OUT_OF_VIEW ? "out of the camera's view: nothing is drawn"
+                            : hidden == MachineCull.BEHIND_BACK ? "the camera is behind the blind back wall: nothing is drawn inside"
                             : "covered by blocks (visibility query): nothing is drawn");
                 }
                 GlStateManager.popMatrix();
@@ -484,6 +491,16 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         if (!potato && !far && !shadowPass()) {
             // линзы излучателей: грани «освещаемого» на плите пола и потолка — с текстурой, под светом мира (EmitterLens)
             EmitterLens.base(te, state);
+        }
+
+        if (shadowPass()) {
+            // экранчик лежит на лицевой грани основания (модель блока, её тень рисует игра), ореол колец глубину не пишет:
+            // в карте теней от них ничего нет, а два вызова на машину с шейдерпаком стоили 0,2 мс на 35 машин (прогон 72)
+            if (tm) {
+                PART[P_SHADOW] += System.nanoTime() - p0;
+            }
+            GlStateManager.popMatrix();
+            return;
         }
 
         float lastX = OpenGlHelper.lastBrightnessX, lastY = OpenGlHelper.lastBrightnessY;

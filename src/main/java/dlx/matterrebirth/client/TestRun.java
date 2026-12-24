@@ -320,6 +320,7 @@ public final class TestRun {
         builtStart = CloneDissolve.dbgBuilt;
         MRConfig.DEBUG.debugLog = true;
         MRConfig.DEBUG.debugReplicatorSpeed = runSpeed = speed;
+        dlx.matterrebirth.mind.MRAdvancements.debugMute = true; // машины и клоны теста — не достижения игрока (как у /mrhud)
         shotNo = 0;
         shotRun = new java.text.SimpleDateFormat("yyyy-MM-dd_HH.mm.ss").format(new java.util.Date());
         steps = lensOnly ? planLens() : holoOnly ? planHolo() : qualityOnly ? planQuality() : dustOnly ? planDust() : destrOnly ? planDestr() : loadOnly ? planLoad() : dissolve ? planDissolve() : plan();
@@ -482,7 +483,7 @@ public final class TestRun {
             shotHid = mc.gameSettings.hideGUI;
         }
         shotWait = name;
-        if (!name.contains("_hand")) { // снимок с рукой: без интерфейса рука не рисуется
+        if (!name.contains("_hand") && !name.contains("_gui")) { // снимок с рукой: без интерфейса рука не рисуется; _gui — нужен сам интерфейс
             mc.gameSettings.hideGUI = true;
         }
     }
@@ -1400,6 +1401,7 @@ public final class TestRun {
         MachineCull.queryOff = false;
         MachineCull.shadowOff = false;
         MachineCull.shadowNone = false;
+        RenderReplicator.dbgHide = false;
         TestBench.away(false);
         TestBench.aim(0, 0);
         if (TestField.room()) {
@@ -1639,15 +1641,18 @@ public final class TestRun {
                         + "plate faces %.1f, glow faces %.1f, emitters the camera cannot look into %.1f, cells made smaller to fit %d times, lens work on the processor %.3f ms per screen frame; %s | "
                         + "hidden machines, renderer calls of both passes per screen frame: drawn %.1f, skipped behind the blind back wall %.1f, skipped as covered by blocks %.1f; "
                         + "visibility queries %.1f per screen frame, answers read %.1f, %.3f ms per screen frame; %s | "
-                        + "shadow pass of the pack, machines per screen frame: drawn %.1f, skipped as their shadow cannot reach the view %.1f",
+                        + "shadow pass of the pack, machines per screen frame: drawn %.1f, skipped as their shadow cannot reach the view %.1f | "
+                        + "machines the game handed over although they are out of view %.1f, drawn because the answer of the video card was too old %.1f",
                 what, mode, em[1] / (double) fr, em[2] / 1000.0 / fr, em[3] / (double) fr, em[4] / (double) fr, em[5] / (double) fr, em[7], em[6] / 1e6 / fr, EmitterLens.status(),
                 em[8] / (double) fr, em[9] / (double) fr, em[10] / (double) fr, em[11] / (double) fr, em[12] / (double) fr, em[13] / 1e6 / fr, MachineCull.status(),
-                em[14] / (double) fr, em[15] / (double) fr));
+                em[14] / (double) fr, em[15] / (double) fr, em[16] / (double) fr, em[17] / (double) fr));
+        lShownMain = em[8];
         expect(n > 0, "load: no screen frames were measured in the window (" + what + ", " + mode + ")");
     }
 
     /** Счётчики линз излучателей и отсечения невидимых машин на начало окна. */
-    private static final long[] L_EM0 = new long[16];
+    private static long lShownMain; // машин нарисовано основными проходами за последнее окно
+    private static final long[] L_EM0 = new long[18];
 
     private static void emitterMark(long[] to) {
         to[0] = EmitterLens.dbgFrames;
@@ -1666,6 +1671,8 @@ public final class TestRun {
         to[13] = MachineCull.dbgNs;
         to[14] = MachineCull.dbgShadowDrawn;
         to[15] = MachineCull.dbgShadowSkip;
+        to[16] = MachineCull.dbgOut;
+        to[17] = MachineCull.dbgLate;
     }
 
     /**
@@ -2171,6 +2178,8 @@ public final class TestRun {
                     "machines whose shadow cannot reach the view are skipped") + String.format(Locale.ROOT,
                     "; the sun ray from the shadow pass matrix (%.3f, %.3f, %.3f)", MachineCull.dbgLx, MachineCull.dbgLy, MachineCull.dbgLz));
             expect(tN[0] > 20 && tN[1] > 20, "load: too few frames in the comparison of the shadow check (" + mode + "): " + tN[0] + " and " + tN[1]);
+            // прогон 72: игра отдавала машины за спиной камеры, и мод рисовал их, пока ответ видеокарты был в пути
+            expect(lShownMain == 0, "load: machines behind the camera were drawn " + lShownMain + " times in the window with the camera turned away (" + mode + ")");
             TestBench.away(false);
         }));
         if ("shaders on".equals(mode)) { // без пака прохода теней нет
@@ -2190,10 +2199,18 @@ public final class TestRun {
                 expect(tN[0] > 20 && tN[1] > 20, "load: too few frames in the comparison of the interior in the shadow pass (" + mode + "): " + tN[0] + " and " + tN[1]);
             }));
         }
-        s.add(new Step("load (" + mode + ") HIGH: a closed stone room with machines is built behind the field", () -> true, () -> TestField.bury(LOAD_COLS, LOAD_ROWS, LOAD_STEP), 300, none));
-        s.add(new Step("load (" + mode + ") HIGH: the machines in the closed room deploy, 7.5 s (not measured)", TestField::ready, () ->
-                RenderDebug.always(machine(), "mrtest load: " + TestField.note()), 7500, none));
-        s.add(new Step("load (" + mode + ") HIGH: all machines grow, the fields form, 2.5 s (not measured)", () -> true, TestRun::loadGrow, 2500, none));
+        s.add(new Step("load (" + mode + ") HIGH: a closed stone room with machines is built behind the field", () -> true, () -> {
+            TestField.bury(LOAD_COLS, LOAD_ROWS, LOAD_STEP);
+            roomToasts();
+        }, 300, none));
+        // Прогон 72: на этих шагах Антон увидел сильную просадку и серую растянутую текстуру на половине неба, а снимков и
+        // замера здесь не было. Теперь есть и то, и другое; после каждого шага мод на полсекунды не рисует ничего: осталась
+        // текстура на снимке room_nomod — она не от отрисовщика машин
+        s.add(roomStep("deployment of the machines in the closed room", "the machines in the closed room deploy, 7.5 s", mode, tag, "deploy", TestField::ready, () ->
+                RenderDebug.always(machine(), "mrtest load: " + TestField.note()), 7500, 0.03F, 0.2F, 0.4F, 0.6F, 0.8F));
+        s.add(roomBlank(mode, tag, 1));
+        s.add(roomStep("growth starts, machines in the closed room", "all machines grow, the fields form, 2.5 s", mode, tag, "form", () -> true, TestRun::loadGrow, 2500, 0.1F, 0.5F));
+        s.add(roomBlank(mode, tag, 2));
         s.add(new Step("load (" + mode + ") HIGH: machines in a closed room, the visibility query off and on by turns, 6 s", () -> true, () -> {
             loadMark();
             turnsStart(16, v -> MachineCull.queryOff = v == 0);
@@ -2204,12 +2221,46 @@ public final class TestRun {
                     "no visibility queries, every machine the game hands over is drawn", "machines covered by blocks are skipped"));
             expect(TestField.buried() > 0, "load: no machines stand in the closed room behind the field (" + mode + ") - " + TestField.note());
             expect(tN[0] > 20 && tN[1] > 20, "load: too few frames in the comparison of the visibility query (" + mode + "): " + tN[0] + " and " + tN[1]);
-        }));
+        }).shots("room_grow_gui" + tag, 0.5F));
+        s.add(roomBlank(mode, tag, 3));
         s.add(new Step("load (" + mode + ") HIGH: the closed room is removed", () -> true, TestField::unbury, 300, none));
         s.add(new Step("load (" + mode + ") HIGH: the ground is back, 1 s", TestField::ready, () -> {
             RenderDebug.always(machine(), "mrtest load: " + TestField.note());
             expect(!TestField.room(), "load: the closed room was not removed - " + TestField.note());
         }, 1000, none));
+    }
+
+    /**
+     * Прогон 72: перед шагами с серой текстурой на небе игрок получил в новом мире «Двойника» и «Запасной план». Те же два
+     * уведомления — намеренно, только показом (достижения игроку не выдаются): снимки идут с интерфейсом.
+     */
+    private static void roomToasts() {
+        Minecraft mc = Minecraft.getMinecraft();
+        net.minecraft.server.MinecraftServer server = mc.getIntegratedServer();
+        int shown = 0;
+        for (String key : new String[]{dlx.matterrebirth.mind.MRAdvancements.TWIN, dlx.matterrebirth.mind.MRAdvancements.BACKUP}) {
+            net.minecraft.advancements.Advancement a = server == null ? null
+                    : server.getAdvancementManager().getAdvancement(dlx.matterrebirth.mind.MRAdvancements.id(key));
+            if (a != null && a.getDisplay() != null) {
+                mc.getToastGui().add(new net.minecraft.client.gui.toasts.AdvancementToast(a));
+                shown++;
+            }
+        }
+        RenderDebug.always(machine(), "mrtest load: advancement notices shown on purpose (nothing is granted): " + shown + " of 2");
+    }
+
+    /** Шаг с машинами в закрытой комнате: замер и серия снимков (снимок сам стоит долгого кадра — смотреть на медиану). */
+    private static Step roomStep(String window, String what, String mode, String tag, String shot, BooleanSupplier when, Runnable start, long ms, float... at) {
+        return new Step("load (" + mode + ") HIGH: " + what, when, () -> {
+            start.run();
+            loadMark();
+        }, ms, () -> loadLine(window, mode)).shots("room_" + shot + "_gui" + tag, at);
+    }
+
+    /** Полсекунды без отрисовщика машин (снимок a), в конце он снова включён (снимок без буквы). */
+    private static Step roomBlank(String mode, String tag, int n) {
+        return new Step("load (" + mode + ") HIGH: the mod draws nothing for 0.5 s (are artifacts on the screen ours?)", () -> true, () -> RenderReplicator.dbgHide = true,
+                500, () -> RenderReplicator.dbgHide = false).shots("room_nomod" + n + "_gui" + tag, 0.5F);
     }
 
     /**
@@ -3064,6 +3115,7 @@ public final class TestRun {
         MRConfig.PERFORMANCE.deployAnimation = wasDeploy;
         MRConfig.PERFORMANCE.effectsQuality = wasQuality;
         qSampling = false;
+        dlx.matterrebirth.mind.MRAdvancements.debugMute = false;
         loadEnd();
         if (Minecraft.getMinecraft().currentScreen instanceof net.minecraftforge.fml.client.config.GuiConfig) {
             Minecraft.getMinecraft().displayGuiScreen(null); // прогон оборвался на шаге окна настроек

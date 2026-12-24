@@ -39,7 +39,7 @@ final class FieldGpu {
     /** Для сравнения в /mrtest load: false — поле считает процессор. */
     static volatile boolean enabled = true;
 
-    private static final int MAX_JOBS = 64, HITS = FieldShell.HIT_MAX;
+    private static final int MAX_JOBS = 128, HITS = FieldShell.HIT_MAX;
 
     private static final class Gpu {
         int vao, vbo, verts;

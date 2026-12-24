@@ -25,7 +25,9 @@ import java.util.Map;
 
 /**
  * Не рисовать то, чего камера видеть не может (Антон 18.12: «что не в кадре — не отрисовывается вовсе»). Машину вне поля
- * зрения игра и так не рисует (проверка коробки блочной сущности). Здесь — два случая, когда машина в поле зрения:
+ * зрения игра чаще всего не передаёт сама, но не всегда: в прогоне 72 она каждый кадр отдавала 21 машину за спиной камеры
+ * (они стояли в соседнем с камерой участке мира). Поэтому сначала — своя проверка коробки машины по матрицам кадра
+ * (outOfView): точная, на процессоре, без задержки. Дальше — два случая, когда машина в поле зрения:
  *
  * 1. Камера за глухой задней стенкой. Стенка (z 14,5..16 модели) закрывает нутро капсулы целиком, если все лучи из
  *    камеры в нутро проходят через неё: углы нутра (x 0,5..15,5, y 2..30, z 0,5) из камеры проецируются на плоскость
@@ -34,8 +36,9 @@ import java.util.Map;
  *
  * 2. Машина закрыта блоками (подземная база, стена). В точке линзы кадра (FieldOrder), когда непрозрачная часть кадра
  *    уже нарисована, видеокарта проверяет коробку машины, раздутую на 3 px: рисуется без записи цвета и глубины внутри
- *    запроса GL_SAMPLES_PASSED. Ответ читается в начале следующего кадра; «ни одной точки» — нутро машины не рисуется, пока
- *    ответ свеж (не старше трёх кадров). Нет свежего ответа — рисовать. Камера внутри коробки — видна без запроса.
+ *    запроса GL_SAMPLES_PASSED. Ответ читается, когда готов; «ни одной точки» — нутро машины не рисуется до следующего
+ *    ответа, пока машина остаётся в кадре без перерыва (и ответ не старше LATE кадров). Машина вышла из кадра и вернулась —
+ *    прежний ответ не в счёт, до нового она рисуется. Камера внутри коробки — видна без запроса.
  *    Запас в 3 px показывает коробку чуть раньше самой машины, когда та выходит из-за угла.
  *
  * Сбой запросов — они выключены до перезапуска игры, машины рисуются как раньше.
@@ -46,7 +49,7 @@ final class MachineCull {
     private MachineCull() {
     }
 
-    static final int SHOWN = 0, BEHIND_BACK = 1, COVERED = 2;
+    static final int SHOWN = 0, BEHIND_BACK = 1, COVERED = 2, OUT_OF_VIEW = 3;
     /** Для /mrtest load: выключить одно из отсечений (сравнение кадрами по очереди). */
     static boolean backOff, queryOff, shadowOff;
     /**
@@ -55,13 +58,23 @@ final class MachineCull {
      */
     static boolean shadowNone;
     private static final float GROW = 3F, NEAR = 2F;
-    private static final int FRESH = 3;
+    /**
+     * Сколько верить последнему ответу, пока следующий в пути: FRESH кадров — всегда, до LATE кадров — если запросу не
+     * больше LATE_NS. Было только 3 кадра: при 150 кадрах в секунду видеокарта отстаёт сильнее, ответ «закрыта» успевал
+     * устареть, и невидимые машины то и дело рисовались целиком (прогон 72). Предел по времени — чтобы при малой частоте
+     * кадров открывшаяся машина не появлялась с заметным опозданием.
+     */
+    private static final int FRESH = 3, LATE = 12;
+    private static final long LATE_NS = 60_000_000L;
+    /** Запас коробки машины в проверке поля зрения, px модели (полблока: полки ламелей при развёртывании, ореолы). */
+    private static final float VIEW_PAD = 8F;
 
     private static final class Rec {
         TileReplicator te;
         int query;
         boolean waiting, visible = true, inside;
-        long asked = -1, answered = -1, listed = -1, seen;
+        long askedNs, answeredNs;
+        long asked = -1, answered = -1, listed = -1, since, seen; // since — с какого кадра машина в списке без перерыва
         final float[] mv = new float[16];
     }
 
@@ -73,10 +86,12 @@ final class MachineCull {
     private static boolean staged, failed, capsRead, capsOk;
     private static int program, uMvp, vao, vbo;
     private static final FloatBuffer MV = BufferUtils.createFloatBuffer(16), FB16 = BufferUtils.createFloatBuffer(16);
-    private static final float[] PR = new float[16], MVP = new float[16];
+    private static final float[] PR = new float[16], MVP = new float[16], MV_A = new float[16], VIEW = new float[16];
 
     /** Для журнала теста: заходов отрисовщика — нарисовано / за задней стенкой / закрыто блоками; запросов, время. */
     static long dbgShown, dbgBack, dbgCovered, dbgQueries, dbgAnswers, dbgNs;
+    /** Для журнала теста: заходов с машиной вне поля зрения; заходов, где «закрыта» не принято, потому что ответ устарел. */
+    static long dbgOut, dbgLate;
     /** Для журнала теста: заходов прохода теней — нарисовано / пропущено (тень не может попасть в кадр). */
     static long dbgShadowDrawn, dbgShadowSkip;
     /** Для журнала теста: направление луча солнца из матрицы прохода теней (последнее прочитанное). */
@@ -117,6 +132,10 @@ final class MachineCull {
         GlStateManager.getFloat(GL11.GL_MODELVIEW_MATRIX, MV);
         float tx = MV.get(12), ty = MV.get(13), tz = MV.get(14);
         float cx = -col(0, tx, ty, tz), cy = -col(4, tx, ty, tz), cz = -col(8, tx, ty, tz);
+        if (deploy < 0 && outOfView()) { // развёртывание рисуется всегда, см. ниже
+            dbgOut++;
+            return OUT_OF_VIEW;
+        }
         if (!backOff && deploy < 0 && behind(cx, cy, cz)) {
             dbgBack++;
             return BEHIND_BACK; // запрос такой машине не нужен: вернётся в кадр — свежего ответа нет, нарисуется
@@ -137,6 +156,9 @@ final class MachineCull {
                     RECS.put(te, r);
                 }
                 if (r.listed != f) {
+                    if (r.listed != f - 1) {
+                        r.since = f;
+                    }
                     r.listed = f;
                     FRAME.add(r);
                 }
@@ -146,13 +168,42 @@ final class MachineCull {
                 r.inside = cx > -GROW - NEAR && cx < 16 + GROW + NEAR && cy > -GROW - NEAR && cy < 32 + GROW + NEAR && cz > -GROW - NEAR && cz < 16 + GROW + NEAR;
             }
             // при развёртывании машина рисуется всегда: её отрисовщик считает кадры смены модели (TileReplicator.deployFrame)
-            if (deploy < 0 && r != null && !r.visible && !r.inside && r.answered >= f - FRESH) {
-                dbgCovered++;
-                return COVERED;
+            if (deploy < 0 && r != null && !r.visible && !r.inside && r.answered >= r.since) {
+                if (r.answered >= f - FRESH || r.answered >= f - LATE && System.nanoTime() - r.answeredNs < LATE_NS) {
+                    dbgCovered++;
+                    return COVERED;
+                }
+                dbgLate++;
             }
         }
         dbgShown++;
         return SHOWN;
+    }
+
+    /**
+     * Вся коробка машины (px модели, с запасом VIEW_PAD) по одну внешнюю сторону одной из плоскостей кадра. Матрица вида —
+     * только что прочитанная MV (стоит на модели машины), проекция — текущая: угол обзора, приближение и покачивание
+     * камеры учтены точно, задержки на кадр нет.
+     */
+    private static boolean outOfView() {
+        FB16.clear();
+        GlStateManager.getFloat(GL11.GL_PROJECTION_MATRIX, FB16);
+        FB16.get(MVP);
+        MV.rewind();
+        MV.get(MV_A);
+        mul(MVP, MV_A, VIEW);
+        boolean right = true, left = true, up = true, down = true, near = true;
+        for (int i = 0; i < 8 && (right || left || up || down || near); i++) {
+            float x = (i & 1) != 0 ? 16 + VIEW_PAD : -VIEW_PAD, y = (i & 2) != 0 ? 32 + VIEW_PAD : -VIEW_PAD, z = (i & 4) != 0 ? 16 + VIEW_PAD : -VIEW_PAD;
+            float px = VIEW[0] * x + VIEW[4] * y + VIEW[8] * z + VIEW[12], py = VIEW[1] * x + VIEW[5] * y + VIEW[9] * z + VIEW[13],
+                    pz = VIEW[2] * x + VIEW[6] * y + VIEW[10] * z + VIEW[14], pw = VIEW[3] * x + VIEW[7] * y + VIEW[11] * z + VIEW[15];
+            right &= px > pw;
+            left &= px < -pw;
+            up &= py > pw;
+            down &= py < -pw;
+            near &= pz < -pw;
+        }
+        return right || left || up || down || near;
     }
 
     /** Готовые ответы на запросы машин списка кадра (не готов — подождёт точки линзы или следующего кадра). */
@@ -170,6 +221,7 @@ final class MachineCull {
         if (r.waiting && GL15.glGetQueryObjecti(r.query, GL15.GL_QUERY_RESULT_AVAILABLE) != 0) {
             r.visible = GL15.glGetQueryObjecti(r.query, GL15.GL_QUERY_RESULT) != 0;
             r.answered = r.asked;
+            r.answeredNs = r.askedNs;
             r.waiting = false;
             dbgAnswers++;
         }
@@ -315,16 +367,16 @@ final class MachineCull {
         sU[0] = -rz * fy;                                       // верх кадра = правое × взгляд
         sU[1] = rz * fx - rx * fz;
         sU[2] = rx * fy;
-        float tx, ty;
+        // раствор — не уже угла обзора из настроек: проекция прочитана в последнем кадре с машиной в поле зрения, и после
+        // приближения (подзорная труба) она осталась бы узкой, а тени у края кадра пропадали бы до следующей машины в кадре
+        float ty = (float) Math.tan(Math.toRadians(mc.gameSettings.fovSetting * 1.15F) / 2);
+        float tx = ty * mc.displayWidth / Math.max(1, mc.displayHeight);
         if (projRead) {
-            tx = 1F / PR[0];
-            ty = 1F / PR[5];
-        } else {
-            ty = (float) Math.tan(Math.toRadians(mc.gameSettings.fovSetting * 1.15F) / 2);
-            tx = ty * mc.displayWidth / Math.max(1, mc.displayHeight);
+            tx = Math.max(tx, Math.abs(1F / PR[0]));
+            ty = Math.max(ty, Math.abs(1F / PR[5]));
         }
-        sTx = Math.abs(tx) * FOV_K;
-        sTy = Math.abs(ty) * FOV_K;
+        sTx = tx * FOV_K;
+        sTy = ty * FOV_K;
         sOk = true;
         return true;
     }
@@ -383,6 +435,7 @@ final class MachineCull {
                 GL15.glEndQuery(GL15.GL_SAMPLES_PASSED);
                 RenderDebug.drew();
                 r.asked = f;
+                r.askedNs = t0;
                 r.waiting = true;
                 dbgQueries++;
             }

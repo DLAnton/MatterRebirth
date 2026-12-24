@@ -44,7 +44,6 @@ public final class FieldOrder {
     /** Точки кадра: после сущностей прохода 0; начало блочных сущностей прохода 1. */
     public static final int ENTITIES_END = 0, TESR1_START = 1;
     private static final String[] NAMES = {"after the entities of pass 0", "at the start of the block entities of pass 1"};
-    private static final int MAX = 64; // было 8: машины сверх предела рисовали свечения в проходе 1, а линзу в конце кадра (5н-Т)
 
     private static final class Job {
         TileReplicator te;
@@ -53,7 +52,11 @@ public final class FieldOrder {
         boolean far, done;
     }
 
-    private static final Job[] JOBS = new Job[MAX];
+    /**
+     * Машины кадра; массив растёт, предела нет. Был предел (8, потом 64): машины сверх него рисовали свечения в проходе 1, а
+     * линзу в конце кадра — путь, который с шейдерпаком нигде больше не работает (70 машин в /mrtest load, прогон 72).
+     */
+    private static Job[] JOBS = new Job[64];
     private static int n;
     private static long frame;
     private static boolean staged, failed;
@@ -76,6 +79,7 @@ public final class FieldOrder {
     public static void onRenderTick(TickEvent.RenderTickEvent event) {
         if (event.phase == TickEvent.Phase.START) {
             frame++;
+            CloneRenderer.slimClear();
             clear();
         }
     }
@@ -169,13 +173,16 @@ public final class FieldOrder {
         if (staged) {
             clear(); // мир в этом кадре рисуют ещё раз (чужая камера) — записи первого раза уже отработаны
         }
-        if (failed || n >= MAX) {
+        if (failed) {
             return;
         }
         for (int i = 0; i < n; i++) {
             if (JOBS[i].te == te) {
                 return; // тот же кадр, та же машина ещё раз (трещины при ломании блока)
             }
+        }
+        if (n == JOBS.length) {
+            JOBS = java.util.Arrays.copyOf(JOBS, n * 2);
         }
         Job j = JOBS[n];
         if (j == null) {

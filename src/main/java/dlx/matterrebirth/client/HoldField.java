@@ -1078,7 +1078,7 @@ final class HoldField {
         int src, off;
     }
 
-    private static final int OWN_MAX = 64, OWN_IDLE = 200;
+    private static final int OWN_MAX = 128, OWN_IDLE = 200;
     private static final Own[] OWN = new Own[OWN_MAX];
     private static ByteBuffer UP;
     private static IntBuffer UPI;

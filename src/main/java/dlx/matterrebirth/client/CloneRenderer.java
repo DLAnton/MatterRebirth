@@ -1284,7 +1284,7 @@ final class CloneRenderer {
             return null;
         }
         float feet = feetPx(te, partialTicks);
-        int p = crossPart(g, slim(te), (CENTER_X - ox) / SCALE, (oy - feet) / SCALE, (CENTER_Z - oz) / SCALE,
+        int p = crossPart(g, g == 4 && slim(te), (CENTER_X - ox) / SCALE, (oy - feet) / SCALE, (CENTER_Z - oz) / SCALE,
                 (CENTER_X - e[0]) / SCALE, (e[1] - feet) / SCALE, (CENTER_Z - e[2]) / SCALE);
         return p < 0 ? null : Part.values()[p].name();
     }
@@ -1422,6 +1422,26 @@ final class CloneRenderer {
 
     /** Тонкие руки у мышц — по скину, как в body. */
     static boolean slim(TileReplicator te) {
+        if (slimOf != te) {
+            slimNow = readSlim(te);
+            slimOf = te;
+        }
+        return slimNow;
+    }
+
+    /**
+     * Ответ slim — один на машину и кадр: чтение владельца из данных образца и поиск его скина шли на каждый из восьми лучей
+     * дважды и стоили больше самой проверки лучей (прогон 72: 0,29 мс из 0,47 мс обновления проекторов 35 машин).
+     */
+    private static TileReplicator slimOf;
+    private static boolean slimNow;
+
+    /** Новый кадр (FieldOrder): скин мог загрузиться, образец — смениться. */
+    static void slimClear() {
+        slimOf = null;
+    }
+
+    private static boolean readSlim(TileReplicator te) {
         ItemStack pattern = te.getPattern();
         UUID id = pattern.isEmpty() ? null : ItemBloodSample.getOwnerId(pattern);
         CloneSkins.Skin skin = id != null ? CloneSkins.get(id, ItemBloodSample.getOwnerName(pattern), ItemBloodSample.getSkin(pattern))
@@ -1827,6 +1847,10 @@ final class CloneRenderer {
 
     /** Свечение кромки: кусочки набора set с ключами у фронта, прозрачность гаснет к хвосту на ширине band. */
     private static void glowBand(RevealMesh m, int set, int top, float f, float band, int rgb) {
+        if (CloneDissolve.shadow && !CloneDissolve.gui) {
+            lateOffsetEnds(); // проход теней: кромка глубину не пишет, тени от неё нет
+            return;
+        }
         Late o = lateSlot(L_GLOW, m);
         if (o != null) { // поздняя часть (flushLate): кромки всех печатей машины — в одном включении смешивания
             o.a = set;
