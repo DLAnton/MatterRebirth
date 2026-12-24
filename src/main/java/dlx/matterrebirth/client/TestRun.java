@@ -1427,7 +1427,7 @@ public final class TestRun {
         MachineCull.queryOff = false;
         MachineCull.shadowOff = false;
         MachineCull.shadowNone = false;
-        MachineCull.shadowFar = 0;
+        MachineCull.shadowFar = MachineCull.SHADOW_FAR;
         ReplicatorBakedModel.dbgHide = 0; // комнату loadEnd убирает ниже — её участки соберутся заново
         lodSwitch(true);
         TestBench.away(false);
@@ -2228,22 +2228,28 @@ public final class TestRun {
                         "the interior is drawn into the shadow pass as the player sees it"));
                 expect(tN[0] > 20 && tN[1] > 20, "load: too few frames in the comparison of the interior in the shadow pass (" + mode + "): " + tN[0] + " and " + tN[1]);
             }));
-            // 25.12: тень нутра видна только внутри камеры машины. Сколько даёт предел по дальности и видна ли разница —
-            // замер кадрами по очереди и два снимка с одного места; у игрока предела нет, пока Антон не выбрал
+            // 25.12: предел теней нутра по дальности (MachineCull.SHADOW_FAR) — замер кадрами по очереди и парные снимки с
+            // одного места: в полдень солнце за машинами, во второй половине дня светит в боковые стёкла
             s.add(new Step("load (" + mode + ") HIGH: the interior in the shadow pass only within 12 blocks and everywhere by turns, 4 s", () -> true, () -> {
                 loadMark();
-                turnsStart(8, v -> MachineCull.shadowFar = v == 0 ? 12 : 0);
+                turnsStart(8, v -> MachineCull.shadowFar = v == 0 ? 0 : MachineCull.SHADOW_FAR);
             }, 4000, () -> {
                 turnsStop();
-                MachineCull.shadowFar = 0;
                 loadLine("growth, HIGH, the interior in the shadow pass by distance", mode);
                 RenderDebug.always(machine(), turnsLine("mrtest load shadows by distance (" + mode + ")",
-                        "the interior is drawn into the shadow pass only within 12 blocks (test only)", "the interior is drawn into the shadow pass at any distance"));
+                        "the interior is drawn into the shadow pass at any distance (test only)", "the interior is drawn into the shadow pass only within 12 blocks"));
                 expect(tN[0] > 20 && tN[1] > 20, "load: too few frames in the comparison of the shadows by distance (" + mode + "): " + tN[0] + " and " + tN[1]);
             }));
-            s.add(new Step("load (" + mode + ") HIGH: shot with the interior shadows only within 12 blocks", () -> true, () -> MachineCull.shadowFar = 12, 800,
-                    () -> MachineCull.shadowFar = 0).mid(() -> shot("shadow_12" + tag)));
-            s.add(new Step("load (" + mode + ") HIGH: shot with the interior shadows everywhere", () -> true, none, 800, none).mid(() -> shot("shadow_all" + tag)));
+            for (boolean side : new boolean[] {false, true}) {
+                String sun = side ? "the sun shines into the side glass" : "noon", sfx = (side ? "_side" : "") + tag;
+                if (side) {
+                    s.add(new Step("load (" + mode + ") HIGH: afternoon, " + sun + ", 2.5 s (not measured)", () -> true, () -> TestBench.timeOfDay(9000), 2500, none));
+                }
+                s.add(new Step("load (" + mode + ") HIGH: shot with the interior shadows only within 12 blocks, " + sun, () -> true, none, 800, none).mid(() -> shot("shadow_12" + sfx)));
+                s.add(new Step("load (" + mode + ") HIGH: shot with the interior shadows everywhere, " + sun, () -> true, () -> MachineCull.shadowFar = 0, 800,
+                        () -> MachineCull.shadowFar = MachineCull.SHADOW_FAR).mid(() -> shot("shadow_all" + sfx)));
+            }
+            s.add(new Step("load (" + mode + ") HIGH: noon again, 2.5 s (not measured)", () -> true, () -> TestBench.timeOfDay(TestBench.noon()), 2500, none));
         }
         // Прогон 72: на этих шагах Антон увидел сильную просадку и серую растянутую текстуру на половине неба, а снимков и
         // замера здесь не было. Теперь есть и то, и другое; причину ищет отдельная команда /mrtest sky (planSky)

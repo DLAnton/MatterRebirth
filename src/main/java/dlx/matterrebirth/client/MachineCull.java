@@ -58,10 +58,12 @@ final class MachineCull {
      */
     static boolean shadowNone;
     /**
-     * Только для /mrtest load: дальше стольких блоков от камеры нутро машины в проход теней не рисуется (0 — предела нет,
-     * так всегда у игрока). Замер и пара снимков: видна ли разница и что она даёт.
+     * Дальше стольких блоков от глаз игрока нутро машины в проход теней не рисуется (Антон 25.12: «Убрать»). Прогон 76, 35
+     * машин с паком: кадр 10,07 → 9,28 мс, на парных снимках разницы нет. Тень корпуса — модель блока, она остаётся.
      */
-    static float shadowFar;
+    static final float SHADOW_FAR = 12F;
+    /** Действующий предел; 0 — предела нет (/mrtest load: сравнение кадрами по очереди и парные снимки). */
+    static float shadowFar = SHADOW_FAR;
     private static final float GROW = 3F, NEAR = 2F;
     /**
      * Сколько верить последнему ответу, пока следующий в пути: FRESH кадров — всегда, до LATE кадров — если запросу не
@@ -267,17 +269,21 @@ final class MachineCull {
             dbgShadowSkip++;
             return true;
         }
-        if (!MRConfig.PERFORMANCE.skipHidden || shadowOff || !shadowView(pt)) {
-            dbgShadowDrawn++;
-            return false;
-        }
-        if (shadowFar > 0) {
+        // предел дальности — до проверки поля зрения: он действует и при виде от третьего лица, и с выключенным skipHidden
+        Entity eye = Minecraft.getMinecraft().getRenderViewEntity();
+        if (shadowFar > 0 && !shadowOff && eye != null) {
             BlockPos c = te.getPos();
-            double cx = c.getX() + 0.5 - sEx, cy = c.getY() + 1 - sEy, cz = c.getZ() + 0.5 - sEz;
+            double cx = c.getX() + 0.5 - (eye.lastTickPosX + (eye.posX - eye.lastTickPosX) * pt);
+            double cy = c.getY() + 1 - (eye.lastTickPosY + (eye.posY - eye.lastTickPosY) * pt + eye.getEyeHeight());
+            double cz = c.getZ() + 0.5 - (eye.lastTickPosZ + (eye.posZ - eye.lastTickPosZ) * pt);
             if (cx * cx + cy * cy + cz * cz > shadowFar * shadowFar) {
                 dbgShadowSkip++;
                 return true;
             }
+        }
+        if (!MRConfig.PERFORMANCE.skipHidden || shadowOff || !shadowView(pt)) {
+            dbgShadowDrawn++;
+            return false;
         }
         // 16 точек: углы коробки машины (два блока, с запасом) и они же, сдвинутые вдоль луча солнца
         BlockPos p = te.getPos();

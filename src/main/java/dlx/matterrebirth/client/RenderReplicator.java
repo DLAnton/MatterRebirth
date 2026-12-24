@@ -306,9 +306,9 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
             return;
         }
         if (shadowPass() && MachineCull.shadowAway(te, partialTicks)) {
-            // тень нутра этой машины не может попасть в кадр (машина за спиной или сбоку, тень падает туда же)
+            // машина дальше MachineCull.SHADOW_FAR или тень её нутра не может попасть в кадр (машина за спиной или сбоку)
             if (RenderDebug.on()) {
-                RenderDebug.time("shadow pass skipped: the shadow cannot reach the view", 0);
+                RenderDebug.time("shadow pass skipped: the machine is far or its shadow cannot reach the view", 0);
             }
             return;
         }

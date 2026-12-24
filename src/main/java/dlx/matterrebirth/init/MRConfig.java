@@ -177,7 +177,7 @@ public class MRConfig {
         // без неё клон, проекторы и лучи в проход теней шейдера не рисуются (RenderReplicator); машина и колба отбрасывают тень всегда
         @Config.Name("cloneShadows")
         @Config.LangKey("matterrebirth.config.performance.cloneShadows")
-        @Config.Comment("With a shader pack, the clone and the laser projectors also cast shadows (drawn into the shadow pass, about twice the render time of the machine).")
+        @Config.Comment("With a shader pack, the clone and the laser projectors also cast shadows (drawn into the shadow pass, about twice the render time of the machine). Only for machines within 12 blocks.")
         public boolean cloneShadows = false;
 
         // 5з: лазерные проекторы в камере (Антон 21.11); выключены — проекторы стоят в гнёздах, лучей нет
