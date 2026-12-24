@@ -469,6 +469,13 @@ public final class TestRun {
     /** Снимок ждёт кадра без интерфейса: имя; каким был hideGUI до него. */
     private static String shotWait;
     private static boolean shotHid;
+    /**
+     * Сколько ближайших промежутков между кадрами не входят в замер /mrtest load: файл снимка пишется в главном потоке
+     * (прогон 75: «кадры» 329–467 мс закрытой комнаты — это сам тест). Два: порядок onFrame и onFrameLoad не задан.
+     */
+    private static int shotSkip;
+    /** Кадров снимков, не вошедших в окно замера. */
+    private static int lShotSkipped;
 
     /**
      * Снимок всего экрана в screenshots/mrtest (Антон 05.12 и 12.12: визуал Claude смотрит по снимкам прогона; у
@@ -529,6 +536,7 @@ public final class TestRun {
         } catch (Exception e) {
             RenderDebug.always(machine(), "mrtest shot " + name + " failed: " + e);
         }
+        shotSkip = 2;
     }
 
     /** 5н-4: итоги частиц роста машины (вылетело, встало на место, напечатано до прилёта, внутри напечатанного, без пути). */
@@ -1329,11 +1337,16 @@ public final class TestRun {
         }
         long t = System.nanoTime(), m = RenderReplicator.dbgNs + FieldOrder.dbgNs;
         lEndWall = t;
+        boolean ownShot = shotSkip > 0; // в этом промежутке тест писал свой снимок
+        if (ownShot) {
+            shotSkip--;
+            lShotSkipped++;
+        }
         if (lOrderAb) {
-            ordFrame(t, m);
+            ordFrame(t, m, ownShot);
         }
         if (tSet != null) {
-            turnsFrame(t, m);
+            turnsFrame(t, m, ownShot);
         }
         if (HoldField.dbgAb) { // время расчёта полей этого кадра — тому способу, которым кадр считался
             long sh = HoldField.dbgShadeNs;
@@ -1347,11 +1360,12 @@ public final class TestRun {
         String stall = lStall;
         if (stall != null) {
             lStall = null;
-            RenderDebug.must(machine(), "mrtest load stall: the main thread stood inside one frame for over 80 ms, where it was (thread samples, newest call first): " + stall);
+            RenderDebug.must(machine(), "mrtest load stall: the main thread stood inside one frame for over 80 ms" + (ownShot ? " (the test was writing its own screenshot, not in the numbers)" : "")
+                    + ", where it was (thread samples, newest call first): " + stall);
         }
         loadParts(lCur);
         long gc = gcMs(), jit = jitMs();
-        if (lLastT != 0 && lN < L_MOD.length) {
+        if (lLastT != 0 && !ownShot && lN < L_MOD.length) {
             L_MOD[lN] = (int) Math.max(0, Math.min(m - lLastMod, Integer.MAX_VALUE));
             L_FRAME[lN] = (int) Math.max(0, Math.min(t - lLastT, Integer.MAX_VALUE));
             if (t - lLastT > lLongNs) {
@@ -1509,6 +1523,8 @@ public final class TestRun {
         lSolidBuilt0 = LaserProjectors.dbgSolidBuilt;
         lSolidKept0 = LaserProjectors.dbgSolidKept;
         lEndWall = 0;
+        lShotSkipped = 0;
+        shotSkip = 0;
         lStall = null;
         watchStart();
         lSeedPar0 = CloneDissolve.dbgSeedPar;
@@ -1616,9 +1632,9 @@ public final class TestRun {
         if (lLongNs >= 0) {
             RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load longest frame %s (%s): frame %d of %d, %.2f ms: client ticks %.2f ms (%d ticks), "
                             + "rendering from the start of the render tick to its end %.2f ms (of it mod drawing %.2f ms), the rest of the frame (buffer swap, tasks between frames) %.2f ms; "
-                            + "garbage collector %d ms, code compilation %d ms in this frame",
+                            + "garbage collector %d ms, code compilation %d ms in this frame; frames of the test's own screenshots left out of the numbers: %d",
                     what, mode, lLongAt + 1, n, lLongNs / 1e6, lLongTick / 1e6, lLongTicks, lLongRender / 1e6, lLongMod / 1e6,
-                    Math.max(0, lLongNs - lLongTick - lLongRender) / 1e6, lLongGc, lLongJit));
+                    Math.max(0, lLongNs - lLongTick - lLongRender) / 1e6, lLongGc, lLongJit, lShotSkipped));
         }
         int own = HoldField.dbgOwnFrames - lOwnFrames0, ownRe = HoldField.dbgOwnReuse - lOwnReuse0;
         RenderDebug.always(machine(), String.format(Locale.ROOT, "mrtest load field buffers %s (%s): fields computed by the processor into their own buffer %.1f per screen frame, "
@@ -1719,8 +1735,8 @@ public final class TestRun {
         }
     }
 
-    private static void turnsFrame(long t, long mod) {
-        if (tHas && tFrame % tEvery > 1) {
+    private static void turnsFrame(long t, long mod, boolean skip) {
+        if (tHas && !skip && tFrame % tEvery > 1) {
             tNs[tVar * 2] += t - tLastT;
             tNs[tVar * 2 + 1] += mod - tLastMod;
             tN[tVar]++;
@@ -1758,10 +1774,10 @@ public final class TestRun {
     }
 
     /** Конец кадра экрана в окне сравнения: его время — тому порядку, которым он нарисован; каждые 8 кадров порядок меняется. */
-    private static void ordFrame(long t, long mod) {
+    private static void ordFrame(long t, long mod, boolean skip) {
         long clone = RenderReplicator.PART[RenderReplicator.P_CLONE], shClone = RenderReplicator.PART[RenderReplicator.P_SH_CLONE];
         int order = CloneRenderer.lateOff ? 0 : 1;
-        if (lOrdLast != null && lOrdFrame % 8 != 0) { // первый кадр после смены порядка не в счёт
+        if (lOrdLast != null && !skip && lOrdFrame % 8 != 0) { // первый кадр после смены порядка не в счёт
             lOrdNs[order * 4] += t - lOrdLast[0];
             lOrdNs[order * 4 + 1] += mod - lOrdLast[1];
             lOrdNs[order * 4 + 2] += clone - lOrdLast[2];
