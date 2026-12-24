@@ -57,6 +57,16 @@ final class TestField {
     private static volatile BlockPos[] buriedAt = new BlockPos[0];
     private static volatile IBlockState[] buriedOld = new IBlockState[0];
 
+    /** Участки чанков с машинами комнаты собрать заново (клиент; только из тика, не из отрисовки). */
+    static void remeshRoom() {
+        World w = Minecraft.getMinecraft().world;
+        for (BlockPos q : buried) {
+            if (w != null) {
+                w.markBlockRangeForRenderUpdate(q, q.up());
+            }
+        }
+    }
+
     static int buried() {
         return buried.length;
     }
