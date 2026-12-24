@@ -57,6 +57,11 @@ final class MachineCull {
      * клона и проекторов (сравнение кадрами по очереди при машинах в кадре). У игрока всегда false.
      */
     static boolean shadowNone;
+    /**
+     * Только для /mrtest load: дальше стольких блоков от камеры нутро машины в проход теней не рисуется (0 — предела нет,
+     * так всегда у игрока). Замер и пара снимков: видна ли разница и что она даёт.
+     */
+    static float shadowFar;
     private static final float GROW = 3F, NEAR = 2F;
     /**
      * Сколько верить последнему ответу, пока следующий в пути: FRESH кадров — всегда, до LATE кадров — если запросу не
@@ -265,6 +270,14 @@ final class MachineCull {
         if (!MRConfig.PERFORMANCE.skipHidden || shadowOff || !shadowView(pt)) {
             dbgShadowDrawn++;
             return false;
+        }
+        if (shadowFar > 0) {
+            BlockPos c = te.getPos();
+            double cx = c.getX() + 0.5 - sEx, cy = c.getY() + 1 - sEy, cz = c.getZ() + 0.5 - sEz;
+            if (cx * cx + cy * cy + cz * cz > shadowFar * shadowFar) {
+                dbgShadowSkip++;
+                return true;
+            }
         }
         // 16 точек: углы коробки машины (два блока, с запасом) и они же, сдвинутые вдоль луча солнца
         BlockPos p = te.getPos();

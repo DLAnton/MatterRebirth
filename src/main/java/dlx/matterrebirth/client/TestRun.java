@@ -1427,6 +1427,7 @@ public final class TestRun {
         MachineCull.queryOff = false;
         MachineCull.shadowOff = false;
         MachineCull.shadowNone = false;
+        MachineCull.shadowFar = 0;
         ReplicatorBakedModel.dbgHide = 0; // комнату loadEnd убирает ниже — её участки соберутся заново
         lodSwitch(true);
         TestBench.away(false);
@@ -2227,6 +2228,22 @@ public final class TestRun {
                         "the interior is drawn into the shadow pass as the player sees it"));
                 expect(tN[0] > 20 && tN[1] > 20, "load: too few frames in the comparison of the interior in the shadow pass (" + mode + "): " + tN[0] + " and " + tN[1]);
             }));
+            // 25.12: тень нутра видна только внутри камеры машины. Сколько даёт предел по дальности и видна ли разница —
+            // замер кадрами по очереди и два снимка с одного места; у игрока предела нет, пока Антон не выбрал
+            s.add(new Step("load (" + mode + ") HIGH: the interior in the shadow pass only within 12 blocks and everywhere by turns, 4 s", () -> true, () -> {
+                loadMark();
+                turnsStart(8, v -> MachineCull.shadowFar = v == 0 ? 12 : 0);
+            }, 4000, () -> {
+                turnsStop();
+                MachineCull.shadowFar = 0;
+                loadLine("growth, HIGH, the interior in the shadow pass by distance", mode);
+                RenderDebug.always(machine(), turnsLine("mrtest load shadows by distance (" + mode + ")",
+                        "the interior is drawn into the shadow pass only within 12 blocks (test only)", "the interior is drawn into the shadow pass at any distance"));
+                expect(tN[0] > 20 && tN[1] > 20, "load: too few frames in the comparison of the shadows by distance (" + mode + "): " + tN[0] + " and " + tN[1]);
+            }));
+            s.add(new Step("load (" + mode + ") HIGH: shot with the interior shadows only within 12 blocks", () -> true, () -> MachineCull.shadowFar = 12, 800,
+                    () -> MachineCull.shadowFar = 0).mid(() -> shot("shadow_12" + tag)));
+            s.add(new Step("load (" + mode + ") HIGH: shot with the interior shadows everywhere", () -> true, none, 800, none).mid(() -> shot("shadow_all" + tag)));
         }
         // Прогон 72: на этих шагах Антон увидел сильную просадку и серую растянутую текстуру на половине неба, а снимков и
         // замера здесь не было. Теперь есть и то, и другое; причину ищет отдельная команда /mrtest sky (planSky)
