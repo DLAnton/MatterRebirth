@@ -291,15 +291,7 @@ public class RenderReplicator extends TileEntitySpecialRenderer<TileReplicator> 
         }
     }
 
-    /** Только /mrtest load: отрисовщик машин не рисует ничего — проверить, наша ли помеха на экране (артефакт неба, прогон 72). */
-    static boolean dbgHide;
-    /** Только /mrtest load: то же, но в проходе теней отрисовщик работает — отделить проход теней от основного. */
-    static boolean dbgMainHide;
-
     private void draw(TileReplicator te, double x, double y, double z, float partialTicks, int destroyStage, float alpha) {
-        if (dbgHide || dbgMainHide && !shadowPass()) {
-            return;
-        }
         IBlockState state = te.getWorld().getBlockState(te.getPos());
         if (state.getBlock() != MRContent.replicator || state.getValue(BlockReplicator.PART) != BlockReplicator.Part.LOWER) {
             return;

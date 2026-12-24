@@ -766,20 +766,7 @@ final class LaserProjectors {
         GlStateManager.disableLighting();
         GlStateManager.disableCull(); // как у остальных огней машины (порядок обхода граней не важен)
         GlStateManager.color(1, 1, 1, 1);
-        if (!s.anyOut && dbgDocked == DOCKED_NONE) {
-            restore(lastX, lastY);
-            return;
-        }
-        if (!s.anyOut && dbgDocked == DOCKED_DIRECT) {
-            sprites(mc);
-            Tessellator tess = Tessellator.getInstance();
-            BufferBuilder buf = tess.getBuffer();
-            buf.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_TEX_COLOR_NORMAL);
-            for (int i = 0; i < 8; i++) {
-                projector(buf, i, dock(i), 0, LENS_OFF, true);
-            }
-            tess.draw();
-        } else if (!s.anyOut) {
+        if (!s.anyOut) {
             if (dockedList < 0) {
                 sprites(mc);
                 dockedList = GLAllocation.generateDisplayLists(1);
@@ -852,19 +839,10 @@ final class LaserProjectors {
             tess.draw();
             RenderDebug.drew();
         }
-        restore(lastX, lastY);
-    }
-
-    /** Состояние отрисовки после проекторов — как было до них. */
-    private static void restore(float lastX, float lastY) {
         GlStateManager.enableCull();
         GlStateManager.enableLighting();
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastX, lastY);
     }
-
-    /** Только /mrtest load (поиск причины серой текстуры на небе): спящие проекторы списком (как у игрока), без списка, никак. */
-    static final int DOCKED_LIST = 0, DOCKED_DIRECT = 1, DOCKED_NONE = 2;
-    static int dbgDocked;
 
     /**
      * 5н-Т (17.12): быстрая запись вершин проекторов. Формат буфера игры POSITION_TEX_COLOR_NORMAL — 7 чисел на вершину:

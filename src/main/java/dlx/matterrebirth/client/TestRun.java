@@ -141,7 +141,7 @@ public final class TestRun {
     /** Возврат взгляда прошлого шага ждёт, пока снимется его конечный снимок. */
     private static Runnable afterShot;
     /** /mrtest dissolve: режим, причина провала из проверки шага, замеры. */
-    private static boolean dissolve, wasDissolve, lensOnly, wasLens, holoOnly, qualityOnly, dustOnly, loadOnly, destrOnly;
+    private static boolean dissolve, wasDissolve, lensOnly, wasLens, holoOnly, qualityOnly, dustOnly, loadOnly, destrOnly, skyOnly;
     /** /mrtest dissolve (5н-1+): сколько сеток было готово к началу прогона; предел худшего кадра распада, нс. */
     private static int builtStart, stageMark;
     private static final long WORST_FRAME_NS = 8_000_000;
@@ -188,7 +188,7 @@ public final class TestRun {
 
         @Override
         public String getUsage(ICommandSender sender) {
-            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest lens | /mrtest holo | /mrtest quality | /mrtest dust | /mrtest destr | /mrtest load | /mrtest stop";
+            return "/mrtest [speed 1-16] | /mrtest dissolve [speed 1-16] | /mrtest lens | /mrtest holo | /mrtest quality | /mrtest dust | /mrtest destr | /mrtest load | /mrtest sky | /mrtest stop";
         }
 
         @Override
@@ -219,7 +219,8 @@ public final class TestRun {
             holoOnly = args.length > 0 && "holo".equals(args[0]);
             qualityOnly = args.length > 0 && "quality".equals(args[0]);
             dustOnly = args.length > 0 && "dust".equals(args[0]);
-            loadOnly = args.length > 0 && "load".equals(args[0]);
+            skyOnly = args.length > 0 && "sky".equals(args[0]);
+            loadOnly = skyOnly || args.length > 0 && "load".equals(args[0]);
             destrOnly = args.length > 0 && "destr".equals(args[0]);
             dissolve = lensOnly || holoOnly || qualityOnly || dustOnly || loadOnly || destrOnly || args.length > 0 && "dissolve".equals(args[0]);
             if (dissolve) {
@@ -323,14 +324,14 @@ public final class TestRun {
         dlx.matterrebirth.mind.MRAdvancements.debugMute = true; // машины и клоны теста — не достижения игрока (как у /mrhud)
         shotNo = 0;
         shotRun = new java.text.SimpleDateFormat("yyyy-MM-dd_HH.mm.ss").format(new java.util.Date());
-        steps = lensOnly ? planLens() : holoOnly ? planHolo() : qualityOnly ? planQuality() : dustOnly ? planDust() : destrOnly ? planDestr() : loadOnly ? planLoad() : dissolve ? planDissolve() : plan();
+        steps = lensOnly ? planLens() : holoOnly ? planHolo() : qualityOnly ? planQuality() : dustOnly ? planDust() : destrOnly ? planDestr() : skyOnly ? planSky() : loadOnly ? planLoad() : dissolve ? planDissolve() : plan();
         index = 0;
         holding = false;
         waitStart = runStart = lastMove = System.currentTimeMillis();
         pausedAt = 0;
         shown = 0;
         lastPlace = -1;
-        RenderDebug.always(te, "mrtest" + (lensOnly ? " lens" : holoOnly ? " holo" : qualityOnly ? " quality" : dustOnly ? " dust" : destrOnly ? " destr" : loadOnly ? " load" : dissolve ? " dissolve" : "") + " started: speed x" + speed + ", " + steps.size() + " steps, machine "
+        RenderDebug.always(te, "mrtest" + (lensOnly ? " lens" : holoOnly ? " holo" : qualityOnly ? " quality" : dustOnly ? " dust" : destrOnly ? " destr" : skyOnly ? " sky" : loadOnly ? " load" : dissolve ? " dissolve" : "") + " started: speed x" + speed + ", " + steps.size() + " steps, machine "
                 + TestBench.note() + ", player at " + String.format(Locale.ROOT, "%.1f %.1f %.1f", homeX, homeY, homeZ) + ", config before: debugLog " + wasLog
                 + ", ledPrint " + wasLed + ", laserProjectors " + wasLasers + ", cloneShadows " + wasShadows
                 + ", detailDistance " + MRConfig.PERFORMANCE.detailDistance);
@@ -496,6 +497,14 @@ public final class TestRun {
     /** Кадр без интерфейса нарисован — снять его и вернуть интерфейс. */
     @SubscribeEvent
     public static void onFrame(TickEvent.RenderTickEvent event) {
+        if (event.phase == TickEvent.Phase.END && skyOnly) {
+            long t = System.nanoTime();
+            if (skyFrames < SKY_MS.length && skyLast != 0) {
+                SKY_MS[skyFrames] = (t - skyLast) / 1e6F;
+            }
+            skyFrames += skyLast == 0 ? 0 : 1;
+            skyLast = t;
+        }
         if (event.phase != TickEvent.Phase.END || shotWait == null) {
             return;
         }
@@ -509,7 +518,7 @@ public final class TestRun {
             dir.mkdirs();
             File f = new File(dir, String.format("%02d_%s.png", ++shotNo, name));
             BufferedImage img = ScreenShotHelper.createScreenshot(mc.displayWidth, mc.displayHeight, mc.getFramebuffer());
-            if (name.startsWith("room_")) {
+            if (name.startsWith("room_") || name.startsWith("sky_")) {
                 sky(name, img);
             }
             ImageIO.write(img, "png", f);
@@ -1404,9 +1413,7 @@ public final class TestRun {
         MachineCull.queryOff = false;
         MachineCull.shadowOff = false;
         MachineCull.shadowNone = false;
-        RenderReplicator.dbgHide = false;
-        RenderReplicator.dbgMainHide = false;
-        LaserProjectors.dbgDocked = LaserProjectors.DOCKED_LIST;
+        ReplicatorBakedModel.dbgHide = 0; // комнату loadEnd убирает ниже — её участки соберутся заново
         lodSwitch(true);
         TestBench.away(false);
         TestBench.aim(0, 0);
@@ -2206,16 +2213,12 @@ public final class TestRun {
             }));
         }
         // Прогон 72: на этих шагах Антон увидел сильную просадку и серую растянутую текстуру на половине неба, а снимков и
-        // замера здесь не было. Теперь есть и то, и другое, и поиск причины (roomCauses)
-        // (рост поля — заново: за время поиска стадия иначе успела бы кончиться)
-        s.add(new Step("load (" + mode + ") HIGH: the sky before the closed room is built", () -> true, TestRun::loadGrow, 1200, none).mid(() -> shot("room_sky_before" + tag)));
+        // замера здесь не было. Теперь есть и то, и другое; причину ищет отдельная команда /mrtest sky (planSky)
+        s.add(new Step("load (" + mode + ") HIGH: the sky before the closed room is built", () -> true, none, 800, none).mid(() -> shot("room_before" + tag)));
         s.add(new Step("load (" + mode + ") HIGH: a closed stone room with machines is built behind the field", () -> true, () ->
                 TestField.bury(LOAD_COLS, LOAD_ROWS, LOAD_STEP), 300, none));
         s.add(roomStep("deployment of the machines in the closed room", "the machines in the closed room deploy, 7.5 s", mode, tag, "deploy", TestField::ready, () ->
                 RenderDebug.always(machine(), "mrtest load: " + TestField.note()), 7500, 0.1F, 0.8F));
-        if ("shaders on".equals(mode)) { // без пака текстуры на небе не было
-            roomCauses(s, mode, tag);
-        }
         s.add(roomStep("growth starts, machines in the closed room", "all machines grow, the fields form, 2.5 s", mode, tag, "form", () -> true, TestRun::loadGrow, 2500, 0.1F, 0.5F));
         s.add(new Step("load (" + mode + ") HIGH: machines in a closed room, the visibility query off and on by turns, 6 s", () -> true, () -> {
             loadMark();
@@ -2244,55 +2247,177 @@ public final class TestRun {
     }
 
     /**
-     * Серая растянутая текстура на небе (Антон 24.12): по видео она стоит неподвижно ровно с появления машин закрытой
-     * комнаты до начала их роста, 15 к/с, только с шейдерпаком. Пока она на экране, тест по одному выключает
-     * подозреваемых; у каждого — снимок, медиана кадра и доля неба, не похожего на снимок до постройки комнаты.
-     * Distant Horizons — последним: его переключение заставляет Actinium собрать шейдерпак заново.
+     * /mrtest sky: серая растянутая текстура на небе (Антон 24.12). Прогон 73: она стоит и тогда, когда отрисовщик машин не
+     * рисует ничего, — остались корпуса машин в сетке чанка, камень комнаты и Distant Horizons. Те же условия, что в
+     * /mrtest load (поле растёт, за ним закрытая комната с машинами), затем подозреваемые убираются по одному. У каждой
+     * проверки — снимок, доля неба, не похожего на снимок до комнаты, медиана кадра и глубина верха кадра: на каком
+     * расстоянии стоит то, что закрыло небо (глубина 1 — сетка чанков там ничего не рисовала). Distant Horizons —
+     * последним: его переключение заставляет Actinium собирать шейдерпак заново (около минуты).
      */
-    private static void roomCauses(List<Step> s, String mode, String tag) {
-        s.add(roomCause(mode, tag, "asis", "nothing is switched off", () -> {
-        }, () -> {
-        }));
-        s.add(roomCause(mode, tag, "noshadow", "no machine interior in the shadow pass", () -> MachineCull.shadowNone = true, () -> MachineCull.shadowNone = false));
-        s.add(roomCause(mode, tag, "nomain", "no machine interior in the main pass", () -> RenderReplicator.dbgMainHide = true, () -> RenderReplicator.dbgMainHide = false));
-        s.add(roomCause(mode, tag, "nodocked", "docked projectors are not drawn", () -> LaserProjectors.dbgDocked = LaserProjectors.DOCKED_NONE,
-                () -> LaserProjectors.dbgDocked = LaserProjectors.DOCKED_LIST));
-        s.add(roomCause(mode, tag, "direct", "docked projectors are drawn without the display list", () -> LaserProjectors.dbgDocked = LaserProjectors.DOCKED_DIRECT,
-                () -> LaserProjectors.dbgDocked = LaserProjectors.DOCKED_LIST));
-        s.add(roomCause(mode, tag, "nothing", "the machine renderer draws nothing in both passes", () -> RenderReplicator.dbgHide = true, () -> RenderReplicator.dbgHide = false));
-        s.add(roomCause(mode, tag, "remesh", "the same, and the chunk sections of the room are rebuilt", () -> {
-            RenderReplicator.dbgHide = true;
-            TestField.remeshRoom();
-        }, () -> RenderReplicator.dbgHide = false));
-        s.add(roomCause(mode, tag, "again", "nothing is switched off again", () -> {
-        }, () -> {
-        }));
-        s.add(new Step("load (" + mode + ") HIGH: Distant Horizons is switched off, the shader pack loads again", () -> true, () -> lodSwitch(false), 3000, () -> {
-        }));
-        s.add(roomCause(mode, tag, "nodh", "Distant Horizons draws nothing", () -> {
-        }, () -> {
-        }));
-        s.add(new Step("load (" + mode + ") HIGH: Distant Horizons is switched back on, the shader pack loads again", () -> true, () -> lodSwitch(true), 3000, () -> {
-        }));
-        s.add(roomCause(mode, tag, "dhback", "everything is on, the shader pack was loaded again", () -> {
-        }, () -> RenderDebug.always(machine(), "mrtest load grey sky, all checks: " + skyAll)));
+    private static List<Step> planSky() {
+        List<Step> s = new ArrayList<>();
+        Runnable none = () -> {
+        };
+        BooleanSupplier idle = () -> machine() != null && !machine().isDecaying() && !machine().getPattern().isEmpty();
+        skyBase = null;
+        skyAll.setLength(0);
+        s.add(new Step("sky: the field is being built", idle, () -> {
+            loadUncap();
+            quality(MRConfig.EffectsQuality.HIGH);
+            TestField.build(LOAD_COLS, LOAD_ROWS, LOAD_STEP);
+        }, 300, none));
+        s.add(new Step("sky: the field deploys, 7.5 s", () -> TestField.ready() && (TestField.seen() == TestField.count() || System.currentTimeMillis() - waitStart > 5000), () ->
+                TestBench.view(9, 0), 7500, none));
+        s.add(new Step("sky: the field grows, 3 s", () -> true, TestRun::loadGrow, 3000, none));
+        s.add(skyCheck("before", "before the closed room"));
+        skyRoom(s, "the closed room with machines", true, true);
+        s.add(skyCheck("room", "closed room with machines"));
+        skyBody(s, "without the glass of the bodies", ReplicatorBakedModel.HIDE_GLASS);
+        s.add(skyCheck("noglass", "room, bodies without glass"));
+        skyBody(s, "without the opaque part of the bodies", ReplicatorBakedModel.HIDE_BODY);
+        s.add(skyCheck("glassonly", "room, only the glass of the bodies"));
+        skyBody(s, "without the bodies", ReplicatorBakedModel.HIDE_ALL);
+        s.add(skyCheck("nobody", "room, no bodies in the chunk mesh"));
+        skyBody(s, "with whole bodies", 0);
+        s.add(skyCheck("again", "room, whole bodies again"));
+        // то же с других мест: где на самом деле стоят эти стены
+        int back = (LOAD_ROWS - 1) * LOAD_STEP + 6;
+        s.add(new Step("sky: the view from behind the room, 1.5 s", () -> true, () -> TestBench.view(-back - 40, 0), 1500, none));
+        s.add(skyCheck("behind", "room, the view from behind it"));
+        s.add(new Step("sky: the view from the side, 1.5 s", () -> true, () -> TestBench.view(9, 40), 1500, none));
+        s.add(skyCheck("side", "room, the view from the side"));
+        s.add(new Step("sky: back in front, 1.5 s", () -> true, () -> TestBench.view(9, 0), 1500, none));
+        skyRoom(s, "the stone box without machines", true, false);
+        s.add(skyCheck("stone", "stone box, no machines"));
+        skyRoom(s, "the machines without the stone box", false, true);
+        s.add(skyCheck("open", "machines at the same places, no stone box"));
+        skyRoom(s, "the closed room with machines", true, true);
+        s.add(skyCheck("room2", "closed room with machines, built again"));
+        s.add(new Step("sky: Distant Horizons is switched off, the shader pack loads again (about a minute)", () -> true, () -> lodSwitch(false), 500, none));
+        s.add(new Step("sky: the world is drawn again without Distant Horizons, 8 s", skyDrawn(), none, 8000, none));
+        s.add(skyCheck("nodh", "room, Distant Horizons draws nothing"));
+        s.add(new Step("sky: the machines of the room grow, 2.5 s", () -> true, TestRun::loadGrow, 2500, none));
+        s.add(skyCheck("grow", "room, the machines grow, Distant Horizons draws nothing"));
+        s.add(new Step("sky: the results", () -> true, () -> RenderDebug.always(machine(), "mrtest sky, all checks: " + skyAll), 100, none));
+        return s;
     }
 
-    private static Step roomCause(String mode, String tag, String shot, String what, Runnable off, Runnable on) {
-        return new Step("load (" + mode + ") HIGH: grey sky check, " + what + ", 1.2 s", () -> true, () -> {
-            off.run();
+    /** Прежняя комната убирается, новая строится; 2,5 с на сборку чанков (развёртывание машин на текстуру не влияет). */
+    private static void skyRoom(List<Step> s, String what, boolean stone, boolean machines) {
+        s.add(new Step("sky: the place behind the field is cleared", TestField::ready, TestField::unbury, 1000, () -> {
+        }));
+        s.add(new Step("sky: " + what + " is built", TestField::ready, () -> TestField.bury(LOAD_COLS, LOAD_ROWS, LOAD_STEP, stone, machines), 300, () -> {
+        }));
+        s.add(new Step("sky: " + what + " stands, 2.5 s", TestField::ready, () -> RenderDebug.always(machine(), "mrtest sky: " + TestField.note()), 2500, () -> {
+        }));
+    }
+
+    private static void skyBody(List<Step> s, String what, int hide) {
+        s.add(new Step("sky: the chunk sections of the room are rebuilt " + what + ", 1 s", () -> true, () -> {
+            ReplicatorBakedModel.dbgHide = hide;
+            TestField.remeshRoom();
+        }, 1000, () -> {
+        }));
+    }
+
+    /** С начала ожидания нарисовано не меньше 60 кадров (после загрузки шейдерпака мир рисуется не сразу). */
+    private static BooleanSupplier skyDrawn() {
+        int[] from = {-1};
+        return () -> {
+            if (from[0] < 0) {
+                from[0] = skyFrames;
+            }
+            return skyFrames - from[0] >= 60;
+        };
+    }
+
+    private static Step skyCheck(String shot, String what) {
+        return new Step("sky check: " + what + ", 1.2 s", () -> true, () -> {
             skyDiff = -1;
-            loadMark();
+            skyDepth = "";
+            skyFrames = 0;
+            skyLast = 0;
         }, 1200, () -> {
-            loadLine("grey sky check, " + what, mode);
-            on.run();
-            int[] f = java.util.Arrays.copyOf(L_FRAME, lN);
+            int n = Math.min(skyFrames, SKY_MS.length);
+            float[] f = java.util.Arrays.copyOf(SKY_MS, n);
             java.util.Arrays.sort(f);
-            double ms = lMs(f, f.length, 0.5);
-            String line = String.format(Locale.ROOT, "%s - sky changed %.0f%%, frame %.1f ms (%.0f fps)", what, skyDiff * 100, ms, ms > 0 ? 1000 / ms : 0);
+            float ms = n == 0 ? 0 : f[n / 2];
+            String line = String.format(Locale.ROOT, "%s - %s, frame %.1f ms (%.0f fps, %d frames), what covers the sky: %s", what,
+                    skyDiff < 0 ? "no picture" : String.format(Locale.ROOT, "sky changed %.0f%%", skyDiff * 100), ms, ms > 0 ? 1000 / ms : 0, n, skyFar);
             skyAll.append(skyAll.length() == 0 ? "" : "; ").append(line);
-            RenderDebug.always(machine(), "mrtest load grey sky check: " + line);
-        }).mid(() -> shot("room_sky_" + shot + tag));
+            RenderDebug.always(machine(), "mrtest sky check: " + line);
+            RenderDebug.always(machine(), "mrtest sky depth: " + what + ": " + skyDepth);
+        }).mid(() -> {
+            skyProbe = true;
+            shot("sky_" + shot);
+        });
+    }
+
+    private static final float[] SKY_MS = new float[2048];
+    private static int skyFrames;
+    private static long skyLast;
+    private static boolean skyProbe;
+    private static String skyDepth = "", skyFar = "";
+
+    /**
+     * Глубина верха кадра (сетка 7 × 4 точек) в конце мира: место в мире того, что там нарисовано. Глубина 1 — ни чанки, ни
+     * модели там не рисовались: видно небо, Distant Horizons (у него своя глубина) или картинка последней обработки.
+     */
+    @SubscribeEvent
+    public static void onWorldLast(net.minecraftforge.client.event.RenderWorldLastEvent event) {
+        if (!skyProbe) {
+            return;
+        }
+        skyProbe = false;
+        Minecraft mc = Minecraft.getMinecraft();
+        net.minecraft.entity.Entity e = mc.getRenderViewEntity();
+        if (e == null) {
+            return;
+        }
+        try {
+            java.nio.FloatBuffer b = org.lwjgl.BufferUtils.createFloatBuffer(16);
+            float[] m = new float[16], p = new float[16];
+            GlStateManager.getFloat(GL11.GL_MODELVIEW_MATRIX, b);
+            b.get(m);
+            b.clear();
+            GlStateManager.getFloat(GL11.GL_PROJECTION_MATRIX, b);
+            b.get(p);
+            float pt = event.getPartialTicks();
+            double cx = e.lastTickPosX + (e.posX - e.lastTickPosX) * pt, cy = e.lastTickPosY + (e.posY - e.lastTickPosY) * pt, cz = e.lastTickPosZ + (e.posZ - e.lastTickPosZ) * pt;
+            StringBuilder out = new StringBuilder(String.format(Locale.ROOT, "projection %.4f %.4f %.6f %.4f;", p[0], p[5], p[10], p[14]));
+            int far = 0, near = 0;
+            float min = Float.MAX_VALUE, max = 0;
+            for (int j = 0; j < 4; j++) {
+                for (int i = 0; i < 7; i++) {
+                    float u = 0.05F + i * 0.15F, v = 0.68F + j * 0.09F;
+                    b.clear();
+                    GL11.glReadPixels((int) (u * mc.displayWidth), (int) (v * mc.displayHeight), 1, 1, GL11.GL_DEPTH_COMPONENT, GL11.GL_FLOAT, b);
+                    float d = b.get(0);
+                    if (d >= 1) {
+                        far++;
+                        out.append(String.format(Locale.ROOT, " (%.2f %.2f) none;", u, v));
+                        continue;
+                    }
+                    near++;
+                    float z = -p[14] / (d * 2 - 1 + p[10]), x = -z * (u * 2 - 1 + p[8]) / p[0], y = -z * (v * 2 - 1 + p[9]) / p[5];
+                    float dist = (float) Math.sqrt(x * x + y * y + z * z);
+                    min = Math.min(min, dist);
+                    max = Math.max(max, dist);
+                    float ex = x - m[12], ey = y - m[13], ez = z - m[14];
+                    out.append(String.format(Locale.ROOT, " (%.2f %.2f) depth %.6f at %.1f %.1f %.1f, %.0f blocks away;", u, v, d,
+                            cx + m[0] * ex + m[1] * ey + m[2] * ez, cy + m[4] * ex + m[5] * ey + m[6] * ez, cz + m[8] * ex + m[9] * ey + m[10] * ez, dist));
+                }
+            }
+            skyFar = near == 0 ? "nothing in the depth of the game" : String.format(Locale.ROOT, "%d of %d points drawn by the game, %.0f to %.0f blocks away", near, near + far, min, max);
+            skyDepth = out.toString();
+            int err = GL11.glGetError();
+            if (err != 0) {
+                skyDepth += " GL error " + err;
+            }
+        } catch (Throwable t) {
+            skyFar = "depth not read";
+            skyDepth = "not read: " + t;
+        }
     }
 
     /** Верх кадра (небо) сеткой средних яркостей: образец до постройки комнаты и доля клеток, ушедших от него дальше 30 из 255. */
@@ -2317,9 +2442,8 @@ public final class TestRun {
             }
             g[i] /= n;
         }
-        if (name.startsWith("room_sky_before")) {
+        if (name.contains("_before")) {
             skyBase = g;
-            skyAll.setLength(0);
             skyDiff = 0;
         } else if (skyBase != null) {
             int far = 0;
@@ -3194,7 +3318,7 @@ public final class TestRun {
         }
         float place = te.getStage() + te.getShownGrowth(1) + (dissolve ? te.getDecayLeft(1) : 0);
         Minecraft mc = Minecraft.getMinecraft();
-        if (Math.abs(place - lastPlace) > 1e-4F || holding || mc.isGamePaused() || te.getStage() >= TileReplicator.STAGES) {
+        if (Math.abs(place - lastPlace) > 1e-4F || holding || skyOnly || mc.isGamePaused() || te.getStage() >= TileReplicator.STAGES) {
             lastPlace = place;
             lastMove = now;
             return null;

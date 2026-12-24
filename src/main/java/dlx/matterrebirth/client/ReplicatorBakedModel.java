@@ -50,6 +50,10 @@ public class ReplicatorBakedModel extends BakedModelWrapper<IBakedModel> {
             if (deploy && isCoverBand(state, quad)) {
                 continue;
             }
+            int hide = dbgHide;
+            if (hide != 0 && (hide == HIDE_ALL || isGlass(quad) == (hide == HIDE_GLASS))) {
+                continue;
+            }
             if (isGlass(quad)) {
                 if (potato) {
                     if (layer == null || !translucent) {
@@ -96,6 +100,13 @@ public class ReplicatorBakedModel extends BakedModelWrapper<IBakedModel> {
     }
 
     private static volatile boolean reportedShade;
+
+    /**
+     * Только /mrtest sky: какие грани корпуса не отдавать в сетку чанка (действует на участки, собранные после смены).
+     * Читают потоки сборки чанков. У игрока всегда 0.
+     */
+    static final int HIDE_GLASS = 1, HIDE_BODY = 2, HIDE_ALL = 3;
+    static volatile int dbgHide;
 
     /**
      * 5н-11, Potato: грань стекла с текстурой закрытой колбы replicator_shutter_<цвет колец> (тот же прямоугольник

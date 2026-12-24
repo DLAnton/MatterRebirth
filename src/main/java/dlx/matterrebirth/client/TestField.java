@@ -78,6 +78,11 @@ final class TestField {
 
     /** Комната с машинами за полем: cols × rows машин; поле — cols × rows мест с шагом step (комната начинается за ним). */
     static void bury(int cols, int rows, int step) {
+        bury(cols, rows, step, true, true);
+    }
+
+    /** То же; stone, machines — /mrtest sky: одна каменная коробка без машин или машины на тех же местах без коробки. */
+    static void bury(int cols, int rows, int step, boolean stone, boolean machines) {
         Minecraft mc = Minecraft.getMinecraft();
         MinecraftServer server = mc.getIntegratedServer();
         BlockPos main = TestBench.pos();
@@ -91,7 +96,7 @@ final class TestField {
         int d = TestBench.dim();
         server.addScheduledTask(() -> {
             try {
-                serverBury(server, id, d, main, cols, rows, step);
+                serverBury(server, id, d, main, cols, rows, step, stone, machines);
             } catch (Throwable t) {
                 note = "no closed room was built: " + t;
             }
@@ -99,7 +104,8 @@ final class TestField {
         });
     }
 
-    private static void serverBury(MinecraftServer server, UUID id, int d, BlockPos main, int cols, int rows, int step) {
+    private static void serverBury(MinecraftServer server, UUID id, int d, BlockPos main, int cols, int rows, int step,
+                                   boolean withStone, boolean withMachines) {
         EntityPlayerMP p = server.getPlayerList().getPlayerByUUID(id);
         World w = server.getWorld(d);
         IBlockState st = w.getBlockState(main);
@@ -156,7 +162,7 @@ final class TestField {
                             if (ours && now.getBlock() == net.minecraft.init.Blocks.STONE) {
                                 at.add(q);
                                 old.add(dy == -1 ? now : air); // пол прежней комнаты мог быть грунтом мира из камня — он остаётся
-                            } else if (!now.isOpaqueCube()) {
+                            } else if (withStone && !now.isOpaqueCube()) {
                                 at.add(q);
                                 old.add(ours ? air : now);
                                 w.setBlockState(q, stone, 3);
@@ -175,7 +181,7 @@ final class TestField {
         int limit = MRConfig.BALANCE.maxReplicatorsPerPlayer;
         MRConfig.BALANCE.maxReplicatorsPerPlayer = 0;
         try {
-            for (BlockPos lower : places) {
+            for (BlockPos lower : withMachines ? places : new ArrayList<BlockPos>()) {
                 IBlockState a = w.getBlockState(lower), b = w.getBlockState(lower.up());
                 boolean has = a.getBlock() == MRContent.replicator && a.getValue(BlockReplicator.PART) == BlockReplicator.Part.LOWER
                         && w.getTileEntity(lower) instanceof TileReplicator;
